@@ -132,7 +132,8 @@ if (!app.Environment.IsDevelopment())
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
     // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
     app.UseHsts();
-    app.UseHttpsRedirection();
+    if (!builder.Configuration.GetValue<bool>("Deployment:AllowHttp"))
+        app.UseHttpsRedirection();
 }
 
 app.UseStaticFiles();
@@ -336,7 +337,8 @@ await using (var scope = app.Services.CreateAsyncScope())
     }
     catch (Exception ex)
     {
-        Log.Warning(ex, "Database migration or branding startup check skipped: {Message}", ex.Message);
+        Log.Fatal(ex, "Database migration or branding startup failed");
+        throw;
     }
 }
 
