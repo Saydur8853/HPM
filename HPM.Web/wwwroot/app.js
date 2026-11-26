@@ -1027,6 +1027,7 @@ window.hpm = {
         const isTubeLabel = elementId === 'sample-sticker-print' || elementId === 'tube-label-print' || elementId === 'imaging-tag-print' || (source && (source.classList.contains('specimen-tube-label') || source.classList.contains('tube-labels-container') || source.classList.contains('sample-sticker-label') || source.classList.contains('imaging-study-tag')));
         const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt'))));
         const isA5 = !isTubeLabel && ((source && (source.classList.contains('a5-memo-sheet') || source.classList.contains('print-a5-sheet'))) || (elementId === 'diagnostic-print' && source && !source.classList.contains('print-a4-sheet')));
+        const isLabReport = elementId === 'lab-report-print';
         const needsDevFooter = !isTubeLabel && !source.querySelector('.print-dev-brand-footer');
         const devFooterHtml = needsDevFooter ? this.getDeveloperFooterHtml(isThermal) : '';
         printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${safeTitle}</title>
@@ -1161,6 +1162,22 @@ window.hpm = {
                 page-break-inside: avoid !important;
                 padding-top: 24px !important;
             }
+            ${isLabReport ? `
+            @page {
+                size: A4 portrait;
+                margin: 6mm 9mm 10mm 9mm;
+                @bottom-right {
+                    content: "Page " counter(page) " of " counter(pages);
+                    color: #64748b;
+                    font-family: Arial, sans-serif;
+                    font-size: 8pt;
+                }
+            }
+            .delta-paged-report > thead { display: table-header-group !important; }
+            .delta-paged-report > tbody { display: table-row-group !important; }
+            .delta-paged-report > tfoot { display: table-footer-group !important; }
+            .delta-report-sheet { page-break-inside: auto !important; }
+            ` : ''}
             button, .btn, .no-print { display: none !important; }
         </style></head><body>${source.outerHTML}</body></html>`);
         printWindow.document.close();
@@ -1498,6 +1515,34 @@ window.hpm = {
         if (el) {
             el.scrollTo({ top: 0, behavior: 'smooth' });
         }
+    },
+
+    // Keeps the keyboard-highlighted row of a dropdown/list visible.
+    scrollActiveIntoView: function (containerSelector, activeSelector) {
+        var box = document.querySelector(containerSelector);
+        if (!box) return;
+        var active = box.querySelector(activeSelector || '.is-active');
+        if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
+    },
+
+    // Page-level hotkeys (F2 / F4 / F9 / Esc) that work even when focus is outside the page root.
+    attachPageHotkeys: function (dotNetRef, keys) {
+        window.hpm.detachPageHotkeys();
+        var wanted = (keys || []).map(function (k) { return k.toLowerCase(); });
+        window.hpm._pageHotkeyHandler = function (e) {
+            var key = (e.key || '').toLowerCase();
+            if (wanted.indexOf(key) < 0) return;
+            if (key.length > 1 && key[0] === 'f') e.preventDefault();
+            dotNetRef.invokeMethodAsync('OnPageHotkey', e.key);
+        };
+        document.addEventListener('keydown', window.hpm._pageHotkeyHandler, true);
+    },
+
+    detachPageHotkeys: function () {
+        if (window.hpm._pageHotkeyHandler) {
+            document.removeEventListener('keydown', window.hpm._pageHotkeyHandler, true);
+            window.hpm._pageHotkeyHandler = null;
+        }
     }
 };
 
@@ -1544,4 +1589,29 @@ window.hpm = {
             }
         }
     }, true);
+})();
+
+(function () {
+    function syncFullscreenIcon() {
+        var isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+        var enterIcon = document.getElementById('hpm-fs-enter');
+        var exitIcon = document.getElementById('hpm-fs-exit');
+        if (enterIcon) enterIcon.style.display = isFs ? 'none' : 'block';
+        if (exitIcon) exitIcon.style.display = isFs ? 'block' : 'none';
+    }
+
+    window.hpmToggleFullscreen = function () {
+        var doc = document;
+        var el = doc.documentElement;
+        if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+            if (doc.exitFullscreen) doc.exitFullscreen();
+            else if (doc.webkitExitFullscreen) doc.webkitExitFullscreen();
+        } else {
+            if (el.requestFullscreen) el.requestFullscreen();
+            else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+        }
+    };
+
+    document.addEventListener('fullscreenchange', syncFullscreenIcon);
+    document.addEventListener('webkitfullscreenchange', syncFullscreenIcon);
 })();

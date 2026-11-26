@@ -296,7 +296,7 @@
                                                              @onmousedown:preventDefault
                                                              @onclick="() => SelectTest(s)">
                                                             <div class="diag-test-main">
-                                                                <span class="diag-test-code">#@s.ID</span>
+                                                                <span class="diag-test-code">@DiagnosticTestRouting.FormatCode(s, CategoryById(s.CategoryID))</span>
                                                                 <span class="diag-test-name">@s.Name</span>
                                                                 @if (s.CategoryID.HasValue && serviceCategoryNames.TryGetValue(s.CategoryID.Value, out var catName) && !string.IsNullOrWhiteSpace(catName))
                                                                 {
@@ -1265,6 +1265,7 @@
     private List<CashMemoDInvestigation> recentMemos = [];
     private List<Service> availableServices = [];
     private Dictionary<int, string> serviceCategoryNames = [];
+    private Dictionary<int, ServiceCategory> serviceCategories = [];
     private List<DoctorsProfile> doctors = [];
     private List<AppUser> authorizers = [];
     private Dictionary<int, string> userNamesById = [];
@@ -1426,7 +1427,7 @@
             .Where(x => x.IsActive && !string.IsNullOrWhiteSpace(x.DisplayName))
             .OrderBy(x => x.GetEffectiveName())
             .ToList();
-        (serviceCategoryNames, availableServices) = await MasterCache.GetDiagnosticCatalogAsync();
+        (serviceCategoryNames, serviceCategories, availableServices) = await MasterCache.GetDiagnosticCatalogAsync();
 
         recentMemos = await db.EmergencyMemos.AsNoTracking()
             .Where(x => x.ModuleID == 2 && x.PatientType == currentPatientType)
@@ -2229,10 +2230,14 @@
 
             return availableServices
                 .Where(s => (s.Name != null && s.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
-                         || s.ID.ToString().Contains(query))
+                         || s.ID.ToString().Contains(query)
+                         || DiagnosticTestRouting.FormatCode(s, CategoryById(s.CategoryID)).Contains(query, StringComparison.OrdinalIgnoreCase))
                 .Take(40);
         }
     }
+
+    private ServiceCategory? CategoryById(int? categoryId) =>
+        categoryId.HasValue && serviceCategories.TryGetValue(categoryId.Value, out var category) ? category : null;
 
     private void HandleTestSearchInput(ChangeEventArgs e)
     {
@@ -2590,7 +2595,12 @@
                 }
 
                 await OperationalAccounting.SyncSplitRevenueAsync(db, $"DIAGNOSTIC:{editor.ID}", editor.ID,
-                    revenueAmount, editor.Paid, editor.TransDate, userId, $"Diagnostic memo #{editor.ID}", isIpdMode ? null : 12);
+                    revenueAmount, editor.Paid, editor.TransDate, userId, $"Diagnostic memo #{editor.ID}", isIpdMode ? null : 12,
+                    await AccountingSetup.IdAsync(db, AccountCodes.DiagnosticIncome),
+                    revenueSplit: await DiagnosticSplitAsync(db, editor.Items.Select(x => (x.TestID, (decimal)x.Rate * (decimal)x.Quantity))));
+                // Referring doctor's commission is the hospital's expense and the doctor's payable.
+                await AccountingSetup.SyncDiagnosticCommissionAsync(db, editor.ID, editor.DoctorID ?? 0, editor.TransDate,
+                    editor.Items.Select(x => (x.TestID, (decimal)x.Rate, (decimal)x.Quantity)), userId, editor.PatientName ?? "");
                 await db.SaveChangesAsync();
 
                 if (diagnosticOrder is not null && diagnosticOrder.Status == "Pending")
@@ -2712,6 +2722,7 @@
                         Math.Max(0, entity.Total - entity.Discount), entity.TransDate, userId, reason,
                         entity.PatientType == "2" ? AccountingPosting.PatientReceivable : AccountingPosting.Cash,
                         entity.PatientType == "2" ? null : 12);
+                    await OperationalAccounting.ReverseReferenceAsync(db, $"DOCTOR-COMMISSION:DIAGNOSTIC:{entity.ID}", userId, reason);
                     if (entity.PatientType == "2" && !string.IsNullOrWhiteSpace(entity.RegNo))
                     {
                         var marker = $"[DIAGNOSTIC:{entity.ID}:";
@@ -3020,5 +3031,13 @@
     {
         dotNetRef?.Dispose();
         I18n.OnLanguageChanged -= HandleLanguageChanged;
+    }
+
+    /// <summary>Gross of each department (Pathology, Imaging, Cardiology...) on this memo, used to split its income.</summary>
+    private static async Task<List<(int? CostCenterID, decimal Weight)>> DiagnosticSplitAsync(HpmDbContext db, IEnumerable<(int TestId, decimal Gross)> items)
+    {
+        var list = items.ToList();
+        var centers = await AccountingSetup.DiagnosticCentersAsync(db, list.Select(x => x.TestId));
+        return list.GroupBy(x => centers.GetValueOrDefault(x.TestId)).Select(g => (g.Key, g.Sum(x => x.Gross))).ToList();
     }
 }
