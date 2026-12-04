@@ -1627,3 +1627,12 @@ window.hpm = {
     document.addEventListener('fullscreenchange', syncFullscreenIcon);
     document.addEventListener('webkitfullscreenchange', syncFullscreenIcon);
 })();
+
+
+// Esc closes any open dropdown menu (mega menus, settings, user menu) by clicking its backdrop,
+// so Blazor's own close handler runs. Ignored while typing in a field inside an open dialog.
+document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var backdrop = document.querySelector('.legacy-menu-backdrop, .header-backoffice-backdrop, .header-settings-backdrop, .user-dropdown-backdrop');
+    if (backdrop) { backdrop.click(); e.preventDefault(); }
+});
