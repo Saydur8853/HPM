@@ -1221,7 +1221,42 @@ namespace HPM.Web.Localization
             ["Test findings and reference value evaluation."] = "ল্যাব টেস্ট ফলাফল এবং রেফারেন্স ভ্যালু মূল্যায়ন।",
             ["Test parameter names, units and normal ranges."] = "টেস্ট প্যারামিটার নাম, একক এবং স্বাভাবিক রেঞ্জ নির্ধারণ।",
             ["Generic drug names and therapeutic categories."] = "জেনেরিক ঔষধ নাম এবং থেরাপিউটিক গ্রুপ তালিকা।",
-            ["Dosage forms (Tablet, Syrup, Injection, etc.)."] = "ঔষধের ডোজ ফর্ম (ট্যাবলেট, সিরাপ, ইনজেকশন ইত্যাদি)।"
+            ["Dosage forms (Tablet, Syrup, Injection, etc.)."] = "ঔষধের ডোজ ফর্ম (ট্যাবলেট, সিরাপ, ইনজেকশন ইত্যাদি)।",
+
+            // Login page (split layout)
+            ["Hospital Management"] = "হাসপাতাল ব্যবস্থাপনা",
+            ["Secure care access"] = "নিরাপদ সেবা প্রবেশ",
+            ["Live blood bank stock"] = "রক্তের বর্তমান মজুদ",
+            ["Live"] = "লাইভ",
+            ["Hotline"] = "হটলাইন",
+            ["Ambulance"] = "অ্যাম্বুলেন্স",
+            ["Blood Bank"] = "ব্লাড ব্যাংক",
+            ["Fire Service"] = "ফায়ার সার্ভিস",
+            ["Police Station"] = "থানা",
+            ["Hospital Branches"] = "হাসপাতালের শাখা",
+            ["Developed by"] = "নির্মাতা",
+            ["Welcome back. Choose how you want to sign in."] = "স্বাগতম। কীভাবে প্রবেশ করবেন তা বেছে নিন।",
+            ["Hospital Staff"] = "হাসপাতাল স্টাফ",
+            ["Patient Portal"] = "রোগী পোর্টাল",
+            ["Invalid username or password."] = "ইউজারনেম বা পাসওয়ার্ড সঠিক নয়।",
+            ["Setup completed! Please sign in with your administrator account."] = "সেটআপ সম্পন্ন! অ্যাডমিন অ্যাকাউন্ট দিয়ে সাইন ইন করুন।",
+            ["Enter username"] = "ইউজারনেম লিখুন",
+            ["Enter password"] = "পাসওয়ার্ড লিখুন",
+            ["Show password"] = "পাসওয়ার্ড দেখুন",
+            ["Hide password"] = "পাসওয়ার্ড লুকান",
+            ["Show phone"] = "নম্বর দেখুন",
+            ["Hide phone"] = "নম্বর লুকান",
+            ["Enter Patient ID"] = "রোগীর আইডি লিখুন",
+            ["Registered Phone Number"] = "নিবন্ধিত মোবাইল নম্বর",
+            ["Open Patient Portal"] = "পোর্টাল খুলুন",
+            ["Patient ID or registered phone number did not match."] = "রোগীর আইডি বা মোবাইল নম্বর মেলেনি।",
+            ["Use only your assigned credentials. Sessions are monitored."] = "শুধু আপনার নিজের ইউজারনেম ও পাসওয়ার্ড ব্যবহার করুন। সেশন পর্যবেক্ষণ করা হয়।",
+            ["Not available"] = "নেই",
+            ["Bag Available"] = "ব্যাগ আছে",
+            ["Bags Available"] = "ব্যাগ আছে",
+            ["Too many login attempts"] = "অতিরিক্ত লগইন চেষ্টা করা হয়েছে",
+            ["For your security, this form is temporarily locked. Please try again when the timer ends."] = "নিরাপত্তার জন্য ফর্মটি সাময়িকভাবে বন্ধ আছে। সময় শেষ হলে আবার চেষ্টা করুন।",
+            ["Try again in"] = "আবার চেষ্টা করুন"
         };
 
         public static string GetTranslation(string key, string language)
