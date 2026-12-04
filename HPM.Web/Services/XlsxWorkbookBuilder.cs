@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Globalization;
 using System.Text;
 using System.Xml.Linq;
 
@@ -21,7 +22,8 @@ public static class XlsxWorkbookBuilder
         string Name,
         IReadOnlyList<string> Headers,
         IReadOnlyList<IReadOnlyList<string>> Rows,
-        IReadOnlyList<DropdownValidation>? Validations = null);
+        IReadOnlyList<DropdownValidation>? Validations = null,
+        IReadOnlySet<int>? NumericColumns = null);
 
     public static byte[] Build(IReadOnlyList<SheetSpec> sheets)
     {
@@ -167,7 +169,7 @@ public static class XlsxWorkbookBuilder
                     new XAttribute("fontId", 0),
                     new XAttribute("fillId", 0),
                     new XAttribute("borderId", 0))),
-            new XElement(Main + "cellXfs", new XAttribute("count", 2),
+            new XElement(Main + "cellXfs", new XAttribute("count", 3),
                 new XElement(Main + "xf",
                     new XAttribute("numFmtId", 0),
                     new XAttribute("fontId", 0),
@@ -181,7 +183,14 @@ public static class XlsxWorkbookBuilder
                     new XAttribute("borderId", 0),
                     new XAttribute("xfId", 0),
                     new XAttribute("applyFont", 1),
-                    new XAttribute("applyFill", 1)))));
+                    new XAttribute("applyFill", 1)),
+                new XElement(Main + "xf",
+                    new XAttribute("numFmtId", 49),
+                    new XAttribute("fontId", 0),
+                    new XAttribute("fillId", 0),
+                    new XAttribute("borderId", 0),
+                    new XAttribute("xfId", 0),
+                    new XAttribute("applyNumberFormat", 1)))));
 
     private static XDocument BuildWorksheet(SheetSpec spec)
     {
@@ -205,6 +214,7 @@ public static class XlsxWorkbookBuilder
             colsEl.Add(new XElement(Main + "col",
                 new XAttribute("min", c + 1),
                 new XAttribute("max", c + 1),
+                new XAttribute("style", spec.NumericColumns?.Contains(c) == true ? 0 : 2),
                 new XAttribute("width", widths[c]),
                 new XAttribute("customWidth", 1)));
         }
@@ -213,7 +223,7 @@ public static class XlsxWorkbookBuilder
         sheetData.Add(BuildRow(1, spec.Headers, styleId: 1));
         for (var r = 0; r < spec.Rows.Count; r++)
         {
-            sheetData.Add(BuildRow(r + 2, spec.Rows[r], styleId: 0));
+            sheetData.Add(BuildRow(r + 2, spec.Rows[r], styleId: 0, spec.NumericColumns));
         }
 
         var ws = new XElement(Main + "worksheet",
@@ -242,8 +252,8 @@ public static class XlsxWorkbookBuilder
                     new XAttribute("allowBlank", "1"),
                     new XAttribute("showInputMessage", "1"),
                     new XAttribute("showErrorMessage", "1"),
-                    new XAttribute("sqref", $"{colLetter}2:{colLetter}5000"),
-                    new XElement(Main + "formula1", $"'{escapedSheet}'!$A$2:$A${maxRow}")));
+                    new XAttribute("sqref", $"{colLetter}2:{colLetter}{Math.Max(5001, spec.Rows.Count + 1)}"),
+                    new XElement(Main + "formula1", $"INDIRECT(\"'{escapedSheet}'!$A$2:$A${maxRow}\")")));
             }
             ws.Add(validationsEl);
         }
@@ -251,15 +261,23 @@ public static class XlsxWorkbookBuilder
         return new XDocument(new XDeclaration("1.0", "UTF-8", "yes"), ws);
     }
 
-    private static XElement BuildRow(int rowNumber, IReadOnlyList<string> values, int styleId)
+    private static XElement BuildRow(int rowNumber, IReadOnlyList<string> values, int styleId, IReadOnlySet<int>? numericColumns = null)
     {
         var rowEl = new XElement(Main + "row", new XAttribute("r", rowNumber));
         for (var c = 0; c < values.Count; c++)
         {
+            if (numericColumns?.Contains(c) == true && !string.IsNullOrWhiteSpace(values[c]))
+            {
+                if (!decimal.TryParse(values[c], NumberStyles.Number, CultureInfo.InvariantCulture, out var number))
+                    throw new ArgumentException($"Invalid number in row {rowNumber}, column {c + 1}.");
+                rowEl.Add(new XElement(Main + "c", new XAttribute("r", $"{ColumnLetter(c)}{rowNumber}"),
+                    new XAttribute("t", "n"), new XElement(Main + "v", number.ToString(CultureInfo.InvariantCulture))));
+                continue;
+            }
             var cell = new XElement(Main + "c",
                 new XAttribute("r", $"{ColumnLetter(c)}{rowNumber}"),
                 new XAttribute("t", "inlineStr"));
-            if (styleId > 0) cell.Add(new XAttribute("s", styleId));
+            cell.Add(new XAttribute("s", styleId > 0 ? styleId : numericColumns?.Contains(c) == true ? 0 : 2));
             cell.Add(new XElement(Main + "is", new XElement(Main + "t", SanitizeXmlText(values[c] ?? ""))));
             rowEl.Add(cell);
         }

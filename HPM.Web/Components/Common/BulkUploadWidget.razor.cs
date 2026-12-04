@@ -1,10 +1,12 @@
 using System.Globalization;
+using System.Security.Claims;
 using System.Text.RegularExpressions;
 using HPM.Web.Data;
 using HPM.Web.Data.Entities;
 using HPM.Web.Security;
 using HPM.Web.Services;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.JSInterop;
@@ -17,14 +19,15 @@ public partial class BulkUploadWidget
     [Inject] private IJSRuntime JS { get; set; } = default!;
     [Inject] private NavigationManager Nav { get; set; } = default!;
     [Inject] private HospitalLicenseService Licenses { get; set; } = default!;
+    [Inject] private AuthenticationStateProvider AuthStateProvider { get; set; } = default!;
 
     [Parameter, EditorRequired] public string TypeKey { get; set; } = "doctor";
     [Parameter] public EventCallback OnImported { get; set; }
     [Parameter] public bool ShowFullPageGuide { get; set; }
     [Parameter] public bool ShowExport { get; set; } = true;
 
-    private const long MaxFileBytes = 5 * 1024 * 1024;
-    private const int MaxRows = 5000;
+    private const long MaxFileBytes = MedicineCatalogueFiles.MaxFileBytes;
+    private const int MaxRows = MedicineCatalogueFiles.MaxRows;
     private const int MedicineCategoryId = 3;
 
     private UploadType? selected;
@@ -87,18 +90,20 @@ public partial class BulkUploadWidget
                 new("Designation", false, "HRM designation name or code (default Staff Nurse)", "Staff Nurse"),
             ]),
         new("medicine", "Pharmacy Medicine", "ফার্মেসি ঔষধ", "💊", LicensedModules.Pharmacy,
-            "Medicine catalogue. Type, Generic and Supplier are created automatically if missing. Key: Name.",
-            "ঔষধের তালিকা। Type, Generic ও Supplier না থাকলে নতুন তৈরি হবে। মিলানো হয় Name দিয়ে।",
+            "Medicine catalogue only. Match by MedicineID, then SKU, then Name. Stock is read-only; use Purchases or Stock Adjustment to change stock.",
+            "শুধু ঔষধের তালিকা। MedicineID, তারপর SKU, তারপর Name দিয়ে মিলবে। স্টক পরিবর্তন করতে Purchase বা Stock Adjustment ব্যবহার করুন।",
             [
                 new("Name", true, "Brand name with strength (max 200)", "Napa 500mg"),
-                new("Type", false, "Dosage type", "Tablet"),
-                new("Generic", false, "Generic name", "Paracetamol"),
-                new("Supplier", false, "Supplier / company (max 50)", "Beximco Pharma"),
+                new("Type", true, "Dosage type; created if missing (max 100)", "Tablet"),
+                new("Generic", true, "Generic name; created if missing (max 200)", "Paracetamol"),
+                new("Supplier", true, "Supplier / company; created if missing (max 50)", "Beximco Pharma"),
                 new("BuyRate", false, "Number", "0.80"),
                 new("SaleRate", true, "Number", "1.20"),
                 new("ReOrderLevel", false, "Whole number", "100"),
                 new("VatApplicable", false, "Yes / No", "No"),
                 new("SKU", false, "Unique SKU / barcode (max 50, blank = auto MED-xxxxx)", ""),
+                new("MedicineID", false, "Keep unchanged when editing an export; blank for new medicines", ""),
+                new("AvailableStockReadOnly", false, "Reference only; never imports stock quantities", ""),
             ]),
         new("canteen", "Canteen Food", "ক্যান্টিন খাবার", "🍽️", LicensedModules.Canteen,
             "Canteen food & products. Category is created automatically if missing. Key: Name.",
@@ -397,6 +402,9 @@ public partial class BulkUploadWidget
                 validations.Add(new(3, "PharmacySuppliers", supRows.Count));
 
                 var meds = await db.Services.AsNoTracking().Where(x => x.CategoryID == MedicineCategoryId).OrderBy(x => x.Name).ToListAsync();
+                var availableStock = await PharmacyStockAvailability.Query(db, DateTime.Today)
+                    .GroupBy(x => x.ServiceID).Select(g => new { ID = g.Key, Qty = g.Sum(x => x.Balance) })
+                    .ToDictionaryAsync(x => x.ID, x => x.Qty);
                 foreach (var m in meds)
                 {
                     dataRows.Add([
@@ -408,7 +416,9 @@ public partial class BulkUploadWidget
                         Dec(m.SaleRate),
                         IntStr(m.ReOrderLevel),
                         m.IsVATApp == true ? "Yes" : "No",
-                        m.Sku ?? ""
+                        m.Sku ?? "",
+                        m.ID.ToString(CultureInfo.InvariantCulture),
+                        availableStock.GetValueOrDefault(m.ID).ToString(CultureInfo.InvariantCulture)
                     ]);
                 }
                 break;
@@ -535,23 +545,34 @@ public partial class BulkUploadWidget
 
         var sheets = new List<XlsxWorkbookBuilder.SheetSpec>(1 + lookupSheets.Count)
         {
-            new(mainSheetName, headers, dataRows, validations)
+            new(mainSheetName, headers, dataRows, validations, selected.Key == "medicine" ? MedicineCatalogueFiles.NumericColumns : null)
         };
         sheets.AddRange(lookupSheets);
 
             await SetProgressAsync(65, L("Excel ফাইল তৈরি হচ্ছে...", "Generating Excel file..."));
-            var xlsx = XlsxWorkbookBuilder.Build(sheets);
+            var download = selected.Key == "medicine"
+                ? MedicineCatalogueFiles.Export(sheets)
+                : new MedicineCatalogueFiles.Download(XlsxWorkbookBuilder.Build(sheets), "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", 1);
             var downloadName = templateOnly
-                ? $"{selected.Key}-template.xlsx"
-                : $"{selected.Key}-export-{DateTime.Today:yyyyMMdd}.xlsx";
+                ? $"{selected.Key}-template.{download.Extension}"
+                : $"{selected.Key}-export-{DateTime.Today:yyyyMMdd}.{download.Extension}";
             await SetProgressAsync(100, L("ডাউনলোড প্রস্তুত", "Download ready"));
             await JS.InvokeVoidAsync("hpm.downloadFile",
                 downloadName,
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                Convert.ToBase64String(xlsx));
+                download.ContentType,
+                Convert.ToBase64String(download.Content));
+            if (download.PartCount > 1)
+            {
+                message = L($"ZIP ফাইল খুলে {download.PartCount}টি Excel ফাইল একটি করে import করুন।", $"Extract the ZIP and import the {download.PartCount} Excel files one at a time.");
+                messageClass = "info";
+            }
             await Task.Delay(250);
             activeModal = ActiveModalKind.None;
-            await OnImported.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Fail(L("Excel তৈরি করা যায়নি: ", "Could not export Excel: ") + ex.Message);
+            activeModal = ActiveModalKind.None;
         }
         finally
         {
@@ -581,7 +602,7 @@ public partial class BulkUploadWidget
             await SetProgressAsync(25, L("ফাইল পড়া হচ্ছে...", "Reading file..."));
             using var ms = new MemoryStream();
             await file.OpenReadStream(MaxFileBytes).CopyToAsync(ms);
-            var table = TabularFileReader.Read(file.Name, ms.ToArray());
+            var table = TabularFileReader.Read(file.Name, ms.ToArray(), selected.Key == "medicine" ? "Medicines" : null);
             if (table.Count < 2)
             {
                 Fail(L("ফাইলে header-এর নিচে কোনো ডেটা নেই।", "The file has no data rows under the header."));
@@ -594,6 +615,17 @@ public partial class BulkUploadWidget
             }
 
             var header = table[0].Select(Normalize).ToArray();
+            if (header.Where(x => x.Length > 0).GroupBy(x => x).Any(g => g.Count() > 1))
+            {
+                Fail(L("একই column একাধিকবার আছে। প্রতিটি column-এর আলাদা নাম দিন।", "Duplicate column headers are not allowed."));
+                return;
+            }
+            if (selected.Key == "medicine" && header.Any(MedicineCatalogueFiles.IsStockInputColumn))
+            {
+                Fail(L("এই import-এ stock পরিবর্তন হয় না। Stock/OpeningStock/Balance/Quantity column সরান; পুরোনো export-এর Stock column-এর নাম AvailableStockReadOnly করুন। স্টক পরিবর্তনে Purchase বা Stock Adjustment ব্যবহার করুন।",
+                    "Catalogue import cannot change stock. Remove Stock/OpeningStock/Balance/Quantity columns, or rename legacy Stock to AvailableStockReadOnly. Use Purchases or Stock Adjustment for stock changes."));
+                return;
+            }
             var missing = selected.Columns.Where(c => c.Required && !header.Contains(Normalize(c.Name))).Select(c => c.Name).ToList();
             if (missing.Count > 0)
             {
@@ -641,6 +673,7 @@ public partial class BulkUploadWidget
     {
         if (selected is null || ImportableCount == 0) return;
         busy = true;
+        var committed = false;
         try
         {
             await SetProgressAsync(20, L("ডেটা প্রস্তুত হচ্ছে...", "Preparing import..."));
@@ -651,6 +684,7 @@ public partial class BulkUploadWidget
                 await ProcessAsync(db, commit: true);
                 return (rows.Count(r => r.Status == RowStatus.New), rows.Count(r => r.Status == RowStatus.Update));
             });
+            committed = true;
             var skipped = rows.Count(r => r.Status is RowStatus.Skip or RowStatus.Error);
             rows = [];
             selectedFileName = null;
@@ -664,7 +698,9 @@ public partial class BulkUploadWidget
         }
         catch (Exception ex)
         {
-            Fail(L("আপলোড ব্যর্থ হয়েছে, কোনো ডেটা সেভ হয়নি: ", "Import failed, nothing was saved: ") + (ex.InnerException?.Message ?? ex.Message));
+            Fail((committed
+                ? L("ডেটা সেভ হয়েছে, কিন্তু তালিকা রিফ্রেশ হয়নি। পেজ রিলোড করুন: ", "Data was saved, but the list could not refresh. Reload the page: ")
+                : L("আপলোড ব্যর্থ হয়েছে, কোনো ডেটা সেভ হয়নি: ", "Import failed, nothing was saved: ")) + (ex.InnerException?.Message ?? ex.Message));
         }
         finally
         {
@@ -853,27 +889,26 @@ public partial class BulkUploadWidget
         var types = (await db.MedicineTypes.ToListAsync()).GroupBy(x => x.Type.Trim(), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         var generics = (await db.GenericGroups.ToListAsync()).Where(x => !string.IsNullOrWhiteSpace(x.Name)).GroupBy(x => x.Name!.Trim(), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         var suppliers = (await db.PharmacySuppliers.ToListAsync()).Where(x => !string.IsNullOrWhiteSpace(x.Name)).GroupBy(x => x.Name!.Trim(), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-        var existing = (await db.Services.Where(x => x.CategoryID == MedicineCategoryId).ToListAsync())
-            .Where(x => !string.IsNullOrWhiteSpace(x.Name)).GroupBy(x => x.Name!.Trim(), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var existing = await db.Services.Where(x => x.CategoryID == MedicineCategoryId).ToListAsync();
+        var identity = new MedicineCatalogueIndex(existing);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenTargets = new HashSet<int>();
         var toWrite = new List<(ImportRow Row, Service? Existing, string Name)>();
-        var skuOwners = existing.Values
-            .Where(x => !string.IsNullOrWhiteSpace(x.Sku))
-            .GroupBy(x => x.Sku!.Trim(), StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.First().Name!.Trim(), StringComparer.OrdinalIgnoreCase);
         var seenSku = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var r in rows)
         {
             var name = r.Required("Name", 200);
             r.Label = name;
-            r.MaxLen("Type", 100); r.MaxLen("Generic", 200); r.MaxLen("Supplier", 50); r.MaxLen("SKU", 50);
+            r.Required("Type", 100); r.Required("Generic", 200); r.Required("Supplier", 50); r.MaxLen("SKU", 50);
+            var id = r.Int("MedicineID");
+            if (id is <= 0) r.Error("MedicineID must be positive, or blank for a new medicine.");
+            var (med, matchError) = identity.Resolve(id, r.Optional("SKU"), name);
+            if (matchError is not null) r.Error(matchError);
             if (r.Optional("SKU") is { } sku)
             {
                 if (!seenSku.Add(sku))
                     r.Error(L($"SKU '{sku}' ফাইলে একাধিকবার আছে", $"SKU '{sku}' repeats in this file"));
-                else if (skuOwners.TryGetValue(sku, out var owner) && !string.Equals(owner, name, StringComparison.OrdinalIgnoreCase))
-                    r.Error(L($"SKU '{sku}' অন্য ঔষধ ({owner})-এর", $"SKU '{sku}' already belongs to {owner}"));
             }
             var buy = r.Decimal("BuyRate");
             var sale = r.Decimal("SaleRate", required: true);
@@ -885,24 +920,30 @@ public partial class BulkUploadWidget
                 if (v is not null && !known(v))
                     r.Messages.Add(L($"নতুন {col} তৈরি হবে: {v}", $"New {col} will be created: {v}"));
             }
-            existing.TryGetValue(name, out var med);
+            if (!r.HasErrors && med is not null && !seenTargets.Add(med.ID))
+                r.Error("The same MedicineID/SKU is targeted by more than one row.");
             if (ResolveExisting(r, med is not null, seen, name)) toWrite.Add((r, med, name));
         }
         if (!commit || toWrite.Count == 0) return;
 
         // Create missing masters first so their identity IDs exist.
+        var user = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        if (!int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
+            throw new InvalidOperationException("Sign in again before importing medicines.");
         foreach (var (r, _, _) in toWrite)
         {
-            if (r.Optional("Type") is { } t && !types.ContainsKey(t)) { var e = new MedicineType { Type = t, EnteredBy = 1, TransDate = DateTime.Now }; db.MedicineTypes.Add(e); types[t] = e; }
-            if (r.Optional("Generic") is { } g && !generics.ContainsKey(g)) { var e = new GenericGroup { Name = g, EnteredBy = 1, TransDate = DateTime.Now }; db.GenericGroups.Add(e); generics[g] = e; }
+            if (r.Optional("Type") is { } t && !types.ContainsKey(t)) { var e = new MedicineType { Type = t, EnteredBy = userId, TransDate = DateTime.Now }; db.MedicineTypes.Add(e); types[t] = e; }
+            if (r.Optional("Generic") is { } g && !generics.ContainsKey(g)) { var e = new GenericGroup { Name = g, EnteredBy = userId, TransDate = DateTime.Now }; db.GenericGroups.Add(e); generics[g] = e; }
             if (r.Optional("Supplier") is { } s && !suppliers.ContainsKey(s)) { var e = new SupplierPharmacy { Name = s, TransDate = DateTime.Now }; db.PharmacySuppliers.Add(e); suppliers[s] = e; }
         }
         await db.SaveChangesAsync();
 
+        var written = new List<Service>();
         foreach (var (r, med, name) in toWrite)
         {
             var entity = med ?? new Service { Name = name, CategoryID = MedicineCategoryId, InvestigationModuleID = 0 };
             if (med is null) db.Services.Add(entity);
+            entity.Name = name;
             if (r.Optional("Type") is { } t) entity.TypeID = types[t].ID;
             if (r.Optional("Generic") is { } g) entity.GenericID = generics[g].ID;
             if (r.Optional("Supplier") is { } s) entity.SupplierID = suppliers[s].ID;
@@ -911,7 +952,13 @@ public partial class BulkUploadWidget
             entity.ReOrderLevel = r.Int("ReOrderLevel") ?? entity.ReOrderLevel;
             entity.IsVATApp = r.Bool("VatApplicable") ?? entity.IsVATApp ?? false;
             if (r.Optional("SKU") is { } sku) entity.Sku = sku.ToUpperInvariant();
+            written.Add(entity);
         }
+        await db.SaveChangesAsync();
+        var reserved = (await db.Services.Where(x => x.CategoryID == MedicineCategoryId && x.Sku != null)
+            .Select(x => x.Sku!).ToListAsync()).Select(x => x.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var entity in written.Where(x => string.IsNullOrWhiteSpace(x.Sku)))
+            entity.Sku = MedicineCatalogueRules.AllocateSku(entity.ID, reserved);
     }
 
     private async Task ProcessCanteenAsync(HpmDbContext db, bool commit)
