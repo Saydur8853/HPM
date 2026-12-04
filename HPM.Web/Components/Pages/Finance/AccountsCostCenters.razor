@@ -236,7 +236,7 @@
                                 <tr>
                                     <td><b>@source.Name</b> <small class="muted">@source.Code</small></td>
                                     <td>
-                                        <select value="@basis" @onchange='e => SetBasisAsync(source.ID, e.Value?.ToString() ?? "None")' disabled="@IsBusy">
+                                        <select @key="@($"basis-{source.ID}-{basisNonce}")" value="@basis" @onchange='e => SetBasisAsync(source.ID, e.Value?.ToString() ?? "None")' disabled="@IsBusy">
                                             <option value="None">@I18n.T("Not spread")</option>
                                             <option value="Revenue">@I18n.T("Income share")</option>
                                             <option value="Area">@I18n.T("Floor area")</option>
@@ -303,6 +303,7 @@
     private CostCenter editor = new() { CenterType = "Revenue", IsActive = true };
     private int addFor, fixedTarget;
     private decimal fixedWeight;
+    private int basisNonce;
 
     protected override async Task OnFinanceInitializedAsync() => await LoadAsync();
     protected override Task OnRangeChangedAsync() => LoadResultAsync();
@@ -401,7 +402,15 @@
             else
             {
                 var x = await db.CostCenters.FindAsync(editor.ID);
-                if (x is null) return;
+                if (x is null) throw new InvalidOperationException(I18n.T("This department no longer exists."));
+                if (x.IsActive && !editor.IsActive && !x.IsSystem)
+                {
+                    // A department still carrying assets or receiving fixed allocations cannot be switched off.
+                    var assetCount = await db.FixedAssets.CountAsync(a => a.CostCenterID == x.ID && a.Status == "Active");
+                    if (assetCount > 0) throw new InvalidOperationException($"{assetCount} {I18n.T("active fixed asset(s) are in this department. Transfer them first.")}");
+                    if (await db.AllocationRules.AnyAsync(r => r.IsActive && r.Basis == "Fixed" && r.TargetCostCenterID == x.ID))
+                        throw new InvalidOperationException(I18n.T("This department receives a fixed-percentage allocation. Remove it from the allocation rules first."));
+                }
                 if (!x.IsSystem) { x.Code = editor.Code; x.CenterType = editor.CenterType; }
                 x.Name = editor.Name; x.Incharge = editor.Incharge; x.AreaSqFt = editor.AreaSqFt;
                 x.IsActive = x.IsSystem || editor.IsActive; // a standard department always stays active
@@ -413,7 +422,18 @@
             centers = await db.CostCenters.AsNoTracking().OrderBy(x => x.Code).ToListAsync();
             await LoadResultCoreAsync(db);
         }
-        catch (Exception ex) { Fail(RootMessage(ex)); }
+        catch (Exception ex)
+        {
+            Fail(RootMessage(ex));
+            // Show what is really stored, not the rejected edit.
+            try
+            {
+                await using var db = await DbFactory.CreateDbContextAsync();
+                centers = await db.CostCenters.AsNoTracking().OrderBy(x => x.Code).ToListAsync();
+                if (editor.ID != 0 && centers.FirstOrDefault(c => c.ID == editor.ID) is { } fresh) Select(fresh);
+            }
+            catch { /* keep the first error */ }
+        }
         finally { IsBusy = false; }
     }
 
@@ -466,6 +486,15 @@
 
     private async Task SetBasisAsync(int sourceId, string basis)
     {
+        if (IsBusy) return;
+        var fixedTargets = rules.Count(r => r.SourceCostCenterID == sourceId && r.Basis == "Fixed" && r.TargetCostCenterID != null);
+        if (basis != "Fixed" && fixedTargets > 0
+            && !await ConfirmAsync($"{CenterName(sourceId)}: {I18n.T("switching away from fixed percentages deletes its")} {fixedTargets} {I18n.T("receiving department rule(s). Continue?")}"))
+        {
+            // Put the select back to the stored basis.
+            basisNonce++; // re-create the select so it shows the stored basis again
+            return;
+        }
         await RunAsync(async db =>
         {
             var existing = await db.AllocationRules.Where(x => x.SourceCostCenterID == sourceId).ToListAsync();
@@ -542,7 +571,20 @@
             await using var db = await DbFactory.CreateDbContextAsync();
             await work(db);
         }
-        catch (Exception ex) { Fail(RootMessage(ex)); }
+        catch (Exception ex)
+        {
+            Fail(RootMessage(ex));
+            // A failed change leaves the screen showing the stored values again.
+            basisNonce++;
+            try
+            {
+                await using var db = await DbFactory.CreateDbContextAsync();
+                serviceCategories = await db.ServiceCategories.AsNoTracking().OrderBy(x => x.Name).ToListAsync();
+                bedCategories = await db.BedCategories.AsNoTracking().OrderBy(x => x.Name).ToListAsync();
+                rules = await db.AllocationRules.AsNoTracking().ToListAsync();
+            }
+            catch { /* keep the first error */ }
+        }
         finally { IsBusy = false; }
     }
 

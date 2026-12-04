@@ -2,6 +2,7 @@
 @attribute [Authorize(Roles = RoleNames.Administrator + "," + RoleNames.BloodBankOperator + "," + RoleNames.LabTechnician + "," + RoleNames.Doctor + "," + RoleNames.Nurse + "," + RoleNames.IPDOperator)]
 @inject IDbContextFactory<HpmDbContext> DbFactory
 @inject AuthenticationStateProvider AuthStateProvider
+@inject IJSRuntime JS
 @using System.Security.Claims
 
 <PageTitle>Blood Bank & Transfusion | @Branding.HospitalName</PageTitle>
@@ -40,15 +41,15 @@
         <div class="bb-date"><b>@DateTime.Today.ToString("dd")</b><span>@DateTime.Today.ToString("MMM yyyy")</span></div>
     </header>
 
-    @if (!string.IsNullOrWhiteSpace(message))
+    @if (!string.IsNullOrWhiteSpace(message) && msgScope == "page")
     {
-        <div class="bb-alert @(isError ? "error" : "success")">@message</div>
+        <div class="tk-footer-msg tk-footer-msg-@(isError ? "danger" : "success") bb-page-msg" role="@(isError ? "alert" : "status")" aria-live="polite"><span class="tk-footer-msg-icon">@(isError ? "⚠" : "✓")</span><span>@message</span></div>
     }
 
     <nav class="bb-tabs">
         @foreach (var tab in VisibleTabs)
         {
-            <button class="@(activeTab == tab.Key ? "active" : null)" @onclick="() => activeTab = tab.Key"><span>@tab.Icon</span>@tab.Label @if (tab.Count > 0) { <b>@tab.Count</b> }</button>
+            <button type="button" class="@(activeTab == tab.Key ? "active" : null)" @onclick="() => SetTab(tab.Key)"><span>@tab.Icon</span>@tab.Label @if (tab.Count > 0) { <b>@tab.Count</b> }</button>
         }
     </nav>
 
@@ -82,10 +83,10 @@
     else if (activeTab == "overview")
     {
         <section class="bb-kpis">
-            <article><small>AVAILABLE UNITS</small><strong>@AvailableComponents.Count()</strong><span>screened and in date</span></article>
-            <article><small>QUARANTINE</small><strong>@donations.Count(x => x.Status == "Quarantine")</strong><span>awaiting screening</span></article>
-            <article><small>URGENT REQUESTS</small><strong>@requisitions.Count(x => x.Priority == "Emergency" && x.Status != "Fulfilled" && x.Status != "Cancelled")</strong><span>not yet fulfilled</span></article>
-            <article class="danger"><small>EXPIRING ≤ 7 DAYS</small><strong>@ExpiringComponents.Count()</strong><span>use first or discard</span></article>
+            <article><small>AVAILABLE UNITS</small><strong>@kpi.Available</strong><span>screened and in date</span></article>
+            <article><small>QUARANTINE</small><strong>@kpi.Quarantine</strong><span>awaiting screening</span></article>
+            <article><small>URGENT / EMERGENCY REQUESTS</small><strong>@kpi.Urgent</strong><span>not yet fulfilled</span></article>
+            <article class="danger"><small>EXPIRING ≤ 7 DAYS</small><strong>@kpi.Expiring</strong><span>use first or discard</span></article>
         </section>
         <section class="bb-two-col">
             <article class="bb-card">
@@ -93,23 +94,23 @@
                 <div class="blood-grid">
                     @foreach (var group in BloodGroups)
                     {
-                        <button @onclick="() => OpenStock(group)"><b>@group</b><strong>@AvailableComponents.Count(x => x.BloodGroup == group)</strong><span>units</span></button>
+                        <button type="button" @onclick="() => OpenStock(group)"><b>@group</b><strong>@availableByGroup.GetValueOrDefault(group)</strong><span>units</span></button>
                     }
                 </div>
             </article>
             <article class="bb-card">
                 <div class="bb-card-head"><div><small>ACTION QUEUE</small><h2>Pending clinical work</h2></div></div>
                 <div class="queue-list">
-                    <button @onclick='() => SetTab("screening")'><span>Unscreened donations</span><b>@donations.Count(x => x.Status == "Quarantine")</b></button>
-                    <button @onclick='() => SetTab("requests")'><span>Pending requisitions</span><b>@requisitions.Count(x => x.Status == "Pending")</b></button>
-                    <button @onclick='() => SetTab("crossmatch")'><span>Matched, awaiting issue</span><b>@crossMatches.Count(x => x.Result == "Compatible" && x.Issue == null)</b></button>
-                    <button @onclick='() => SetTab("stock")'><span>Expired units</span><b>@components.Count(x => x.Status == "Available" && x.ExpiresAt <= DateTime.Now)</b></button>
+                    <button type="button" @onclick='() => SetTab("screening")'><span>Unscreened donations</span><b>@kpi.Quarantine</b></button>
+                    <button type="button" @onclick='() => SetTab("requests")'><span>Pending requisitions</span><b>@kpi.Pending</b></button>
+                    <button type="button" @onclick='() => SetTab("crossmatch")'><span>Matched, awaiting issue</span><b>@kpi.AwaitingIssue</b></button>
+                    <button type="button" @onclick='() => SetTab("stock")'><span>Expired units to discard</span><b>@kpi.Expired</b></button>
                 </div>
             </article>
         </section>
         <section class="bb-card">
             <div class="bb-card-head"><div><small>RECENT ACTIVITY</small><h2>Latest issued units</h2></div></div>
-            @IssueTable(issues.Take(8))
+            @IssueTable(issues.Take(8), false)
         </section>
     }
     else if (activeTab == "donors")
@@ -118,24 +119,24 @@
             <EditForm Model="donorForm" OnValidSubmit="SaveDonor" class="bb-card form-card"><DataAnnotationsValidator />
                 <div class="bb-card-head"><div><small>REGISTRATION</small><h2>New donor</h2></div></div>
                 <div class="bb-form">
-                    <label class="wide">Full name<InputText @bind-Value="donorForm.Name" /></label>
-                    <label>Sex<InputSelect @bind-Value="donorForm.Sex"><option value="">Select</option><option>Male</option><option>Female</option><option>Other</option></InputSelect></label>
+                    <label class="wide">Full name<InputText @bind-Value="donorForm.Name" /><ValidationMessage For="() => donorForm.Name" /></label>
+                    <label>Sex<InputSelect @bind-Value="donorForm.Sex"><option value="">Select</option><option>Male</option><option>Female</option><option>Other</option></InputSelect><ValidationMessage For="() => donorForm.Sex" /></label>
                     <label>Date of birth<InputDate @bind-Value="donorForm.DateOfBirth" /></label>
-                    <label>Blood group<InputSelect @bind-Value="donorForm.BloodGroup"><option value="">Select</option>@foreach (var x in BloodGroups) { <option>@x</option> }</InputSelect></label>
-                    <label>Weight (kg)<InputNumber @bind-Value="donorForm.WeightKg" /></label>
-                    <label>Contact<InputText @bind-Value="donorForm.ContactNo" /></label>
+                    <label>Blood group<InputSelect @bind-Value="donorForm.BloodGroup"><option value="">Select</option>@foreach (var x in BloodGroups) { <option>@x</option> }</InputSelect><ValidationMessage For="() => donorForm.BloodGroup" /></label>
+                    <label>Weight (kg)<InputNumber @bind-Value="donorForm.WeightKg" min="45" step="0.1" /><ValidationMessage For="() => donorForm.WeightKg" /></label>
+                    <label>Contact<InputText @bind-Value="donorForm.ContactNo" /><ValidationMessage For="() => donorForm.ContactNo" /></label>
                     <label>NID / Passport<InputText @bind-Value="donorForm.NationalId" /></label>
                     <label class="wide">Address<InputText @bind-Value="donorForm.Address" /></label>
                     <label class="wide">Medical notes<InputTextArea @bind-Value="donorForm.MedicalNotes" /></label>
-                    <ValidationSummary />
-                    <button class="primary wide" type="submit">Register donor</button>
+                    @FormMessage("donor")
+                    <button class="primary wide" type="submit" disabled="@saving">@(Busy("donor") ? "Registering…" : "Register donor")</button>
                 </div>
             </EditForm>
             <article class="bb-card">
-                <div class="bb-card-head"><div><small>@donors.Count RECORDS</small><h2>Donor registry</h2></div><input placeholder="Search donor…" @bind="donorSearch" @bind:event="oninput" /></div>
+                <div class="bb-card-head"><div><small>@kpi.Donors RECORDS @(donors.Count < kpi.Donors ? $"· SHOWING {donors.Count}" : "")</small><h2>Donor registry</h2></div><input placeholder="Search name, donor no., contact…" aria-label="Search donors" @bind="donorSearch" @bind:event="oninput" @bind:after="SearchDonorsAsync" /></div>
                 <div class="table-wrap"><table><thead><tr><th>Donor</th><th>Group</th><th>Contact</th><th>Last donation</th><th>Status</th></tr></thead><tbody>
-                    @foreach (var x in FilteredDonors)
-                    {<tr><td><b>@x.Name</b><small>@x.DonorNo</small></td><td><span class="blood-pill">@x.BloodGroup</span></td><td>@x.ContactNo</td><td>@(x.Donations.OrderByDescending(d => d.CollectedAt).FirstOrDefault()?.CollectedAt.ToString("dd MMM yyyy") ?? "Never")</td><td><span class="status @(x.IsDeferred ? "bad" : "good")">@(x.IsDeferred ? "Deferred" : "Eligible")</span></td></tr>}
+                    @foreach (var x in donors)
+                    {<tr><td><b>@x.Name</b><small>@x.DonorNo</small></td><td><span class="blood-pill">@x.BloodGroup</span></td><td>@x.ContactNo</td><td>@(x.Donations.OrderByDescending(d => d.CollectedAt).FirstOrDefault()?.CollectedAt.ToString("dd MMM yyyy") ?? "Never")</td><td><span class="status @(IsDeferredNow(x) ? "bad" : "good")" title="@(IsDeferredNow(x) ? x.DeferralReason : null)">@DonorStatus(x)</span>@if (IsDeferredNow(x) && !string.IsNullOrWhiteSpace(x.DeferralReason)) { <small class="bb-muted">@x.DeferralReason</small> }</td></tr>}
                 </tbody></table></div>
             </article>
         </section>
@@ -146,18 +147,21 @@
             <EditForm Model="donationForm" OnValidSubmit="SaveDonation" class="bb-card form-card"><DataAnnotationsValidator />
                 <div class="bb-card-head"><div><small>COLLECTION</small><h2>Record donation</h2></div></div>
                 <div class="bb-form">
-                    <label class="wide">Eligible donor<select @bind="donationForm.DonorID"><option value="0">Select donor</option>@foreach (var x in EligibleDonors) { <option value="@x.ID">@x.DonorNo · @x.Name · @x.BloodGroup</option> }</select></label>
-                    <label>Collected at<InputDate @bind-Value="donationForm.CollectedAt" /></label>
-                    <label>Volume (ml)<InputNumber @bind-Value="donationForm.VolumeMl" /></label>
+                    <label class="wide">Find donor<input placeholder="Search name, donor no., contact…" @bind="donorSearch" @bind:event="oninput" @bind:after="SearchDonorsAsync" /></label>
+                    <label class="wide">Eligible donor<select name="donationForm.DonorID" @bind="donationForm.DonorID"><option value="0">Select donor</option>@foreach (var x in EligibleDonors) { <option value="@x.ID">@x.DonorNo · @x.Name · @x.BloodGroup</option> }</select><ValidationMessage For="() => donationForm.DonorID" /></label>
+                    <label>Collected at<InputDate Type="InputDateType.DateTimeLocal" @bind-Value="donationForm.CollectedAt" /></label>
+                    <label>Volume (ml)<InputNumber @bind-Value="donationForm.VolumeMl" /><ValidationMessage For="() => donationForm.VolumeMl" /></label>
                     <label>Collection type<InputSelect @bind-Value="donationForm.CollectionType"><option>Whole Blood</option><option>Apheresis</option></InputSelect></label>
-                    <label class="wide">Remarks<InputTextArea @bind-Value="donationForm.Remarks" /></label>
-                    <button class="primary wide" type="submit">Save collection & quarantine</button>
+                    <label class="wide">Remarks<InputTextArea @bind-Value="donationForm.Remarks" /><ValidationMessage For="() => donationForm.Remarks" /></label>
+                    <p class="form-note wide">Deferred donors are not listed. Whole blood needs 90 days since the last whole-blood donation; any two donations need at least 48 hours.</p>
+                    @FormMessage("donation")
+                    <button class="primary wide" type="submit" disabled="@saving">@(Busy("donation") ? "Saving…" : "Save collection & quarantine")</button>
                 </div>
             </EditForm>
             <article class="bb-card">
                 <div class="bb-card-head"><div><small>CHAIN OF CUSTODY</small><h2>Recent collections</h2></div></div>
                 <div class="table-wrap"><table><thead><tr><th>Bag</th><th>Donor</th><th>Group</th><th>Collected</th><th>Status</th></tr></thead><tbody>
-                    @foreach (var x in donations.Take(50)) { <tr><td><b>@x.BagNo</b></td><td>@x.Donor?.Name</td><td><span class="blood-pill">@x.BloodGroup</span></td><td>@x.CollectedAt.ToString("dd MMM, HH:mm")</td><td><span class="status @StatusClass(x.Status)">@x.Status</span></td></tr> }
+                    @foreach (var x in donations.Take(50)) { <tr><td><b>@x.BagNo</b><small>@x.CollectionType</small></td><td>@x.Donor?.Name</td><td><span class="blood-pill">@x.BloodGroup</span></td><td>@x.CollectedAt.ToString("dd MMM, HH:mm")</td><td><span class="status @StatusClass(x.Status)">@x.Status</span></td></tr> }
                 </tbody></table></div>
             </article>
         </section>
@@ -168,7 +172,7 @@
             <EditForm Model="screenForm" OnValidSubmit="SaveScreening" class="bb-card form-card"><DataAnnotationsValidator />
                 <div class="bb-card-head"><div><small>TTI SCREENING</small><h2>Test & prepare component</h2></div></div>
                 <div class="bb-form">
-                    <label class="wide">Quarantined bag<select @bind="screenForm.DonationID"><option value="0">Select bag</option>@foreach (var x in donations.Where(x => x.Status == "Quarantine")) { <option value="@x.ID">@x.BagNo · @x.BloodGroup · @x.Donor?.Name</option> }</select></label>
+                    <label class="wide">Quarantined bag<select name="screenForm.DonationID" @bind="screenForm.DonationID"><option value="0">Select bag</option>@foreach (var x in donations.Where(x => x.Status == "Quarantine")) { <option value="@x.ID">@x.BagNo · @x.BloodGroup · @x.Donor?.Name · @x.CollectedAt.ToString("dd MMM HH:mm")</option> }</select></label>
                     @foreach (var test in ScreeningTests)
                     {
                         <label>@test.Label<select value="@test.Get()" @onchange="e => ChangeScreening(test, e)"><option>Negative</option><option>Reactive</option><option>Indeterminate</option></select></label>
@@ -177,8 +181,9 @@
                     <label>Component volume (ml)<InputNumber @bind-Value="screenForm.ComponentVolumeMl" /></label>
                     <label>Storage location<InputText @bind-Value="screenForm.StorageLocation" /></label>
                     <label class="wide">Remarks<InputTextArea @bind-Value="screenForm.Remarks" /></label>
-                    <button class="primary wide" type="submit">Verify screening & release</button>
-                    <p class="form-note wide">Any reactive or indeterminate result rejects the bag. Only all-negative screening creates an available component.</p>
+                    @FormMessage("screen")
+                    <button class="primary wide" type="submit" disabled="@saving">@(Busy("screen") ? "Saving…" : "Verify screening & release")</button>
+                    <p class="form-note wide">Any reactive or indeterminate result rejects the bag and defers the donor (HIV, hepatitis B/C or syphilis reactive: permanent). Expiry is counted from the collection time.</p>
                 </div>
             </EditForm>
             <article class="bb-card"><div class="bb-card-head"><div><small>SCREENING HISTORY</small><h2>Verified donations</h2></div></div>
@@ -191,9 +196,10 @@
     else if (activeTab == "stock")
     {
         <section class="bb-card">
-            <div class="bb-card-head"><div><small>COMPONENT INVENTORY</small><h2>Blood stock</h2></div><div class="filters"><select @bind="stockGroup"><option value="">All groups</option>@foreach (var x in BloodGroups) { <option>@x</option> }</select><select @bind="stockType"><option value="">All components</option>@foreach (var x in ComponentTypes) { <option>@x</option> }</select></div></div>
-            <div class="table-wrap"><table><thead><tr><th>Component</th><th>Group</th><th>Type</th><th>Volume</th><th>Location</th><th>Expiry</th><th>Status</th></tr></thead><tbody>
-                @foreach (var x in FilteredComponents) { var expired = x.ExpiresAt <= DateTime.Now; <tr class="@(expired ? "expired" : null)"><td><b>@x.ComponentNo</b><small>Bag @x.Donation?.BagNo</small></td><td><span class="blood-pill">@x.BloodGroup</span></td><td>@x.ComponentType</td><td>@x.VolumeMl ml</td><td>@x.StorageLocation</td><td>@x.ExpiresAt.ToString("dd MMM yyyy HH:mm")</td><td><span class="status @(expired ? "bad" : StatusClass(x.Status))">@(expired && x.Status == "Available" ? "Expired" : x.Status)</span></td></tr> }
+            <div class="bb-card-head"><div><small>COMPONENT INVENTORY</small><h2>Blood stock</h2></div><div class="filters"><select @bind="stockGroup" aria-label="Filter blood group"><option value="">All groups</option>@foreach (var x in BloodGroups) { <option>@x</option> }</select><select @bind="stockType" aria-label="Filter component"><option value="">All components</option>@foreach (var x in ComponentTypes) { <option>@x</option> }</select></div></div>
+            @FormMessage("stock")
+            <div class="table-wrap"><table><thead><tr><th>Component</th><th>Group</th><th>Type</th><th>Volume</th><th>Location</th><th>Expiry</th><th>Status</th><th></th></tr></thead><tbody>
+                @foreach (var x in FilteredComponents) { var expired = x.ExpiresAt <= DateTime.Now; <tr class="@(expired && x.Status == "Available" ? "expired" : null)"><td><b>@x.ComponentNo</b><small>Bag @x.Donation?.BagNo</small></td><td><span class="blood-pill">@x.BloodGroup</span></td><td>@x.ComponentType</td><td class="num">@x.VolumeMl ml</td><td>@x.StorageLocation</td><td>@x.ExpiresAt.ToString("dd MMM yyyy HH:mm")</td><td><span class="status @(expired && x.Status == "Available" ? "bad" : StatusClass(x.Status))" title="@x.DiscardReason">@(expired && x.Status == "Available" ? "Expired" : x.Status)</span></td><td>@if (expired && x.Status == "Available" && canOperate) { <button type="button" class="bb-btn-danger" disabled="@saving" @onclick="() => DiscardExpired(x)">@(Busy("stock") && busyId == x.ID ? "Discarding…" : "Discard…")</button> }</td></tr> }
             </tbody></table></div>
         </section>
     }
@@ -203,21 +209,24 @@
             <EditForm Model="requestForm" OnValidSubmit="SaveRequisition" class="bb-card form-card"><DataAnnotationsValidator />
                 <div class="bb-card-head"><div><small>CLINICAL REQUEST</small><h2>Blood requisition</h2></div></div>
                 <div class="bb-form">
-                    <label>Patient ID<div class="input-action"><InputText @bind-Value="requestForm.PatientID" /><button type="button" @onclick="FindPatient">Find</button></div></label>
-                    <label>Patient name<InputText @bind-Value="requestForm.PatientName" /></label>
-                    <label>IPD Reg. no.<InputText @bind-Value="requestForm.RegNo" /></label>
-                    <label>Blood group<InputSelect @bind-Value="requestForm.BloodGroup"><option value="">Select</option>@foreach (var x in BloodGroups) { <option>@x</option> }</InputSelect></label>
+                    <label>Patient ID<div class="input-action"><InputText @bind-Value="requestForm.PatientID" /><button type="button" disabled="@saving" @onclick="FindPatient">@(Busy("request") && finding ? "Finding…" : "Find")</button></div><ValidationMessage For="() => requestForm.PatientID" /></label>
+                    <label>Patient name<input name="requestForm.PatientName" value="@requestForm.PatientName" readonly placeholder="Loaded from Patient ID" /></label>
+                    <label>IPD Reg. no.<input name="requestForm.RegNo" value="@requestForm.RegNo" readonly placeholder="Loaded if admitted" /></label>
+                    <label>Blood group<InputSelect @bind-Value="requestForm.BloodGroup"><option value="">From patient record</option>@foreach (var x in BloodGroups) { <option>@x</option> }</InputSelect></label>
                     <label>Component<InputSelect @bind-Value="requestForm.ComponentType">@foreach (var x in ComponentTypes) { <option>@x</option> }</InputSelect></label>
-                    <label>Units<InputNumber @bind-Value="requestForm.UnitsRequested" /></label>
+                    <label>Units<InputNumber @bind-Value="requestForm.UnitsRequested" min="1" max="20" /><ValidationMessage For="() => requestForm.UnitsRequested" /></label>
                     <label>Priority<InputSelect @bind-Value="requestForm.Priority"><option>Routine</option><option>Urgent</option><option>Emergency</option></InputSelect></label>
-                    <label>Required at<InputDate @bind-Value="requestForm.RequiredAt" /></label>
-                    <label class="wide">Clinical indication<InputTextArea @bind-Value="requestForm.ClinicalIndication" /></label>
-                    <ValidationSummary /><button class="primary wide" type="submit">Submit requisition</button>
+                    <label>Required at<InputDate Type="InputDateType.DateTimeLocal" @bind-Value="requestForm.RequiredAt" /></label>
+                    <label class="wide">Clinical indication<InputTextArea @bind-Value="requestForm.ClinicalIndication" /><ValidationMessage For="() => requestForm.ClinicalIndication" /></label>
+                    <p class="form-note wide">Name, blood group and IPD Reg. no. are taken from the patient record when you submit.</p>
+                    @FormMessage("request")
+                    <button class="primary wide" type="submit" disabled="@saving">@(Busy("request") && !finding ? "Submitting…" : "Submit requisition")</button>
                 </div>
             </EditForm>
             <article class="bb-card"><div class="bb-card-head"><div><small>REQUEST QUEUE</small><h2>Patient requisitions</h2></div></div>
-                <div class="table-wrap"><table><thead><tr><th>Request</th><th>Patient</th><th>Need</th><th>Priority</th><th>Status</th></tr></thead><tbody>
-                @foreach (var x in requisitions.Take(50)) { <tr><td><b>@x.RequisitionNo</b><small>@x.RequestedAt.ToString("dd MMM, HH:mm")</small></td><td>@x.PatientName<small>@x.PatientID</small></td><td>@x.UnitsRequested × @x.ComponentType<small>@x.BloodGroup</small></td><td><span class="status @(x.Priority == "Emergency" ? "bad" : "neutral")">@x.Priority</span></td><td><span class="status @StatusClass(x.Status)">@x.Status</span></td></tr> }
+                @FormMessage("reqlist")
+                <div class="table-wrap"><table><thead><tr><th>Request</th><th>Patient</th><th>Need</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody>
+                @foreach (var x in requisitions.Take(50)) { <tr><td><b>@x.RequisitionNo</b><small>@x.RequestedAt.ToString("dd MMM, HH:mm")</small></td><td>@x.PatientName<small>@x.PatientID</small></td><td class="num">@x.UnitsRequested × @x.ComponentType<small>@x.BloodGroup</small></td><td><span class="status @(x.Priority == "Emergency" ? "bad" : x.Priority == "Urgent" ? "warn" : "neutral")">@x.Priority</span></td><td><span class="status @StatusClass(x.Status)">@x.Status</span></td><td>@if (canOperate && OpenStatuses.Contains(x.Status)) { <button type="button" class="bb-btn-danger" disabled="@saving" @onclick="() => CancelRequisition(x)">@(Busy("reqlist") && busyId == x.ID ? "Cancelling…" : "Cancel…")</button> }</td></tr> }
                 </tbody></table></div>
             </article>
         </section>
@@ -228,61 +237,109 @@
             <EditForm Model="matchForm" OnValidSubmit="SaveCrossMatch" class="bb-card form-card"><DataAnnotationsValidator />
                 <div class="bb-card-head"><div><small>COMPATIBILITY</small><h2>Cross-match</h2></div></div>
                 <div class="bb-form">
-                    <label class="wide">Open requisition<select @bind="matchForm.RequisitionID" @bind:after="OnRequestSelected"><option value="0">Select request</option>@foreach (var x in OpenRequisitions) { <option value="@x.ID">@x.RequisitionNo · @x.PatientName · @x.BloodGroup @x.ComponentType</option> }</select></label>
-                    <label class="wide">Available exact-match unit<select @bind="matchForm.ComponentID"><option value="0">Select unit</option>@foreach (var x in MatchingComponents) { <option value="@x.ID">@x.ComponentNo · expires @x.ExpiresAt.ToString("dd MMM HH:mm")</option> }</select></label>
+                    <label class="wide">Open requisition<select name="matchForm.RequisitionID" @bind="matchForm.RequisitionID" @bind:after="OnRequestSelected"><option value="0">Select request</option>@foreach (var x in OpenRequisitions) { <option value="@x.ID">@x.RequisitionNo · @x.PatientName · @x.BloodGroup @x.ComponentType · @RemainingToMatch(x) of @x.UnitsRequested to match</option> }</select></label>
+                    <label class="wide">Available exact-match unit<select name="matchForm.ComponentID" @bind="matchForm.ComponentID"><option value="0">Select unit</option>@foreach (var x in MatchingComponents) { <option value="@x.ID">@x.ComponentNo · expires @x.ExpiresAt.ToString("dd MMM HH:mm")</option> }</select></label>
                     <label>Result<InputSelect @bind-Value="matchForm.Result"><option>Compatible</option><option>Incompatible</option></InputSelect></label>
                     <label>Method<InputText @bind-Value="matchForm.Method" /></label>
                     <label class="wide">Remarks<InputTextArea @bind-Value="matchForm.Remarks" /></label>
-                    <button class="primary wide" type="submit">Save cross-match</button>
+                    @FormMessage("match")
+                    <button class="primary wide" type="submit" disabled="@saving">@(Busy("match") ? "Saving…" : "Save cross-match")</button>
                 </div>
             </EditForm>
             <article class="bb-card"><div class="bb-card-head"><div><small>ISSUE DESK</small><h2>Compatible units awaiting issue</h2></div></div>
-                @foreach (var x in crossMatches.Where(x => x.Result == "Compatible" && x.Issue == null))
+                @foreach (var x in crossMatches)
                 {
-                    <div class="issue-row"><div><b>@x.Component?.ComponentNo · @x.Component?.BloodGroup</b><span>@x.Requisition?.PatientName · @x.Requisition?.RequisitionNo</span></div><button class="primary" @onclick="() => StartIssue(x.ID)">Issue unit</button></div>
+                    <div class="issue-row"><div><b>@x.Component?.ComponentNo · @x.Component?.BloodGroup</b><span>@x.Requisition?.PatientName · @x.Requisition?.RequisitionNo</span></div><button type="button" class="primary" disabled="@saving" @onclick="() => StartIssue(x.ID)">Issue unit</button></div>
                 }
                 @if (issueForm.CrossMatchID > 0)
                 {
-                    <EditForm Model="issueForm" OnValidSubmit="IssueUnit" class="inline-form"><DataAnnotationsValidator /><h3>Handover details</h3><label>Received by<InputText @bind-Value="issueForm.ReceivedBy" /></label><label>Ward / location<InputText @bind-Value="issueForm.WardOrLocation" /></label><label>Bag charge (৳)<InputNumber @bind-Value="issueForm.ChargeAmount" min="0" step="0.01" /></label><label>Paid by<InputSelect @bind-Value="issueForm.PaymentMethod"><option value="Cash">Cash</option><option value="Bank">Bank</option><option value="MFS">MFS</option></InputSelect></label>@if (issueForm.PaymentMethod != "Cash") { <label>Ref. / Trx ID<InputText @bind-Value="issueForm.PaymentRef" /></label> }<button class="danger-btn" type="submit">Confirm issue</button><button type="button" @onclick="() => issueForm = new()">Cancel</button></EditForm>
+                    <EditForm Model="issueForm" OnValidSubmit="IssueUnit" class="inline-form"><DataAnnotationsValidator />
+                        <h3>Handover details</h3>
+                        @if (issueForm.RateMissing)
+                        {
+                            <div class="tk-footer-msg tk-footer-msg-info bb-wide" role="status"><span class="tk-footer-msg-icon">ℹ</span><span>No standard blood bag rate (BLOOD_BAG_RATE) is set in Accounts settings. Enter the charge manually.</span></div>
+                        }
+                        <label>Received by<InputText @bind-Value="issueForm.ReceivedBy" /><ValidationMessage For="() => issueForm.ReceivedBy" /></label>
+                        <label>Ward / location<InputText @bind-Value="issueForm.WardOrLocation" /></label>
+                        <label>Bag charge (৳)@if (!issueForm.RateMissing) { <small class="bb-muted">standard ৳@issueForm.StandardRate.ToString("N2")</small> }<InputNumber @bind-Value="issueForm.ChargeAmount" min="0" step="0.01" /><ValidationMessage For="() => issueForm.ChargeAmount" /></label>
+                        <label>Paid by<InputSelect @bind-Value="issueForm.PaymentMethod"><option value="Cash">Cash</option><option value="Bank">Bank</option><option value="MFS">MFS</option></InputSelect></label>
+                        @if (issueForm.PaymentMethod != "Cash") { <label>Ref. / Trx ID<InputText @bind-Value="issueForm.PaymentRef" /></label> }
+                        @if (ChargeOverridden)
+                        {
+                            <label class="bb-wide">Reason charge differs from standard rate<InputText @bind-Value="issueForm.ChargeReason" /><ValidationMessage For="() => issueForm.ChargeReason" /></label>
+                        }
+                        <div class="bb-wide">@FormMessage("issue")</div>
+                        <button class="danger-btn" type="submit" disabled="@saving">@(Busy("issue") ? "Issuing…" : "Confirm issue")</button><button type="button" disabled="@saving" @onclick="() => issueForm = new()">Cancel</button>
+                    </EditForm>
                 }
             </article>
         </section>
-        <section class="bb-card"><div class="bb-card-head"><div><small>TRANSFUSION TRACE</small><h2>Issue & return history</h2></div></div>@IssueTable(issues)</section>
+        <section class="bb-card"><div class="bb-card-head"><div><small>TRANSFUSION TRACE</small><h2>Issue & return history</h2></div></div>@IssueTable(issues, true)</section>
+    }
+
+    @if (returnForm is not null)
+    {
+        <div class="bb-modal-backdrop" @onclick="CloseReturn"></div>
+        <div class="bb-modal" role="dialog" aria-modal="true" aria-labelledby="bb-return-title">
+            <h3 id="bb-return-title">Return or discard an issued unit</h3>
+            <p class="bb-modal-sub"><b>@returnForm.ComponentNo</b> · @returnForm.PatientName · issued @returnForm.IssuedAt.ToString("dd MMM, HH:mm")</p>
+            <fieldset class="bb-choice">
+                <legend>What happens to the unit?</legend>
+                <label><input type="radio" name="returnForm.Disposition" value="Restock" checked="@(returnForm.Disposition == "Restock")" disabled="@(!returnForm.CanRestock)" @onchange='() => returnForm!.Disposition = "Restock"' /> Return to stock <small>@(returnForm.CanRestock ? "Unit is in date, unopened and back within 30 minutes of issue." : "Not allowed: more than 30 minutes since issue or unit expired.")</small></label>
+                <label><input type="radio" name="returnForm.Disposition" value="Discard" checked="@(returnForm.Disposition == "Discard")" @onchange='() => returnForm!.Disposition = "Discard"' /> Discard <small>Unit is removed from usable stock permanently.</small></label>
+            </fieldset>
+            <label class="bb-modal-field">Reason (required)<textarea name="returnForm.Reason" maxlength="300" @bind="returnForm.Reason" @bind:event="oninput" placeholder="e.g. Transfusion cancelled, patient discharged"></textarea></label>
+            @if (returnForm.ChargeAmount > 0)
+            {
+                <label class="bb-check"><input type="checkbox" name="returnForm.ReverseCharge" @bind="returnForm.ReverseCharge" /> Reverse the bag charge of ৳@returnForm.ChargeAmount.ToString("N2") (@returnForm.PaymentMethod)@(AccountingSetup.IsCashMethod(returnForm.PaymentMethod) ? " — refund from the cash drawer" : "")</label>
+            }
+            @FormMessage("return")
+            <div class="bb-modal-actions">
+                <button type="button" class="bb-btn-secondary" disabled="@saving" @onclick="CloseReturn">Cancel</button>
+                <button type="button" class="bb-btn-danger" disabled="@saving" @onclick="ConfirmReturn">@(Busy("return") ? "Saving…" : returnForm.Disposition == "Restock" ? "Return to stock" : "Discard unit")</button>
+            </div>
+        </div>
     }
 </div>
 
 @code {
-    private bool loading = true, isError, canOperate;
-    private string activeTab = "overview", message = "", donorSearch = "", stockGroup = "", stockType = "";
-    private int userId;
+    private const int RecentRows = 100, DonorRows = 300, StockHistoryRows = 200;
+    private static readonly string[] OpenStatuses = ["Pending", "Partially Matched", "Matched", "Partially Issued"];
+    private bool loading = true, isError, canOperate, saving, finding;
+    private string activeTab = "overview", message = "", msgScope = "page", donorSearch = "", stockGroup = "", stockType = "";
+    private long busyId;
+    private int userId, donorSearchVersion;
+    private Kpis kpi = new();
+    private Dictionary<string, int> availableByGroup = [];
     private List<BloodDonor> donors = [];
     private List<BloodDonation> donations = [];
     private List<BloodComponent> components = [];
     private List<BloodRequisition> requisitions = [];
     private List<BloodCrossMatch> crossMatches = [];
     private List<BloodIssue> issues = [];
-    private BloodDonor donorForm = NewDonor();
-    private BloodDonation donationForm = new();
+    private DonorInput donorForm = new();
+    private DonationInput donationForm = new();
     private ScreeningInput screenForm = new();
-    private BloodRequisition requestForm = NewRequest();
-    private BloodCrossMatch matchForm = new();
-    private BloodIssue issueForm = new();
+    private RequestInput requestForm = new();
+    private MatchInput matchForm = new();
+    private IssueInput issueForm = new();
+    private ReturnInput? returnForm;
 
     private static readonly string[] BloodGroups = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"];
     private static readonly string[] ComponentTypes = ["Whole Blood", "Packed Red Cells", "Platelets", "Fresh Frozen Plasma", "Cryoprecipitate"];
     private IEnumerable<BloodComponent> AvailableComponents => components.Where(x => x.Status == "Available" && x.ExpiresAt > DateTime.Now);
-    private IEnumerable<BloodComponent> ExpiringComponents => AvailableComponents.Where(x => x.ExpiresAt <= DateTime.Now.AddDays(7));
-    private IEnumerable<BloodDonor> EligibleDonors => donors.Where(x => !x.IsDeferred || x.DeferredUntil < DateTime.Today);
-    private IEnumerable<BloodDonor> FilteredDonors => donors.Where(x => string.IsNullOrWhiteSpace(donorSearch) || x.Name.Contains(donorSearch, StringComparison.OrdinalIgnoreCase) || x.DonorNo.Contains(donorSearch, StringComparison.OrdinalIgnoreCase) || x.ContactNo.Contains(donorSearch, StringComparison.OrdinalIgnoreCase));
+    private IEnumerable<BloodDonor> EligibleDonors => donors.Where(x => !IsDeferredNow(x));
     private IEnumerable<BloodComponent> FilteredComponents => components.Where(x => (stockGroup == "" || x.BloodGroup == stockGroup) && (stockType == "" || x.ComponentType == stockType));
-    private IEnumerable<BloodRequisition> OpenRequisitions => requisitions.Where(x => x.Status is "Pending" or "Partially Matched" or "Matched");
+    private IEnumerable<BloodRequisition> OpenRequisitions => requisitions.Where(x => OpenStatuses.Contains(x.Status) && RemainingToMatch(x) > 0);
     private IEnumerable<BloodComponent> MatchingComponents { get { var req = requisitions.FirstOrDefault(x => x.ID == matchForm.RequisitionID); return req is null ? [] : AvailableComponents.Where(x => x.BloodGroup == req.BloodGroup && x.ComponentType == req.ComponentType).OrderBy(x => x.ExpiresAt); } }
+    private bool ChargeOverridden => !issueForm.RateMissing && issueForm.ChargeAmount != issueForm.StandardRate;
+    private int UserId => userId > 0 ? userId : throw new InvalidOperationException("Your sign-in has no valid user ID. Sign out and sign in again before recording blood bank work.");
     private IReadOnlyList<(string Key, string Label, string Icon, int Count)> VisibleTabs =>
     new List<(string Key, string Label, string Icon, int Count)>
     {
-        ("overview", "Overview", "◫", 0), ("donors", "Donors", "♥", donors.Count), ("collections", "Collection", "+", donations.Count(x => x.Status == "Quarantine")),
-        ("screening", "Screening", "⌁", donations.Count(x => x.Status == "Quarantine")), ("stock", "Stock", "▦", AvailableComponents.Count()),
-        ("requests", "Requisitions", "≡", requisitions.Count(x => x.Status == "Pending")), ("crossmatch", "Cross-match & Issue", "✓", crossMatches.Count(x => x.Result == "Compatible" && x.Issue == null))
+        ("overview", "Overview", "◫", 0), ("donors", "Donors", "♥", kpi.Donors), ("collections", "Collection", "+", kpi.Quarantine),
+        ("screening", "Screening", "⌁", kpi.Quarantine), ("stock", "Stock", "▦", kpi.Available),
+        ("requests", "Requisitions", "≡", kpi.Pending), ("crossmatch", "Cross-match & Issue", "✓", kpi.AwaitingIssue)
     }.Where(x => canOperate || x.Key is "overview" or "stock" or "requests").ToList();
     private IReadOnlyList<ScreenTest> ScreeningTests =>
     [
@@ -296,175 +353,585 @@
         var state = await AuthStateProvider.GetAuthenticationStateAsync();
         int.TryParse(state.User.FindFirstValue(ClaimTypes.NameIdentifier), out userId);
         canOperate = state.User.IsInRole(RoleNames.Administrator) || state.User.IsInRole(RoleNames.BloodBankOperator) || state.User.IsInRole(RoleNames.LabTechnician);
-        await LoadAsync();
+        try { await LoadAsync(); }
+        catch (Exception ex) { Begin("page"); Fail("Could not load blood bank records: " + ex.GetBaseException().Message); }
     }
 
     private async Task LoadAsync()
     {
         loading = true;
-        await using var db = await DbFactory.CreateDbContextAsync();
-        donors = await db.BloodDonors.Include(x => x.Donations).OrderByDescending(x => x.ID).AsNoTracking().ToListAsync();
-        donations = await db.BloodDonations.Include(x => x.Donor).Include(x => x.Screening).Include(x => x.Components).OrderByDescending(x => x.CollectedAt).AsNoTracking().ToListAsync();
-        components = await db.BloodComponents.Include(x => x.Donation).OrderByDescending(x => x.PreparedAt).AsNoTracking().ToListAsync();
-        requisitions = await db.BloodRequisitions.Include(x => x.CrossMatches).OrderByDescending(x => x.RequestedAt).AsNoTracking().ToListAsync();
-        crossMatches = await db.BloodCrossMatches.Include(x => x.Requisition).Include(x => x.Component).Include(x => x.Issue).OrderByDescending(x => x.TestedAt).AsNoTracking().ToListAsync();
-        issues = await db.BloodIssues.Include(x => x.CrossMatch)!.ThenInclude(x => x!.Requisition).Include(x => x.CrossMatch)!.ThenInclude(x => x!.Component).OrderByDescending(x => x.IssuedAt).AsNoTracking().ToListAsync();
-        loading = false;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var now = DateTime.Now; var soon = now.AddDays(7);
+            kpi = new Kpis
+            {
+                Donors = await db.BloodDonors.CountAsync(),
+                Available = await db.BloodComponents.CountAsync(x => x.Status == "Available" && x.ExpiresAt > now),
+                Expiring = await db.BloodComponents.CountAsync(x => x.Status == "Available" && x.ExpiresAt > now && x.ExpiresAt <= soon),
+                Expired = await db.BloodComponents.CountAsync(x => x.Status == "Available" && x.ExpiresAt <= now),
+                Quarantine = await db.BloodDonations.CountAsync(x => x.Status == "Quarantine"),
+                Pending = await db.BloodRequisitions.CountAsync(x => x.Status == "Pending"),
+                Urgent = await db.BloodRequisitions.CountAsync(x => (x.Priority == "Emergency" || x.Priority == "Urgent") && OpenStatuses.Contains(x.Status)),
+                AwaitingIssue = await db.BloodCrossMatches.CountAsync(x => x.Result == "Compatible" && x.Issue == null)
+            };
+            availableByGroup = await db.BloodComponents.Where(x => x.Status == "Available" && x.ExpiresAt > now)
+                .GroupBy(x => x.BloodGroup).Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count);
+            donors = await DonorQuery(db, donorSearch);
+
+            var quarantined = await db.BloodDonations.Include(x => x.Donor).Where(x => x.Status == "Quarantine").AsNoTracking().ToListAsync();
+            var recentDonations = await db.BloodDonations.Include(x => x.Donor).Include(x => x.Screening).Include(x => x.Components)
+                .Where(x => x.Status != "Quarantine").OrderByDescending(x => x.CollectedAt).Take(RecentRows).AsNoTracking().ToListAsync();
+            donations = quarantined.Concat(recentDonations).OrderByDescending(x => x.CollectedAt).ToList();
+
+            var inStock = await db.BloodComponents.Include(x => x.Donation).Where(x => x.Status == "Available" || x.Status == "Reserved").AsNoTracking().ToListAsync();
+            var pastStock = await db.BloodComponents.Include(x => x.Donation).Where(x => x.Status != "Available" && x.Status != "Reserved")
+                .OrderByDescending(x => x.PreparedAt).Take(StockHistoryRows).AsNoTracking().ToListAsync();
+            components = inStock.OrderBy(x => x.Status == "Available" && x.ExpiresAt <= now ? 0 : 1).ThenBy(x => x.ExpiresAt).Concat(pastStock).ToList();
+
+            var openRequests = await db.BloodRequisitions.Include(x => x.CrossMatches).ThenInclude(x => x.Issue).Where(x => OpenStatuses.Contains(x.Status)).AsNoTracking().ToListAsync();
+            var closedRequests = await db.BloodRequisitions.Where(x => !OpenStatuses.Contains(x.Status)).OrderByDescending(x => x.RequestedAt).Take(RecentRows).AsNoTracking().ToListAsync();
+            requisitions = openRequests.Concat(closedRequests).OrderByDescending(x => x.RequestedAt).ToList();
+
+            crossMatches = await db.BloodCrossMatches.Include(x => x.Requisition).Include(x => x.Component).Where(x => x.Result == "Compatible" && x.Issue == null)
+                .OrderBy(x => x.TestedAt).AsNoTracking().ToListAsync();
+            issues = await db.BloodIssues.Include(x => x.CrossMatch)!.ThenInclude(x => x!.Requisition).Include(x => x.CrossMatch)!.ThenInclude(x => x!.Component)
+                .OrderByDescending(x => x.IssuedAt).Take(RecentRows).AsNoTracking().ToListAsync();
+        }
+        finally { loading = false; }
+    }
+
+    private static async Task<List<BloodDonor>> DonorQuery(HpmDbContext db, string search)
+    {
+        var q = db.BloodDonors.AsNoTracking();
+        var s = search.Trim();
+        if (s.Length > 0) q = q.Where(x => x.Name.Contains(s) || x.DonorNo.Contains(s) || x.ContactNo.Contains(s) || (x.NationalId != null && x.NationalId.Contains(s)));
+        return await q.OrderByDescending(x => x.ID).Take(DonorRows).Include(x => x.Donations).ToListAsync();
+    }
+
+    private async Task SearchDonorsAsync()
+    {
+        var version = ++donorSearchVersion;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var found = await DonorQuery(db, donorSearch);
+            if (version == donorSearchVersion) donors = found;
+        }
+        catch (Exception ex) { Begin(activeTab == "collections" ? "donation" : "donor"); Fail("Donor search failed: " + ex.GetBaseException().Message); }
     }
 
     private async Task SaveDonor()
     {
+        if (saving) return;
+        Begin("donor");
         if (!RequireOperator()) return;
-        var age = DateTime.Today.Year - donorForm.DateOfBirth.Year - (donorForm.DateOfBirth.Date > DateTime.Today.AddYears(-(DateTime.Today.Year - donorForm.DateOfBirth.Year)) ? 1 : 0);
-        if (age is < 18 or > 65 || donorForm.WeightKg is < 45) { Fail("Donor must be 18–65 years old and weigh at least 45 kg."); return; }
-        await using var db = await DbFactory.CreateDbContextAsync();
-        donorForm.DonorNo = await NextNo(db.BloodDonors.Select(x => x.ID), "DNR"); donorForm.CreatedBy = userId; donorForm.CreatedAt = DateTime.Now;
-        db.BloodDonors.Add(donorForm); await db.SaveChangesAsync(); donorForm = NewDonor(); await Done("Donor registered successfully.");
+        saving = true;
+        try
+        {
+            var dob = donorForm.DateOfBirth.Date;
+            var age = DateTime.Today.Year - dob.Year - (dob > DateTime.Today.AddYears(-(DateTime.Today.Year - dob.Year)) ? 1 : 0);
+            if (age is < 18 or > 65) { Fail("Donor must be 18–65 years old."); return; }
+            if (donorForm.WeightKg is null or < 45) { Fail("Donor must weigh at least 45 kg."); return; }
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var nid = string.IsNullOrWhiteSpace(donorForm.NationalId) ? null : donorForm.NationalId.Trim();
+            if (nid != null && await db.BloodDonors.AnyAsync(x => x.NationalId == nid)) { Fail("A donor with this NID / passport is already registered. Search the registry instead."); return; }
+            var donor = new BloodDonor
+            {
+                DonorNo = await NextNo(db.BloodDonors.Select(x => x.ID), "DNR"), Name = donorForm.Name.Trim(), Sex = donorForm.Sex, DateOfBirth = dob,
+                BloodGroup = donorForm.BloodGroup, ContactNo = donorForm.ContactNo.Trim(), Address = Clean(donorForm.Address), NationalId = nid,
+                WeightKg = donorForm.WeightKg, MedicalNotes = Clean(donorForm.MedicalNotes), CreatedBy = UserId, CreatedAt = DateTime.Now
+            };
+            db.BloodDonors.Add(donor); await db.SaveChangesAsync();
+            donorForm = new();
+            await Done($"Donor {donor.DonorNo} registered successfully.");
+        }
+        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
+        finally { saving = false; }
     }
 
     private async Task SaveDonation()
     {
+        if (saving) return;
+        Begin("donation");
         if (!RequireOperator()) return;
-        await using var db = await DbFactory.CreateDbContextAsync();
-        var donor = await db.BloodDonors.Include(x => x.Donations).SingleOrDefaultAsync(x => x.ID == donationForm.DonorID);
-        if (donor is null) { Fail("Select an eligible donor."); return; }
-        if (donor.IsDeferred && (!donor.DeferredUntil.HasValue || donor.DeferredUntil >= DateTime.Today)) { Fail("This donor is currently deferred."); return; }
-        if (donor.Donations.Any() && (donationForm.CollectedAt - donor.Donations.Max(x => x.CollectedAt)).TotalDays < 90) { Fail("At least 90 days are required between whole-blood donations."); return; }
-        if (donationForm.VolumeMl is < 300 or > 500) { Fail("Collection volume must be between 300 and 500 ml."); return; }
-        donationForm.BagNo = $"BAG-{DateTime.Now:yyyyMMddHHmmssfff}"; donationForm.BloodGroup = donor.BloodGroup; donationForm.Status = "Quarantine"; donationForm.CollectedBy = userId;
-        db.BloodDonations.Add(donationForm); await db.SaveChangesAsync(); donationForm = new(); await Done("Donation collected and placed in quarantine.");
+        saving = true;
+        try
+        {
+            var form = donationForm;
+            var at = form.CollectedAt;
+            var whole = form.CollectionType == "Whole Blood";
+            if (at > DateTime.Now.AddMinutes(5)) { Fail("Collection time cannot be in the future."); return; }
+            if (at < DateTime.Now.AddDays(-3)) { Fail("Collection time is more than 3 days ago. Check the date and time."); return; }
+            if (whole && form.VolumeMl is < 300 or > 500) { Fail("Whole-blood collection volume must be between 300 and 500 ml."); return; }
+            if (!whole && form.VolumeMl is < 150 or > 650) { Fail("Apheresis collection volume must be between 150 and 650 ml."); return; }
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var donor = await db.BloodDonors.Include(x => x.Donations).SingleOrDefaultAsync(x => x.ID == form.DonorID);
+            if (donor is null) { Fail("Select an eligible donor."); return; }
+            if (IsDeferredNow(donor)) { Fail($"This donor is deferred{(donor.DeferredUntil is { } u && u.Year < DateTime.Today.Year + 50 ? " until " + u.ToString("dd MMM yyyy") : " permanently")}: {donor.DeferralReason}"); return; }
+            if (donor.Donations.Any(x => Math.Abs((at - x.CollectedAt).TotalHours) < 48)) { Fail("At least 48 hours are required between any two donations."); return; }
+            var lastWhole = donor.Donations.Where(x => x.CollectionType == "Whole Blood" && x.CollectedAt <= at).Select(x => (DateTime?)x.CollectedAt).Max();
+            if (whole && lastWhole.HasValue && (at - lastWhole.Value).TotalDays < 90) { Fail($"At least 90 days are required between whole-blood donations (last on {lastWhole:dd MMM yyyy})."); return; }
+            var donation = new BloodDonation
+            {
+                DonorID = donor.ID, BagNo = $"BAG-{DateTime.Now:yyyyMMddHHmmssfff}", BloodGroup = donor.BloodGroup, CollectedAt = at, VolumeMl = form.VolumeMl,
+                CollectionType = form.CollectionType, Status = "Quarantine", Remarks = Clean(form.Remarks), CollectedBy = UserId
+            };
+            db.BloodDonations.Add(donation); await db.SaveChangesAsync();
+            donationForm = new();
+            await Done($"Donation {donation.BagNo} collected and placed in quarantine.");
+        }
+        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
+        finally { saving = false; }
     }
 
     private async Task SaveScreening()
     {
+        if (saving) return;
+        Begin("screen");
         if (!RequireOperator()) return;
-        await using var db = await DbFactory.CreateDbContextAsync();
-        var donation = await db.BloodDonations.Include(x => x.Screening).Include(x => x.Components).SingleOrDefaultAsync(x => x.ID == screenForm.DonationID);
-        if (donation is null || donation.Status != "Quarantine" || donation.Screening is not null) { Fail("Select a quarantined, unscreened donation."); return; }
-        var results = new[] { screenForm.HIV, screenForm.HepatitisB, screenForm.HepatitisC, screenForm.Syphilis, screenForm.Malaria };
-        var allNegative = results.All(x => x == "Negative");
-        var screening = new BloodScreening { DonationID = donation.ID, HIV = screenForm.HIV, HepatitisB = screenForm.HepatitisB, HepatitisC = screenForm.HepatitisC, Syphilis = screenForm.Syphilis, Malaria = screenForm.Malaria, Result = allNegative ? "Negative" : results.Any(x => x == "Reactive") ? "Reactive" : "Indeterminate", ScreenedAt = DateTime.Now, ScreenedBy = userId, Remarks = screenForm.Remarks };
-        db.BloodScreenings.Add(screening);
-        if (allNegative)
+        saving = true;
+        try
         {
-            donation.Status = "Screened";
-            db.BloodComponents.Add(new BloodComponent { DonationID = donation.ID, ComponentNo = $"{donation.BagNo}-{ComponentCode(screenForm.ComponentType)}", ComponentType = screenForm.ComponentType, BloodGroup = donation.BloodGroup, VolumeMl = screenForm.ComponentVolumeMl, PreparedAt = DateTime.Now, ExpiresAt = ExpiryFor(screenForm.ComponentType), Status = "Available", StorageLocation = screenForm.StorageLocation, PreparedBy = userId });
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var donation = await db.BloodDonations.Include(x => x.Donor).Include(x => x.Screening).Include(x => x.Components).SingleOrDefaultAsync(x => x.ID == screenForm.DonationID);
+            if (donation is null || donation.Status != "Quarantine" || donation.Screening is not null) { Fail("Select a quarantined, unscreened donation."); return; }
+            var results = new[] { screenForm.HIV, screenForm.HepatitisB, screenForm.HepatitisC, screenForm.Syphilis, screenForm.Malaria };
+            var allNegative = results.All(x => x == "Negative");
+            var expiresAt = ExpiryFor(screenForm.ComponentType, donation.CollectedAt);
+            if (allNegative)
+            {
+                if (screenForm.ComponentVolumeMl <= 0 || screenForm.ComponentVolumeMl > donation.VolumeMl) { Fail($"Component volume must be between 1 and {donation.VolumeMl} ml (the collected volume)."); return; }
+                if (expiresAt <= DateTime.Now) { Fail($"A {screenForm.ComponentType} component from this bag expired on {expiresAt:dd MMM yyyy HH:mm} (counted from collection). Prepare a different component or reject the bag."); return; }
+            }
+            var screening = new BloodScreening { DonationID = donation.ID, HIV = screenForm.HIV, HepatitisB = screenForm.HepatitisB, HepatitisC = screenForm.HepatitisC, Syphilis = screenForm.Syphilis, Malaria = screenForm.Malaria, Result = allNegative ? "Negative" : results.Any(x => x == "Reactive") ? "Reactive" : "Indeterminate", ScreenedAt = DateTime.Now, ScreenedBy = UserId, Remarks = Clean(screenForm.Remarks) };
+            db.BloodScreenings.Add(screening);
+            var deferral = "";
+            if (allNegative)
+            {
+                donation.Status = "Screened";
+                db.BloodComponents.Add(new BloodComponent { DonationID = donation.ID, ComponentNo = $"{donation.BagNo}-{ComponentCode(screenForm.ComponentType)}", ComponentType = screenForm.ComponentType, BloodGroup = donation.BloodGroup, VolumeMl = screenForm.ComponentVolumeMl, PreparedAt = DateTime.Now, ExpiresAt = expiresAt, Status = "Available", StorageLocation = Clean(screenForm.StorageLocation), PreparedBy = UserId });
+            }
+            else
+            {
+                donation.Status = "Rejected";
+                var donor = donation.Donor!;
+                var permanentMarkers = new[] { ("HIV", screenForm.HIV), ("hepatitis B", screenForm.HepatitisB), ("hepatitis C", screenForm.HepatitisC), ("syphilis", screenForm.Syphilis) }.Where(x => x.Item2 == "Reactive").Select(x => x.Item1).ToList();
+                DateTime until; string reason;
+                if (permanentMarkers.Count > 0) { until = DateTime.Today.AddYears(100); reason = $"Permanent: reactive {string.Join(", ", permanentMarkers)} on bag {donation.BagNo} ({DateTime.Today:dd MMM yyyy})"; }
+                else if (screenForm.Malaria == "Reactive") { until = DateTime.Today.AddYears(3); reason = $"Malaria reactive on bag {donation.BagNo} ({DateTime.Today:dd MMM yyyy})"; }
+                else { until = DateTime.Today.AddMonths(6); reason = $"Indeterminate TTI result on bag {donation.BagNo} ({DateTime.Today:dd MMM yyyy}); retest before next donation"; }
+                var alreadyPermanent = donor.IsDeferred && donor.DeferredUntil is null;
+                if (!alreadyPermanent && (!donor.IsDeferred || donor.DeferredUntil < until))
+                {
+                    donor.IsDeferred = true; donor.DeferredUntil = until; donor.DeferralReason = Trunc(reason, 300);
+                }
+                deferral = permanentMarkers.Count > 0 ? " Donor permanently deferred." : $" Donor deferred until {(donor.DeferredUntil ?? until):dd MMM yyyy}.";
+            }
+            await db.SaveChangesAsync(); screenForm = new();
+            await Done(allNegative ? $"Screening verified; component released to stock (expires {expiresAt:dd MMM yyyy HH:mm})." : "Screening flagged; bag rejected and blocked from stock." + deferral);
         }
-        else donation.Status = "Rejected";
-        await db.SaveChangesAsync(); screenForm = new(); await Done(allNegative ? "Screening verified; component released to stock." : "Screening flagged; bag rejected and blocked from stock.");
+        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
+        finally { saving = false; }
     }
 
     private async Task FindPatient()
     {
-        if (string.IsNullOrWhiteSpace(requestForm.PatientID)) return;
-        await using var db = await DbFactory.CreateDbContextAsync();
-        var patient = await db.Registrations.AsNoTracking().SingleOrDefaultAsync(x => x.PatientID == requestForm.PatientID.Trim());
-        if (patient is null) { Fail("Patient ID was not found."); return; }
-        requestForm.PatientName = patient.Name; requestForm.BloodGroup = patient.BloodGroup ?? "";
-        var admission = await db.PatientAdmissions.AsNoTracking().Where(x => x.PatientID == patient.PatientID && x.IsAdmitted == true).OrderByDescending(x => x.AdmissionDate).FirstOrDefaultAsync();
-        requestForm.RegNo = admission?.RegNo; message = "Patient loaded."; isError = false;
+        if (saving) return;
+        Begin("request");
+        if (string.IsNullOrWhiteSpace(requestForm.PatientID)) { Fail("Enter a Patient ID first."); return; }
+        saving = true; finding = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var pid = requestForm.PatientID.Trim();
+            var patient = await db.Registrations.AsNoTracking().SingleOrDefaultAsync(x => x.PatientID == pid);
+            if (patient is null) { requestForm.PatientName = ""; requestForm.RegNo = null; Fail("Patient ID was not found."); return; }
+            requestForm.PatientName = patient.Name;
+            var group = NormalizeGroup(patient.BloodGroup);
+            if (group != null) requestForm.BloodGroup = group;
+            var admission = await db.PatientAdmissions.AsNoTracking().Where(x => x.PatientID == patient.PatientID && x.IsAdmitted == true).OrderByDescending(x => x.AdmissionDate).FirstOrDefaultAsync();
+            requestForm.RegNo = admission?.RegNo;
+            message = group is null ? "Patient loaded. No blood group on record — select it from the grouping result." : "Patient loaded."; isError = false;
+        }
+        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
+        finally { saving = false; finding = false; }
     }
 
     private async Task SaveRequisition()
     {
-        if (requestForm.UnitsRequested is < 1 or > 20) { Fail("Requested units must be between 1 and 20."); return; }
-        await using var db = await DbFactory.CreateDbContextAsync();
-        if (!await db.Registrations.AnyAsync(x => x.PatientID == requestForm.PatientID)) { Fail("A valid registered Patient ID is required."); return; }
-        requestForm.RequisitionNo = await NextNo(db.BloodRequisitions.Select(x => x.ID), "BRQ"); requestForm.EnteredBy = userId; requestForm.RequestedAt = DateTime.Now; requestForm.Status = "Pending";
-        db.BloodRequisitions.Add(requestForm); await db.SaveChangesAsync(); requestForm = NewRequest(); await Done("Blood requisition submitted.");
+        if (saving) return;
+        Begin("request");
+        saving = true;
+        try
+        {
+            var form = requestForm;
+            if (form.UnitsRequested is < 1 or > 20) { Fail("Requested units must be between 1 and 20."); return; }
+            if (form.RequiredAt is { } need && need < DateTime.Now.AddMinutes(-15)) { Fail("Required time cannot be in the past."); return; }
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var pid = form.PatientID.Trim();
+            var patient = await db.Registrations.AsNoTracking().SingleOrDefaultAsync(x => x.PatientID == pid);
+            if (patient is null) { Fail("A valid registered Patient ID is required."); return; }
+            var recordGroup = NormalizeGroup(patient.BloodGroup);
+            var chosen = BloodGroups.Contains(form.BloodGroup) ? form.BloodGroup : null;
+            if (recordGroup != null && chosen != null && recordGroup != chosen) { Fail($"Selected blood group {chosen} differs from the patient record ({recordGroup}). Re-check grouping before requesting."); return; }
+            var group = recordGroup ?? chosen;
+            if (group is null) { Fail("The patient has no blood group on record. Select the blood group from the grouping result."); return; }
+            var admission = await db.PatientAdmissions.AsNoTracking().Where(x => x.PatientID == patient.PatientID && x.IsAdmitted == true).OrderByDescending(x => x.AdmissionDate).FirstOrDefaultAsync();
+            var req = new BloodRequisition
+            {
+                RequisitionNo = await NextNo(db.BloodRequisitions.Select(x => x.ID), "BRQ"), PatientID = patient.PatientID, PatientName = Trunc(patient.Name, 120), RegNo = admission?.RegNo,
+                BloodGroup = group, ComponentType = form.ComponentType, UnitsRequested = form.UnitsRequested, Priority = form.Priority, ClinicalIndication = form.ClinicalIndication.Trim(),
+                RequiredAt = form.RequiredAt, RequestedAt = DateTime.Now, Status = "Pending", EnteredBy = UserId
+            };
+            db.BloodRequisitions.Add(req); await db.SaveChangesAsync();
+            requestForm = new();
+            await Done($"Blood requisition {req.RequisitionNo} submitted for {req.PatientName} ({req.BloodGroup}).");
+        }
+        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
+        finally { saving = false; }
+    }
+
+    private async Task CancelRequisition(BloodRequisition row)
+    {
+        if (saving) return;
+        Begin("reqlist");
+        if (!RequireOperator()) return;
+        var reason = await JS.InvokeAsync<string?>("hpm.prompt", $"Reason for cancelling requisition {row.RequisitionNo} ({row.PatientName})? Reserved units will be released to stock.");
+        if (string.IsNullOrWhiteSpace(reason)) { Fail("Cancellation needs a reason; nothing was changed."); return; }
+        saving = true; busyId = row.ID;
+        try
+        {
+            var released = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
+            {
+                var req = await db.BloodRequisitions.Include(x => x.CrossMatches).ThenInclude(x => x.Component).Include(x => x.CrossMatches).ThenInclude(x => x.Issue).SingleOrDefaultAsync(x => x.ID == row.ID)
+                          ?? throw new InvalidOperationException("Requisition not found.");
+                if (!OpenStatuses.Contains(req.Status)) throw new InvalidOperationException($"Requisition is already {req.Status}.");
+                var count = 0;
+                foreach (var cm in req.CrossMatches.Where(x => x.Result == "Compatible" && x.Issue == null))
+                {
+                    cm.Result = "Released";
+                    cm.Remarks = Trunc(AppendNote(cm.Remarks, $"Released {DateTime.Now:dd MMM HH:mm}: requisition cancelled"), 300);
+                    if (cm.Component is { Status: "Reserved" }) { cm.Component.Status = "Available"; count++; }
+                }
+                req.Status = "Cancelled";
+                req.ClinicalIndication = Trunc(AppendNote(req.ClinicalIndication, $"CANCELLED {DateTime.Now:dd MMM yyyy HH:mm}: {reason.Trim()}"), 500);
+                await db.SaveChangesAsync();
+                return count;
+            });
+            await Done($"Requisition {row.RequisitionNo} cancelled.{(released > 0 ? $" {released} reserved unit(s) released to stock." : "")}");
+        }
+        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
+        finally { saving = false; busyId = 0; }
+    }
+
+    private async Task DiscardExpired(BloodComponent row)
+    {
+        if (saving) return;
+        Begin("stock");
+        if (!RequireOperator()) return;
+        var reason = await JS.InvokeAsync<string?>("hpm.prompt", $"Reason for discarding expired unit {row.ComponentNo}?");
+        if (string.IsNullOrWhiteSpace(reason)) { Fail("Discard needs a reason; nothing was changed."); return; }
+        saving = true; busyId = row.ID;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var component = await db.BloodComponents.SingleOrDefaultAsync(x => x.ID == row.ID);
+            if (component is null || component.Status != "Available" || component.ExpiresAt > DateTime.Now) { Fail("Only an expired unit that is still marked Available can be discarded here."); return; }
+            component.Status = "Discarded";
+            component.DiscardReason = Trunc($"Expired {component.ExpiresAt:dd MMM yyyy HH:mm}: {reason.Trim()}", 300);
+            await db.SaveChangesAsync();
+            await Done($"Unit {component.ComponentNo} discarded.");
+        }
+        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
+        finally { saving = false; busyId = 0; }
     }
 
     private Task OnRequestSelected() { matchForm.ComponentID = MatchingComponents.FirstOrDefault()?.ID ?? 0; return Task.CompletedTask; }
     private async Task SaveCrossMatch()
     {
+        if (saving) return;
+        Begin("match");
         if (!RequireOperator()) return;
-        await using var db = await DbFactory.CreateDbContextAsync();
-        var req = await db.BloodRequisitions.Include(x => x.CrossMatches).SingleOrDefaultAsync(x => x.ID == matchForm.RequisitionID);
-        var component = await db.BloodComponents.SingleOrDefaultAsync(x => x.ID == matchForm.ComponentID);
-        if (req is null || component is null || component.Status != "Available" || component.ExpiresAt <= DateTime.Now || component.BloodGroup != req.BloodGroup || component.ComponentType != req.ComponentType) { Fail("Select an available, in-date exact-match component."); return; }
-        matchForm.TestedAt = DateTime.Now; matchForm.TestedBy = userId; db.BloodCrossMatches.Add(matchForm);
-        if (matchForm.Result == "Compatible") { component.Status = "Reserved"; var compatibleCount = req.CrossMatches.Count(x => x.Result == "Compatible") + 1; req.Status = compatibleCount >= req.UnitsRequested ? "Matched" : "Partially Matched"; }
-        await db.SaveChangesAsync(); matchForm = new(); await Done("Cross-match result saved.");
+        saving = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var req = await db.BloodRequisitions.Include(x => x.CrossMatches).ThenInclude(x => x.Issue).SingleOrDefaultAsync(x => x.ID == matchForm.RequisitionID);
+            var component = await db.BloodComponents.SingleOrDefaultAsync(x => x.ID == matchForm.ComponentID);
+            if (req is null || !OpenStatuses.Contains(req.Status)) { Fail("Select an open requisition."); return; }
+            if (component is null || component.Status != "Available" || component.ExpiresAt <= DateTime.Now || component.BloodGroup != req.BloodGroup || component.ComponentType != req.ComponentType) { Fail("Select an available, in-date exact-match component."); return; }
+            var compatible = matchForm.Result == "Compatible";
+            if (compatible && RemainingToMatch(req) <= 0) { Fail($"Requisition {req.RequisitionNo} already has {req.UnitsRequested} compatible unit(s) reserved or issued."); return; }
+            var match = new BloodCrossMatch { RequisitionID = req.ID, ComponentID = component.ID, Result = matchForm.Result, Method = Clean(matchForm.Method), Remarks = Clean(matchForm.Remarks), TestedAt = DateTime.Now, TestedBy = UserId };
+            req.CrossMatches.Add(match);
+            if (compatible) { component.Status = "Reserved"; req.Status = RequisitionStatus(req); }
+            await db.SaveChangesAsync(); matchForm = new();
+            await Done(compatible ? $"Compatible: {component.ComponentNo} reserved for {req.PatientName}." : $"Incompatible result recorded for {component.ComponentNo}; unit stays in stock.");
+        }
+        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
+        finally { saving = false; }
     }
 
     private async Task StartIssue(long id)
     {
-        await using var db = await DbFactory.CreateDbContextAsync();
-        decimal.TryParse(await AccountingSetup.SettingAsync(db, AccountingSetup.BloodBagRateKey), System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var rate);
-        issueForm = new BloodIssue { CrossMatchID = id, IssuedAt = DateTime.Now, ChargeAmount = rate, PaymentMethod = "Cash" };
+        if (saving) return;
+        Begin("issue");
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var raw = await AccountingSetup.SettingAsync(db, AccountingSetup.BloodBagRateKey);
+            var ok = decimal.TryParse(raw, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var rate) && rate > 0;
+            issueForm = new IssueInput { CrossMatchID = id, ChargeAmount = ok ? rate : 0, StandardRate = ok ? rate : 0, RateMissing = !ok, PaymentMethod = "Cash" };
+        }
+        catch (Exception ex) { msgScope = "page"; Fail("Could not open the issue form: " + ex.GetBaseException().Message); }
     }
 
     private async Task IssueUnit()
     {
+        if (saving) return;
+        Begin("issue");
         if (!RequireOperator()) return;
-        if (issueForm.ChargeAmount < 0) { Fail("Charge cannot be negative."); return; }
+        var form = issueForm;
+        if (form.ChargeAmount < 0) { Fail("Charge cannot be negative."); return; }
+        var overridden = !form.RateMissing && form.ChargeAmount != form.StandardRate;
+        if (overridden && string.IsNullOrWhiteSpace(form.ChargeReason)) { Fail($"The charge differs from the standard rate ৳{form.StandardRate:N2}. Enter the reason."); return; }
+        saving = true;
         try
         {
-            var form = issueForm;
-            await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
+            var uid = UserId;
+            var componentNo = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
             {
                 var match = await db.BloodCrossMatches.Include(x => x.Component).Include(x => x.Requisition).ThenInclude(x => x!.CrossMatches).ThenInclude(x => x.Issue).SingleOrDefaultAsync(x => x.ID == form.CrossMatchID);
-                if (match is null || match.Result != "Compatible" || match.Component?.Status != "Reserved" || match.Component.ExpiresAt <= DateTime.Now)
+                if (match is null || match.Result != "Compatible" || match.Issue != null || match.Component?.Status != "Reserved" || match.Component.ExpiresAt <= DateTime.Now)
                     throw new InvalidOperationException("Only a compatible, reserved, in-date unit can be issued.");
+                if (match.Requisition!.Status is "Cancelled" or "Fulfilled") throw new InvalidOperationException($"Requisition is {match.Requisition.Status}.");
                 var issue = new BloodIssue
                 {
-                    CrossMatchID = form.CrossMatchID, ReceivedBy = form.ReceivedBy, WardOrLocation = form.WardOrLocation,
-                    IssuedBy = userId, IssuedAt = DateTime.Now, Status = "Issued",
+                    CrossMatchID = form.CrossMatchID, ReceivedBy = form.ReceivedBy.Trim(), WardOrLocation = Clean(form.WardOrLocation),
+                    IssuedBy = uid, IssuedAt = DateTime.Now, Status = "Issued",
                     ChargeAmount = Math.Round(form.ChargeAmount, 2),
                     PaymentMethod = form.ChargeAmount > 0 ? (form.PaymentMethod ?? "Cash") : null,
-                    PaymentRef = string.IsNullOrWhiteSpace(form.PaymentRef) ? null : form.PaymentRef.Trim()
+                    PaymentRef = form.ChargeAmount > 0 && !string.IsNullOrWhiteSpace(form.PaymentRef) ? form.PaymentRef.Trim() : null
                 };
                 db.BloodIssues.Add(issue);
+                match.Issue = issue;
+                if (overridden) match.Remarks = Trunc(AppendNote(match.Remarks, $"Charge ৳{issue.ChargeAmount:N2} vs rate ৳{form.StandardRate:N2}: {form.ChargeReason!.Trim()}"), 300);
                 match.Component.Status = "Issued";
-                var issuedCount = match.Requisition!.CrossMatches.Count(x => x.Issue != null) + 1;
-                match.Requisition.Status = issuedCount >= match.Requisition.UnitsRequested ? "Fulfilled" : "Partially Issued";
+                match.Requisition.Status = RequisitionStatus(match.Requisition);
                 await db.SaveChangesAsync();
                 if (issue.ChargeAmount > 0)
                 {
                     // Blood bag charge is Blood Bank income, received in cash, bank or MFS.
-                    await OperationalAccounting.SyncRevenueAsync(db, $"BLOOD-ISSUE:{issue.ID}", issue.ID, issue.ChargeAmount, issue.IssuedAt, userId,
-                        $"Blood unit {match.Component.ComponentNo} for {match.Requisition.PatientName} ({issue.PaymentMethod}{(issue.PaymentRef == null ? "" : ", Ref " + issue.PaymentRef)})",
+                    await OperationalAccounting.SyncRevenueAsync(db, $"BLOOD-ISSUE:{issue.ID}", issue.ID, issue.ChargeAmount, issue.IssuedAt, uid,
+                        $"Blood unit {match.Component.ComponentNo} for {match.Requisition.PatientName} ({issue.PaymentMethod}{(issue.PaymentRef == null ? "" : ", Ref " + issue.PaymentRef)}){(overridden ? " — rate override: " + Trunc(form.ChargeReason!.Trim(), 80) : "")}",
                         await AccountingSetup.PaymentAccountIdAsync(db, issue.PaymentMethod),
                         AccountingSetup.IsCashMethod(issue.PaymentMethod) ? AccountingPosting.ModuleFlags.BloodBank : null,
                         await AccountingSetup.IdAsync(db, AccountCodes.BloodBankIncome));
                     await db.SaveChangesAsync();
                 }
-                return true;
+                return match.Component.ComponentNo;
             });
             issueForm = new();
-            await Done("Blood component issued with full traceability.");
+            await Done($"Unit {componentNo} issued with full traceability.");
         }
         catch (Exception ex) { Fail(ex.GetBaseException().Message); }
+        finally { saving = false; }
     }
 
-    private async Task ReturnIssue(long id)
+    private void OpenReturn(BloodIssue x)
     {
-        if (!RequireOperator()) return;
-        await using var db = await DbFactory.CreateDbContextAsync();
-        var issue = await db.BloodIssues.Include(x => x.CrossMatch).ThenInclude(x => x!.Component).SingleOrDefaultAsync(x => x.ID == id);
-        if (issue is null || issue.Status != "Issued") return;
-        issue.Status = "Returned"; issue.ReturnedAt = DateTime.Now; issue.ReturnedBy = userId; issue.ReturnDisposition = "Discarded";
-        issue.CrossMatch!.Component!.Status = "Discarded";
-        await db.SaveChangesAsync(); await Done("Returned unit recorded and removed from usable stock.");
+        if (saving || !canOperate) return;
+        var component = x.CrossMatch?.Component;
+        var canRestock = component is not null && component.ExpiresAt > DateTime.Now && (DateTime.Now - x.IssuedAt).TotalMinutes <= 30;
+        returnForm = new ReturnInput
+        {
+            IssueID = x.ID, ComponentNo = component?.ComponentNo ?? "", PatientName = x.CrossMatch?.Requisition?.PatientName ?? "", IssuedAt = x.IssuedAt,
+            ChargeAmount = x.ChargeAmount, PaymentMethod = x.PaymentMethod, CanRestock = canRestock, Disposition = canRestock ? "Restock" : "Discard", ReverseCharge = true
+        };
+        Begin("return");
     }
 
-    private RenderFragment IssueTable(IEnumerable<BloodIssue> rows) => @<div class="table-wrap"><table><thead><tr><th>Unit</th><th>Patient</th><th>Issued</th><th>Received by</th><th>Status</th><th></th></tr></thead><tbody>
-        @foreach (var x in rows) { <tr><td><b>@x.CrossMatch?.Component?.ComponentNo</b><small>@x.CrossMatch?.Component?.BloodGroup · @x.CrossMatch?.Component?.ComponentType</small></td><td>@x.CrossMatch?.Requisition?.PatientName<small>@x.CrossMatch?.Requisition?.PatientID</small></td><td>@x.IssuedAt.ToString("dd MMM, HH:mm")@if (x.ChargeAmount > 0) { <small>৳@x.ChargeAmount.ToString("N0") · @x.PaymentMethod</small> }</td><td>@x.ReceivedBy<small>@x.WardOrLocation</small></td><td><span class="status @StatusClass(x.Status)">@x.Status</span></td><td>@if (x.Status == "Issued" && canOperate) { <button class="mini danger-btn" @onclick="() => ReturnIssue(x.ID)">Record returned / discard</button> }</td></tr> }
+    private void CloseReturn() { if (!saving) { returnForm = null; if (msgScope == "return") message = ""; } }
+
+    private async Task ConfirmReturn()
+    {
+        if (saving || returnForm is null) return;
+        Begin("return");
+        if (!RequireOperator()) return;
+        var form = returnForm;
+        if (string.IsNullOrWhiteSpace(form.Reason)) { Fail("Enter the reason for the return."); return; }
+        saving = true;
+        try
+        {
+            var uid = UserId;
+            var reason = form.Reason.Trim();
+            var restock = form.Disposition == "Restock";
+            var componentNo = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
+            {
+                var issue = await db.BloodIssues.Include(x => x.CrossMatch).ThenInclude(x => x!.Component)
+                    .Include(x => x.CrossMatch).ThenInclude(x => x!.Requisition).ThenInclude(x => x!.CrossMatches).ThenInclude(x => x.Issue)
+                    .SingleOrDefaultAsync(x => x.ID == form.IssueID);
+                if (issue is null || issue.Status != "Issued" || issue.CrossMatch?.Component is null) throw new InvalidOperationException("This unit is no longer recorded as issued.");
+                var now = DateTime.Now;
+                var match = issue.CrossMatch; var component = match.Component;
+                if (restock)
+                {
+                    if (component.ExpiresAt <= now) throw new InvalidOperationException("The unit has expired and must be discarded.");
+                    if ((now - issue.IssuedAt).TotalMinutes > 30) throw new InvalidOperationException("More than 30 minutes since issue: the unit cannot go back to stock and must be discarded.");
+                    component.Status = "Available";
+                }
+                else
+                {
+                    component.Status = "Discarded";
+                    component.DiscardReason = Trunc($"Returned after issue: {reason}", 300);
+                }
+                issue.Status = "Returned"; issue.ReturnedAt = now; issue.ReturnedBy = uid;
+                issue.ReturnDisposition = restock ? "Returned to stock" : "Discarded";
+                issue.ReturnReason = Trunc(reason, 300);
+                // Free the unit from this requisition so the need re-opens and the unit can be matched again if restocked.
+                match.Result = "Returned";
+                match.Remarks = Trunc(AppendNote(match.Remarks, $"Returned {now:dd MMM HH:mm} ({issue.ReturnDisposition})"), 300);
+                if (match.Requisition is { } req && req.Status != "Cancelled") req.Status = RequisitionStatus(req);
+                await db.SaveChangesAsync();
+                if (form.ReverseCharge && issue.ChargeAmount > 0)
+                {
+                    // Mirror IssueUnit's posting: same reference, same payment ledger, drawer flag only when the charge was taken in cash.
+                    await OperationalAccounting.ReverseRevenueAsync(db, "Blood Issue", $"BLOOD-ISSUE:{issue.ID}", issue.ID, issue.ChargeAmount, issue.IssuedAt, uid,
+                        $"Blood unit {component.ComponentNo} returned ({issue.ReturnDisposition}): {reason}",
+                        await AccountingSetup.PaymentAccountIdAsync(db, issue.PaymentMethod),
+                        AccountingSetup.IsCashMethod(issue.PaymentMethod) ? AccountingPosting.ModuleFlags.BloodBank : null);
+                    await db.SaveChangesAsync();
+                }
+                return component.ComponentNo;
+            });
+            returnForm = null;
+            Begin("page");
+            await Done($"Unit {componentNo} {(restock ? "returned to stock" : "discarded")}{(form.ReverseCharge && form.ChargeAmount > 0 ? $"; bag charge ৳{form.ChargeAmount:N2} reversed" : "")}.");
+        }
+        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
+        finally { saving = false; }
+    }
+
+    private RenderFragment IssueTable(IEnumerable<BloodIssue> rows, bool actions) => @<div class="table-wrap"><table><thead><tr><th>Unit</th><th>Patient</th><th>Issued</th><th>Received by</th><th>Status</th>@if (actions) { <th></th> }</tr></thead><tbody>
+        @foreach (var x in rows) { <tr><td><b>@x.CrossMatch?.Component?.ComponentNo</b><small>@x.CrossMatch?.Component?.BloodGroup · @x.CrossMatch?.Component?.ComponentType</small></td><td>@x.CrossMatch?.Requisition?.PatientName<small>@x.CrossMatch?.Requisition?.PatientID</small></td><td class="num">@x.IssuedAt.ToString("dd MMM, HH:mm")@if (x.ChargeAmount > 0) { <small>৳@x.ChargeAmount.ToString("N0") · @x.PaymentMethod</small> }</td><td>@x.ReceivedBy<small>@x.WardOrLocation</small></td><td><span class="status @StatusClass(x.Status)" title="@x.ReturnReason">@x.Status</span>@if (x.ReturnDisposition != null) { <small>@x.ReturnDisposition</small> }</td>@if (actions) { <td>@if (x.Status == "Issued" && canOperate) { <button type="button" class="bb-btn-danger" disabled="@saving" @onclick="() => OpenReturn(x)">Return / discard…</button> }</td> }</tr> }
         </tbody></table></div>
     ;
 
-    private async Task Done(string text) { message = text; isError = false; await LoadAsync(); }
+    private RenderFragment FormMessage(string scope) => @<text>@if (!string.IsNullOrWhiteSpace(message) && msgScope == scope) { <div class="tk-footer-msg tk-footer-msg-@(isError ? "danger" : "success") bb-form-msg" role="@(isError ? "alert" : "status")" aria-live="polite"><span class="tk-footer-msg-icon">@(isError ? "⚠" : "✓")</span><span>@message</span></div> }</text>;
+
+    private void Begin(string scope) { msgScope = scope; message = ""; isError = false; }
+    private async Task Done(string text)
+    {
+        message = text; isError = false;
+        try { await LoadAsync(); }
+        catch (Exception ex) { message = $"{text} (Saved, but the lists could not be refreshed: {ex.GetBaseException().Message})"; }
+    }
     private void Fail(string text) { message = text; isError = true; }
+    private bool Busy(string scope) => saving && msgScope == scope;
     private bool RequireOperator() { if (canOperate) return true; Fail("Blood Bank Operator or Lab Technician permission is required for this action."); return false; }
-    private void SetTab(string tab) => activeTab = tab;
-    private void OpenStock(string group) { stockGroup = group; activeTab = "stock"; }
+    private void SetTab(string tab) { activeTab = tab; if (!saving) { message = ""; msgScope = "page"; } }
+    private void OpenStock(string group) { stockGroup = group; SetTab("stock"); }
     private static void ChangeScreening(ScreenTest test, ChangeEventArgs e) => test.Set(e.Value?.ToString() ?? "Negative");
-    private static string StatusClass(string value) => value is "Available" or "Screened" or "Fulfilled" or "Compatible" ? "good" : value is "Rejected" or "Expired" or "Discarded" or "Incompatible" ? "bad" : value is "Quarantine" or "Pending" or "Reserved" ? "warn" : "neutral";
-    private static BloodDonor NewDonor() => new() { DateOfBirth = DateTime.Today.AddYears(-25), Sex = "", BloodGroup = "", WeightKg = 50 };
-    private static BloodRequisition NewRequest() => new() { RequiredAt = DateTime.Now.AddHours(4), ComponentType = "Packed Red Cells", Priority = "Routine", UnitsRequested = 1 };
+    private static string StatusClass(string value) => value is "Available" or "Screened" or "Fulfilled" or "Compatible" ? "good" : value is "Rejected" or "Expired" or "Discarded" or "Incompatible" ? "bad" : value is "Quarantine" or "Pending" or "Reserved" or "Partially Matched" or "Matched" or "Partially Issued" ? "warn" : "neutral";
+    private static bool IsDeferredNow(BloodDonor x) => x.IsDeferred && (!x.DeferredUntil.HasValue || x.DeferredUntil >= DateTime.Today);
+    private static string DonorStatus(BloodDonor x) => !IsDeferredNow(x) ? "Eligible" : x.DeferredUntil is null || x.DeferredUntil.Value.Year >= DateTime.Today.Year + 50 ? "Deferred (permanent)" : $"Deferred until {x.DeferredUntil:dd MMM yyyy}";
+    private static int ActiveCompatible(BloodRequisition r) => r.CrossMatches.Count(x => x.Result == "Compatible" && (x.Issue == null || x.Issue.Status == "Issued"));
+    private static int RemainingToMatch(BloodRequisition r) => r.UnitsRequested - ActiveCompatible(r);
+    private static string RequisitionStatus(BloodRequisition r)
+    {
+        var issued = r.CrossMatches.Count(x => x.Result == "Compatible" && x.Issue is { Status: "Issued" });
+        var reserved = r.CrossMatches.Count(x => x.Result == "Compatible" && x.Issue == null);
+        if (issued >= r.UnitsRequested) return "Fulfilled";
+        if (issued > 0) return "Partially Issued";
+        if (reserved >= r.UnitsRequested) return "Matched";
+        return reserved > 0 ? "Partially Matched" : "Pending";
+    }
+    private static string? NormalizeGroup(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var g = raw.ToUpperInvariant().Replace(" ", "").Replace("(", "").Replace(")", "").Replace("POSITIVE", "+").Replace("NEGATIVE", "-").Replace("VE", "").Replace("POS", "+").Replace("NEG", "-");
+        return BloodGroups.Contains(g) ? g : null;
+    }
+    private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    private static string Trunc(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string AppendNote(string? existing, string note) => string.IsNullOrWhiteSpace(existing) ? note : $"{existing.Trim()} | {note}";
     private static string ComponentCode(string type) => type switch { "Packed Red Cells" => "PRC", "Platelets" => "PLT", "Fresh Frozen Plasma" => "FFP", "Cryoprecipitate" => "CRYO", _ => "WB" };
-    private static DateTime ExpiryFor(string type) => DateTime.Now.AddDays(type switch { "Platelets" => 5, "Packed Red Cells" => 42, "Whole Blood" => 35, _ => 365 });
+    private static DateTime ExpiryFor(string type, DateTime collectedAt) => collectedAt.AddDays(type switch { "Platelets" => 5, "Packed Red Cells" => 42, "Whole Blood" => 35, _ => 365 });
     private static async Task<string> NextNo(IQueryable<long> ids, string prefix) { var next = (await ids.OrderByDescending(x => x).FirstOrDefaultAsync()) + 1; return $"{prefix}-{DateTime.Today:yyyyMMdd}-{next:000000}"; }
+
+    private sealed class Kpis { public int Donors, Available, Expiring, Expired, Quarantine, Pending, Urgent, AwaitingIssue; }
+
+    private sealed class DonorInput
+    {
+        [Required(ErrorMessage = "Full name is required."), StringLength(120)] public string Name { get; set; } = "";
+        [Required(ErrorMessage = "Select sex."), StringLength(10)] public string Sex { get; set; } = "";
+        public DateTime DateOfBirth { get; set; } = DateTime.Today.AddYears(-25);
+        [Required(ErrorMessage = "Select the blood group."), StringLength(5)] public string BloodGroup { get; set; } = "";
+        [Required(ErrorMessage = "Weight is required."), Range(45, 250, ErrorMessage = "Donor must weigh at least 45 kg.")] public decimal? WeightKg { get; set; } = 50;
+        [Required(ErrorMessage = "Contact number is required."), StringLength(30)] public string ContactNo { get; set; } = "";
+        [StringLength(30)] public string? NationalId { get; set; }
+        [StringLength(200)] public string? Address { get; set; }
+        [StringLength(500)] public string? MedicalNotes { get; set; }
+    }
+
+    private sealed class DonationInput
+    {
+        [Range(1, long.MaxValue, ErrorMessage = "Select an eligible donor.")] public long DonorID { get; set; }
+        public DateTime CollectedAt { get; set; } = DateTime.Now.AddSeconds(-DateTime.Now.Second);
+        [Range(150, 650, ErrorMessage = "Volume must be between 150 and 650 ml.")] public int VolumeMl { get; set; } = 450;
+        [Required] public string CollectionType { get; set; } = "Whole Blood";
+        [StringLength(300)] public string? Remarks { get; set; }
+    }
+
+    private sealed class RequestInput
+    {
+        [Required(ErrorMessage = "Patient ID is required."), StringLength(11)] public string PatientID { get; set; } = "";
+        public string PatientName { get; set; } = "";
+        public string? RegNo { get; set; }
+        public string BloodGroup { get; set; } = "";
+        [Required] public string ComponentType { get; set; } = "Packed Red Cells";
+        [Range(1, 20, ErrorMessage = "Units must be between 1 and 20.")] public int UnitsRequested { get; set; } = 1;
+        [Required] public string Priority { get; set; } = "Routine";
+        public DateTime? RequiredAt { get; set; } = DateTime.Now.AddHours(4).AddSeconds(-DateTime.Now.Second);
+        [Required(ErrorMessage = "Clinical indication is required."), StringLength(500)] public string ClinicalIndication { get; set; } = "";
+    }
+
+    private sealed class MatchInput
+    {
+        public long RequisitionID { get; set; }
+        public long ComponentID { get; set; }
+        public string Result { get; set; } = "Compatible";
+        [StringLength(50)] public string? Method { get; set; } = "Gel card";
+        [StringLength(300)] public string? Remarks { get; set; }
+    }
+
+    private sealed class IssueInput
+    {
+        public long CrossMatchID { get; set; }
+        [Required(ErrorMessage = "Enter who received the unit."), StringLength(100)] public string ReceivedBy { get; set; } = "";
+        [StringLength(100)] public string? WardOrLocation { get; set; }
+        [Range(0, 1000000, ErrorMessage = "Charge cannot be negative.")] public decimal ChargeAmount { get; set; }
+        public string? PaymentMethod { get; set; } = "Cash";
+        [StringLength(60)] public string? PaymentRef { get; set; }
+        [StringLength(150)] public string? ChargeReason { get; set; }
+        public decimal StandardRate { get; set; }
+        public bool RateMissing { get; set; }
+    }
+
+    private sealed class ReturnInput
+    {
+        public long IssueID { get; set; }
+        public string ComponentNo { get; set; } = "";
+        public string PatientName { get; set; } = "";
+        public DateTime IssuedAt { get; set; }
+        public decimal ChargeAmount { get; set; }
+        public string? PaymentMethod { get; set; }
+        public bool CanRestock { get; set; }
+        public string Disposition { get; set; } = "Discard";
+        public string? Reason { get; set; }
+        public bool ReverseCharge { get; set; } = true;
+    }
 
     private sealed class ScreeningInput
     {

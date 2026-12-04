@@ -18,8 +18,16 @@ public abstract class FinancePageBase : ComponentBase, IDisposable
     [Inject] protected IJSRuntime JS { get; set; } = default!;
     [Inject] protected I18nService Localizer { get; set; } = default!;
 
-    protected int CurrentUserId { get; private set; }
+    private int currentUserId;
+    /// <summary>The signed-in user's id. Throws when it is missing so nothing is ever recorded against a fallback user.</summary>
+    protected int CurrentUserId => currentUserId > 0
+        ? currentUserId
+        : throw new InvalidOperationException("Your sign-in could not be identified. Please sign in again.");
+    protected bool HasUserId => currentUserId > 0;
+    /// <summary>Finance authority: Administrator or Accountant.</summary>
     protected bool IsAdmin { get; private set; }
+    /// <summary>Administrator only (Hospital Owner carries the Administrator role): approvals, unlocks, setup.</summary>
+    protected bool IsAdministrator { get; private set; }
     protected List<AccountHead> Heads { get; set; } = [];
     protected string Message { get; set; } = "";
     protected string MessageClass { get; set; } = "success";
@@ -33,9 +41,10 @@ public abstract class FinancePageBase : ComponentBase, IDisposable
     {
         Localizer.OnLanguageChanged += HandleLanguageChanged;
         var user = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
-        CurrentUserId = int.TryParse(user.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var id) ? id : 0;
+        currentUserId = int.TryParse(user.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var id) && id > 0 ? id : 0;
         // Finance authority: Administrator (incl. Hospital Owner) or Accountant.
-        IsAdmin = user.IsInRole(RoleNames.Administrator) || user.IsInRole(RoleNames.Accountant);
+        IsAdministrator = user.IsInRole(RoleNames.Administrator);
+        IsAdmin = IsAdministrator || user.IsInRole(RoleNames.Accountant);
         await using (var db = await DbFactory.CreateDbContextAsync())
             Heads = await db.AccountHeads.AsNoTracking().OrderBy(x => x.Code).ToListAsync();
         await OnFinanceInitializedAsync();
@@ -105,6 +114,9 @@ public abstract class FinancePageBase : ComponentBase, IDisposable
         return ex.Message;
     }
 
+    protected async Task<bool> ConfirmAsync(string text) => await JS.InvokeAsync<bool>("hpm.confirm", text);
+    protected async Task<string?> PromptAsync(string text) => await JS.InvokeAsync<string?>("hpm.prompt", text);
+
     protected Task PrintAsync(string elementId, string title) => JS.InvokeVoidAsync("hpm.printElement", elementId, title).AsTask();
 
     private void HandleLanguageChanged() => InvokeAsync(StateHasChanged);
@@ -114,6 +126,54 @@ public abstract class FinancePageBase : ComponentBase, IDisposable
         Localizer.OnLanguageChanged -= HandleLanguageChanged;
         GC.SuppressFinalize(this);
     }
+}
+
+/// <summary>Shared accounting control rules used by the Accounts pages.</summary>
+public static class FinanceRules
+{
+    /// <summary>References written by the operational modules and month-end. A manual voucher may not use them,
+    /// and a voucher carrying one is reversed only from its source page.</summary>
+    public static readonly string[] SystemReferencePrefixes =
+    [
+        "OPD-TICKET:", "DIAGNOSTIC", "DIAG-DUE:", "EMERGENCY:", "EMG-DUE:", "OT-MEMO:", "OT-DUE:", "PHARMACY", "IPD-",
+        "FIXED-ASSET", "DEPRECIATION:", "ALLOCATION:", "OPENING-MEDICINE-STOCK", "DOCTOR-COMMISSION:", "CANTEEN", "BLOOD",
+        "SUPPLIER-PAYMENT:", "REV:", "STORE-GRN:", "PAYROLL"
+    ];
+
+    public static bool IsSystemReference(string? reference)
+    {
+        if (string.IsNullOrWhiteSpace(reference)) return false;
+        var r = reference.Trim();
+        return SystemReferencePrefixes.Any(p => r.StartsWith(p, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>True for a voucher keyed on the Accounts page ("V…") or one whose reference is not a module reference.
+    /// Automatic ("A…") and reversal ("R…") vouchers are never manual.</summary>
+    public static bool IsManualVoucher(AccountVoucher v)
+    {
+        if (v.VoucherType == "Reversal" || v.ReversalOfVoucherID != null) return false;
+        var no = v.VoucherNo ?? "";
+        if (no.StartsWith('V')) return true;
+        if (no.StartsWith('A') || no.StartsWith('R')) return false;
+        return !IsSystemReference(v.Reference);
+    }
+
+    private static readonly HashSet<string> SystemCodes = BuildSystemCodes();
+
+    private static HashSet<string> BuildSystemCodes()
+    {
+        var set = AccountingSetup.Chart().Select(x => x.Code).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in typeof(AccountCodes).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
+            if (f.IsLiteral && f.GetRawConstantValue() is string s) set.Add(s);
+        return set;
+    }
+
+    /// <summary>Seeded / system chart code (AccountCodes constants and the standard chart).</summary>
+    public static bool IsSystemAccountCode(string? code) => !string.IsNullOrWhiteSpace(code) && SystemCodes.Contains(code.Trim());
+
+    /// <summary>Heads the posting code addresses by fixed ID (AccountingPosting constants).</summary>
+    public static bool IsSystemAccountId(int id) => id is AccountingPosting.Cash or AccountingPosting.HospitalRevenue or AccountingPosting.PharmacySales
+        or AccountingPosting.MedicinePurchase or AccountingPosting.SupplierPayable or AccountingPosting.PatientReceivable or AccountingPosting.PatientAdvance;
 }
 
 /// <summary>SourceType is the voucher type of the original voucher for a reversal (so a reversed expense still counts as an outflow).</summary>

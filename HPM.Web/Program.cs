@@ -1,4 +1,5 @@
 using HPM.Web.Components;
+using Hpm.LabIntegration;
 using HPM.Web.Data;
 using HPM.Web.Localization;
 using HPM.Web.Security;
@@ -67,9 +68,14 @@ builder.Services.AddScoped<I18nService>();
 builder.Services.AddScoped<PatientSelectionState>();
 builder.Services.AddSingleton<UserWorkspacePreferences>();
 builder.Services.AddSingleton<StoreInventoryService>();
+builder.Services.AddSingleton<LedgerReportingService>();
 builder.Services.AddSingleton<IBarcodeQrService, BarcodeQrService>();
+builder.Services.AddSingleton<LabGatewayService>();
 builder.Services.AddRateLimiter(options =>
 {
+    options.AddPolicy("lab-gateway", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 2400, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
     options.AddPolicy("staff-login", context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 12, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
@@ -170,6 +176,7 @@ app.UseAuthentication();
 app.UseRateLimiter();
 app.UseAuthorization();
 app.UseAntiforgery();
+app.MapLabGateway();
 
 await using (var scope = app.Services.CreateAsyncScope())
 {

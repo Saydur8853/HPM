@@ -2,6 +2,7 @@
 @attribute [Authorize(Roles = RoleNames.Administrator + "," + RoleNames.Accountant)]
 @inject IDbContextFactory<HpmDbContext> DbFactory
 @inject NavigationManager Navigation
+@inject LedgerReportingService Ledger
 @implements IDisposable
 @using HPM.Web.Data
 @using Microsoft.EntityFrameworkCore
@@ -199,27 +200,32 @@
     <div class="rep-pulse-card">
         <div class="rep-pulse-header">
             <h3 class="rep-pulse-title">@I18n.T("Today", "আজ") &middot; @DateTime.Today.ToString("dd MMM yyyy")</h3>
+            @if (pulseLoadedAt.HasValue)
+            {
+                <span class="pulse-cell-sub">@I18n.T("as of", "হালনাগাদ") @pulseLoadedAt.Value.ToString("hh:mm tt")</span>
+            }
         </div>
 
         <div class="pulse-grid">
             <div class="pulse-cell">
-                <span class="pulse-cell-label">@I18n.T("Collection", "আদায়")</span>
-                <span class="pulse-cell-val" style="color: #047857;">৳ @todayTotalCollection.ToString("N0")</span>
+                <span class="pulse-cell-label">@I18n.T("Net collection", "নিট আদায়")</span>
+                <span class="pulse-cell-val" style="color: #047857; font-variant-numeric: tabular-nums;">৳ @todayTotalCollection.ToString("N0")</span>
+                <span class="pulse-cell-sub" style="font-variant-numeric: tabular-nums;">@I18n.T("Cash", "ক্যাশ") @todayCash.ToString("N0") · @I18n.T("Bank", "ব্যাংক") @todayBank.ToString("N0") · MFS @todayMfs.ToString("N0")</span>
             </div>
 
             <div class="pulse-cell">
                 <span class="pulse-cell-label">@I18n.T("OPD Patients", "ওপিডি রোগী")</span>
-                <span class="pulse-cell-val" style="color: #0284c7;">@todayOpdCount</span>
+                <span class="pulse-cell-val" style="color: #0284c7; font-variant-numeric: tabular-nums;">@todayOpdCount</span>
             </div>
 
             <div class="pulse-cell">
                 <span class="pulse-cell-label">@I18n.T("Admitted", "ভর্তি রোগী")</span>
-                <span class="pulse-cell-val" style="color: #6d28d9;">@activeInpatientsCount</span>
+                <span class="pulse-cell-val" style="color: #6d28d9; font-variant-numeric: tabular-nums;">@activeInpatientsCount</span>
             </div>
 
             <div class="pulse-cell">
                 <span class="pulse-cell-label">@I18n.T("Bed Occupancy", "বেড অকুপেন্সি")</span>
-                <span class="pulse-cell-val" style="color: #b45309;">@occupancyRate.ToString("F1")%</span>
+                <span class="pulse-cell-val" style="color: #b45309; font-variant-numeric: tabular-nums;">@occupancyRate.ToString("F1")%</span>
             </div>
         </div>
     </div>
@@ -229,8 +235,8 @@
     [SupplyParameterFromQuery(Name = "type")]
     public string? ReportType { get; set; }
 
-    private decimal todayTotalCollection;
-    private int todayMemosCount;
+    private decimal todayTotalCollection, todayCash, todayBank, todayMfs;
+    private DateTime? pulseLoadedAt;
     private int todayOpdCount;
     private int todayApptsCount;
     private int activeInpatientsCount;
@@ -281,33 +287,27 @@
         var today = DateTime.Today;
         var tomorrow = today.AddDays(1);
 
-        // 1. Collections today
-        var opdToday = await db.OPDTickets.AsNoTracking().Where(x => x.TransDate >= today && x.TransDate < tomorrow).ToListAsync();
-        var emgToday = await db.EmergencyMemos.AsNoTracking().Where(x => x.TransDate >= today && x.TransDate < tomorrow).ToListAsync();
-        var otToday = await db.OTCashMemos.AsNoTracking().Where(x => x.TransDate >= today && x.TransDate < tomorrow).ToListAsync();
-        var ipdRcptToday = await db.IpdMoneyReceipts.AsNoTracking().Where(x => x.TransDate >= today && x.TransDate < tomorrow).ToListAsync();
-        var pharmToday = await db.PharmacyCashMemos.AsNoTracking().Where(x => x.TransDate >= today && x.TransDate < tomorrow).ToListAsync();
-
-        todayTotalCollection = opdToday.Sum(x => x.Total)
-            + emgToday.Sum(x => x.Paid)
-            + otToday.Sum(x => x.Total - x.Discount)
-            + ipdRcptToday.Sum(x => x.Amount)
-            + pharmToday.Sum(x => (x.Total ?? 0) - (x.Discount ?? 0));
-
-        todayMemosCount = opdToday.Count + emgToday.Count + otToday.Count + ipdRcptToday.Count + pharmToday.Count;
+        // 1. Net collection today from the posted ledger (Cash + Bank + MFS, after refunds and cancellations),
+        //    the same figure as the dashboard and the Financial Reports page.
+        var collections = await Ledger.CollectionsAsync(today, tomorrow, I18n.IsBangla);
+        todayTotalCollection = collections.Total.Net;
+        todayCash = collections.Total.Cash;
+        todayBank = collections.Total.Bank;
+        todayMfs = collections.Total.Mfs;
 
         // 2. OPD & Appts
-        todayOpdCount = opdToday.Count;
-        todayApptsCount = await db.DoctorAppointments.AsNoTracking().CountAsync(x => x.ApptDate >= today && x.ApptDate < tomorrow);
+        todayOpdCount = await db.OPDTickets.AsNoTracking().CountAsync(x => x.TransDate >= today && x.TransDate < tomorrow);
+        todayApptsCount = await db.DoctorAppointments.AsNoTracking().CountAsync(x => x.ApptDate >= today && x.ApptDate < tomorrow
+            && x.Status != "Cancelled" && x.Status != "Canceled" && x.Status != "No-show" && x.Status != "NoShow" && x.Status != "No Show");
 
         // 3. IPD & Beds
         activeInpatientsCount = await db.PatientAdmissions.AsNoTracking().CountAsync(x => x.ReleaseDate == null);
         todayAdmissionsCount = await db.PatientAdmissions.AsNoTracking().CountAsync(x => x.AdmissionDate >= today && x.AdmissionDate < tomorrow);
 
-        var beds = await db.BedCabins.AsNoTracking().ToListAsync();
-        totalBeds = beds.Count;
-        occupiedBeds = beds.Count(x => x.Status == "Occupied");
+        totalBeds = await db.BedCabins.AsNoTracking().CountAsync();
+        occupiedBeds = await db.BedCabins.AsNoTracking().CountAsync(x => x.Status == "Occupied");
         occupancyRate = totalBeds > 0 ? (occupiedBeds * 100.0 / totalBeds) : 0;
+        pulseLoadedAt = DateTime.Now;
     }
 
     public void Dispose()

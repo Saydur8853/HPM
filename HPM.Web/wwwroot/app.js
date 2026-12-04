@@ -154,7 +154,8 @@ window.hpm = {
         return window.confirm(message);
     },
     prompt: function (message) {
-        return window.prompt(message, 'Entry correction');
+        // No pre-filled text: a reason must actually be typed (audit trail).
+        return window.prompt(message, '');
     },
     clickElementById: function (id) {
         const el = document.getElementById(id);
@@ -1007,6 +1008,17 @@ window.hpm = {
         `;
     },
 
+    // Keyboard shortcut helper: blurring the focused input makes it send its value (Blazor binds on change)
+    // before the button's click event, so the save sees what the user just typed.
+    blurAndClick: function (selector) {
+        const active = document.activeElement;
+        if (active && typeof active.blur === 'function') active.blur();
+        setTimeout(() => {
+            const button = document.querySelector(selector);
+            if (button && !button.disabled) button.click();
+        }, 0);
+    },
+
     printElement: function (elementId, title) {
         if (elementId === 'patient-print' || elementId === 'patient-card-print') {
             return this.printPatientCard(elementId, title);
@@ -1615,3 +1627,12 @@ window.hpm = {
     document.addEventListener('fullscreenchange', syncFullscreenIcon);
     document.addEventListener('webkitfullscreenchange', syncFullscreenIcon);
 })();
+
+
+// Esc closes any open dropdown menu (mega menus, settings, user menu) by clicking its backdrop,
+// so Blazor's own close handler runs. Ignored while typing in a field inside an open dialog.
+document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var backdrop = document.querySelector('.legacy-menu-backdrop, .header-backoffice-backdrop, .header-settings-backdrop, .user-dropdown-backdrop');
+    if (backdrop) { backdrop.click(); e.preventDefault(); }
+});

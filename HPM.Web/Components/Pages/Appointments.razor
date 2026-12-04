@@ -25,7 +25,7 @@
             </span>
             @if (!string.IsNullOrWhiteSpace(message))
             {
-                <span class="appt-inline-alert @messageClass" title="@message">
+                <span class="appt-inline-alert @(messageClass == "info" ? "success" : messageClass)" title="@message">
                     @message
                 </span>
             }
@@ -89,7 +89,8 @@
                 </button>
             </div>
 
-            <EditForm Model="editor" OnValidSubmit="SaveAsync" @onkeydown="HandleFormKeyDown" style="display:flex; flex-direction:column; min-height:0;">
+            @* No submit handler on purpose: Enter in a field must not book. The Book button saves through SaveAsync, which validates with clear messages. *@
+            <EditForm Model="editor" @onkeydown="HandleFormKeyDown" style="display:flex; flex-direction:column; min-height:0;">
                 <DataAnnotationsValidator />
 
                 <div class="appt-form-body appt-form-twocol">
@@ -556,13 +557,20 @@
                                 @I18n.T("Delete")
                             </button>
                         }
+                        @if (!string.IsNullOrWhiteSpace(message))
+                        {
+                            <div class="tk-footer-msg tk-footer-msg-@messageClass" role="status" aria-live="polite">
+                                <span class="tk-footer-msg-icon">@(messageClass == "danger" ? "⚠" : messageClass == "success" ? "✓" : "ℹ")</span>
+                                <span>@message</span>
+                            </div>
+                        }
                     </div>
 
                     <div class="appt-footer-right-actions">
                         <button class="btn btn-ghost appt-btn" type="button" @onclick="Reset" title="@I18n.T("Clear Form")">
                             @I18n.T("Clear")
                         </button>
-                        <button class="btn btn-primary appt-btn appt-book-btn" type="submit" 
+                        <button class="btn btn-primary appt-btn appt-book-btn" id="appt-book-btn" type="button" @onclick="SaveAsync"
                                 disabled="@(saving || isDateOffDay)" 
                                 title="@(isDateOffDay ? $"{DoctorDisplayName(SelectedDoctor)} {I18n.T("is OFF on")} {apptDatePart:dddd}. {I18n.T("Cannot book appointment.")}" : I18n.T("Book Appointment (Ctrl+Enter)"))">
                             ✓ @(saving ? I18n.T("Booking...") : editor.ID == 0 ? I18n.T("Book Appointment") : I18n.T("Update Appointment"))
@@ -1181,7 +1189,6 @@
     {
         if (!string.IsNullOrWhiteSpace(QueryPatientId) && editor.ID == 0)
         {
-            editor.PatientID = QueryPatientId.Trim();
             patientSearchQuery = QueryPatientId.Trim();
             await FindPatientAsync(QueryPatientId);
         }
@@ -1396,16 +1403,58 @@ private async Task LoadAppointmentsAsync()
 
     private async Task SaveAsync()
     {
+        // Block double submits (Ctrl+Enter / double click) while a save is running.
+        if (saving) return;
+
+        if (editor.DoctorID <= 0 || doctors.All(x => x.ID != editor.DoctorID))
+        {
+            messageClass = "danger";
+            message = "Select a consultant doctor from the search results.";
+            return;
+        }
+
+        editor.Name = editor.Name?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(editor.Name))
+        {
+            messageClass = "danger";
+            message = I18n.T("Patient Name is required.");
+            return;
+        }
+
+        if (editor.Name.Length > 100 || (editor.ContactNo?.Trim().Length ?? 0) > 20
+            || (editor.Weight?.Trim().Length ?? 0) > 20 || (editor.Age?.Trim().Length ?? 0) > 45)
+        {
+            messageClass = "danger";
+            message = "Patient Name must be at most 100 characters, Mobile No and Weight at most 20, and Age at most 45.";
+            return;
+        }
+
+        if (!TimeSpan.TryParse(apptTimePart, out var slotTime) || slotTime < TimeSpan.Zero || slotTime >= TimeSpan.FromDays(1))
+        {
+            messageClass = "danger";
+            message = "Select a valid appointment time slot.";
+            return;
+        }
+
+        SyncApptDateTime();
+        if (editor.ApptDate.Date < DateTime.Today && (editor.ID == 0 || editor.ApptDate.Date != originalDate.Date))
+        {
+            messageClass = "danger";
+            message = "Appointment date cannot be in the past.";
+            return;
+        }
+
+        var selectedDoc = doctors.First(x => x.ID == editor.DoctorID);
+        if (IsDoctorOffDay(selectedDoc, editor.ApptDate))
+        {
+            messageClass = "danger";
+            message = $"Cannot schedule appointment: {DoctorDisplayName(selectedDoc)} is OFF on {editor.ApptDate:dddd} ({GetDoctorOffDaysDisplay(selectedDoc)}). Please choose an active working day.";
+            return;
+        }
+
         saving = true;
         try
         {
-            if (editor.DoctorID <= 0 || doctors.All(x => x.ID != editor.DoctorID))
-                throw new InvalidOperationException("Select a consultant doctor from the search results.");
-
-            var selectedDoc = doctors.First(x => x.ID == editor.DoctorID);
-            if (IsDoctorOffDay(selectedDoc, editor.ApptDate))
-                throw new InvalidOperationException($"Cannot schedule appointment: {DoctorDisplayName(selectedDoc)} is OFF on {editor.ApptDate:dddd} ({GetDoctorOffDaysDisplay(selectedDoc)}). Please choose an active working day.");
-
             var appointmentId = editor.ID;
             var doctorId = editor.DoctorID;
             var appointmentDate = editor.ApptDate;
@@ -1497,20 +1546,41 @@ private async Task LoadAppointmentsAsync()
                 savedPatientId = entity.PatientID;
             });
 
-            editor.ID = savedId;
-            editor.ApptSLNO = savedSerial;
-            editor.ApptDate = appointmentDate;
-            editor.TransDate = savedTransactionDate;
-            editor.PatientID = savedPatientId;
-            editor.Age = age;
-            originalDoctorId = doctorId;
-            originalDate = appointmentDate;
             filterDate = appointmentDate.Date;
-            apptDatePart = appointmentDate.Date;
-            apptTimePart = appointmentDate.ToString("HH:mm");
-            messageClass = "success";
-            message = $"✓ Booked! Serial #{savedSerial:00} • {(ClinicalEncounterWorkflow.IsTempPatientId(savedPatientId) ? $"Temp Patient ID: {savedPatientId}" : $"Patient ID: {savedPatientId}")}";
-            await LoadAppointmentsAsync();
+            var patientText = ClinicalEncounterWorkflow.IsTempPatientId(savedPatientId) ? $"Temp Patient ID: {savedPatientId}" : $"Patient ID: {savedPatientId}";
+            if (appointmentId == 0)
+            {
+                // Start a fresh booking; staying on the saved row made the next booking overwrite it.
+                PatientSelection.Clear();
+                ResetEditor();
+                messageClass = "success";
+                message = $"Booked! {name} • Serial #{savedSerial:00} • {patientText}";
+            }
+            else
+            {
+                editor.ID = savedId;
+                editor.ApptSLNO = savedSerial;
+                editor.ApptDate = appointmentDate;
+                editor.TransDate = savedTransactionDate;
+                editor.PatientID = savedPatientId;
+                editor.Age = age;
+                originalDoctorId = doctorId;
+                originalDate = appointmentDate;
+                apptDatePart = appointmentDate.Date;
+                apptTimePart = appointmentDate.ToString("HH:mm");
+                messageClass = "success";
+                message = $"Appointment #{savedId} updated • Serial #{savedSerial:00} • {patientText}";
+            }
+
+            try
+            {
+                await LoadAppointmentsAsync();
+            }
+            catch (Exception ex)
+            {
+                messageClass = "danger";
+                message += $" (saved, but the schedule could not be refreshed: {ex.GetBaseException().Message})";
+            }
         }
         catch (Exception ex)
         {
@@ -1678,8 +1748,8 @@ private async Task LoadAppointmentsAsync()
             if (regPart != null)
             {
                 var regNo = regPart.Substring(4).Trim();
-                editor.PatientID = regNo;
-                await FindPatientAsync();
+                patientSearchQuery = regNo;
+                await FindPatientAsync(regNo);
                 return;
             }
         }
@@ -1716,14 +1786,15 @@ private async Task LoadAppointmentsAsync()
             }
 
             // If not found as appointment ID, try finding as Patient ID
-            editor.PatientID = raw;
-            await FindPatientAsync();
+            patientSearchQuery = raw;
+            await FindPatientAsync(raw);
             return;
         }
 
         // 5. Try patient search with raw text
-        editor.PatientID = raw;
-        await FindPatientAsync();
+        // Search with the scanned text; never store raw text as the Patient ID (it would be saved if no patient matched).
+        patientSearchQuery = raw;
+        await FindPatientAsync(raw);
     }
 
     private async Task LoadAppointmentByIdAsync(long id)
@@ -2018,7 +2089,7 @@ private async Task LoadAppointmentsAsync()
         if (SelectedDoctor != null && IsDoctorOffDay(SelectedDoctor, apptDatePart))
         {
             message = $"🚫 {DoctorDisplayName(SelectedDoctor)} {I18n.T("is OFF on")} {apptDatePart:dddd} ({GetDoctorOffDaysDisplay(SelectedDoctor)}). {I18n.T("Appointments cannot be booked on an off day.")}";
-            messageClass = "warning";
+            messageClass = "danger";
         }
         else if (message.Contains(I18n.T("is OFF on")))
         {
@@ -2174,7 +2245,7 @@ private async Task LoadAppointmentsAsync()
         if (SelectedDoctor != null && IsDoctorOffDay(SelectedDoctor, apptDatePart))
         {
             message = $"🚫 {DoctorDisplayName(SelectedDoctor)} {I18n.T("is OFF on")} {apptDatePart:dddd}. {I18n.T("Slots cannot be selected on an off day.")}";
-            messageClass = "warning";
+            messageClass = "danger";
             return;
         }
         apptTimePart = time.ToString(@"hh\:mm");
@@ -2283,7 +2354,8 @@ private async Task LoadAppointmentsAsync()
     {
         if (e.Key == "Enter" && e.CtrlKey)
         {
-            await SaveAsync();
+            // Blur first so the field being typed in sends its value, then press the real button.
+            await JS.InvokeVoidAsync("hpm.blurAndClick", "#appt-book-btn");
         }
         else if (e.Key == "F2" || (e.Key == "q" && e.CtrlKey))
         {

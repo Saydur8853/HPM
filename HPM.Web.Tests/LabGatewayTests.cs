@@ -1,0 +1,127 @@
+using Hpm.LabIntegration;
+using HPM.Web.Data;
+using HPM.Web.Data.Entities;
+using HPM.Web.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+
+namespace HPM.Web.Tests;
+
+public sealed class LabGatewayTests
+{
+    private static readonly Guid GatewayId = Guid.Parse("881aab05-d7dc-4df7-98e5-0dcc1f109020");
+
+    [Fact]
+    public async Task Result_is_matched_to_bill_and_parameter_and_imported_unverified_only_once()
+    {
+        var factory = await SeedAsync(); var service = new LabGatewayService(factory); var payload = Payload(); payload.Flag = "H^^A^^^^";
+        await service.ReceiveAsync(GatewayId, payload); await service.ReceiveAsync(GatewayId, payload);
+        long id;
+        await using (var db = factory.CreateDbContext()) { id = (await db.LabGatewayIncomingResults.SingleAsync()).ID; Assert.Empty(db.LabTestResults); }
+        Assert.Contains("Imported as unverified", await service.ImportAsync(id, 7));
+        Assert.Contains("already imported", await service.ImportAsync(id, 7));
+        await using var verify = factory.CreateDbContext(); var result = await verify.LabTestResults.SingleAsync();
+        Assert.Equal(1250, result.MemoID); Assert.Equal(32, result.ServiceID); Assert.Equal("Haemoglobin", result.ParameterName);
+        Assert.Equal("12.1", result.ResultValue); Assert.Equal("High", result.Flag); Assert.False(result.IsVerified); Assert.Null(result.ReportedBy);
+        var incoming = await verify.LabGatewayIncomingResults.SingleAsync(); Assert.Equal(7, incoming.ReviewedBy); Assert.Equal("Imported", incoming.Status);
+        Assert.Contains("Haemoglobin", incoming.Detail);
+        Assert.Equal("PATIENT-A", (await verify.EmergencyMemos.SingleAsync(x => x.ID == result.MemoID)).PatientID);
+    }
+
+    [Fact]
+    public async Task Reused_event_with_changed_value_is_rejected_and_original_preserved()
+    {
+        var factory = await SeedAsync(); var service = new LabGatewayService(factory); var payload = Payload();
+        await service.ReceiveAsync(GatewayId, payload); payload.Value = "999";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ReceiveAsync(GatewayId, payload));
+        await using var db = factory.CreateDbContext(); Assert.Equal("12.1", (await db.LabGatewayIncomingResults.SingleAsync()).Value);
+    }
+
+    [Theory]
+    [InlineData("patient-only", "Unknown sample format")]
+    [InlineData("missing-bill", "existing billed test")]
+    [InlineData("wrong-test", "existing billed test")]
+    [InlineData("missing-mapping", "No machine test mapping")]
+    [InlineData("wrong-unit", "Analyzer unit differs")]
+    [InlineData("report-unit-changed", "Report parameter unit changed")]
+    [InlineData("not-collected", "collection has not been recorded")]
+    [InlineData("verified", "completed or verified")]
+    [InlineData("existing-value", "already exists")]
+    [InlineData("preliminary", "not final")]
+    [InlineData("disabled", "Gateway is disabled")]
+    public async Task Unsafe_imports_remain_in_inbox_and_do_not_change_existing_results(string scenario, string expected)
+    {
+        var factory = await SeedAsync(); var service = new LabGatewayService(factory); var payload = Payload();
+        if (scenario == "patient-only") payload.SampleId = "PATIENT-A";
+        if (scenario == "missing-bill") payload.SampleId = "SMP-9999-32";
+        if (scenario == "wrong-test") payload.SampleId = "SMP-1250-99";
+        if (scenario == "missing-mapping") payload.TestCode = "UNKNOWN";
+        if (scenario == "wrong-unit") payload.Unit = "g/L";
+        if (scenario == "preliminary") payload.SourceStatus = "P";
+        await service.ReceiveAsync(GatewayId, payload);
+        long id;
+        await using (var db = factory.CreateDbContext())
+        {
+            id = (await db.LabGatewayIncomingResults.SingleAsync()).ID;
+            if (scenario == "not-collected") (await db.LabSampleCollections.SingleAsync()).CollectedAt = null;
+            if (scenario == "disabled") (await db.LabGatewayClients.SingleAsync()).Enabled = false;
+            if (scenario == "report-unit-changed") (await db.LabTestParameters.SingleAsync()).Unit = "g/L";
+            if (scenario is "verified" or "existing-value") db.LabTestResults.Add(new() { MemoID = 1250, ServiceID = 32, ParameterName = "Haemoglobin", ResultValue = "OLD", IsVerified = scenario == "verified" });
+            await db.SaveChangesAsync();
+        }
+        Assert.Contains(expected, await service.ImportAsync(id, 7));
+        await using var verify = factory.CreateDbContext();
+        Assert.Equal("Needs attention", (await verify.LabGatewayIncomingResults.SingleAsync()).Status);
+        Assert.DoesNotContain(await verify.LabTestResults.ToListAsync(), x => x.ResultValue == "12.1");
+    }
+
+    [Fact]
+    public async Task Mapping_can_be_added_after_arrival_and_rejected_results_cannot_be_imported()
+    {
+        var factory = await SeedAsync(); var service = new LabGatewayService(factory); var payload = Payload(); payload.TestCode = "NEW";
+        await service.ReceiveAsync(GatewayId, payload);
+        long id;
+        await using (var db = factory.CreateDbContext()) { id = (await db.LabGatewayIncomingResults.SingleAsync()).ID; }
+        Assert.Contains("No machine test mapping", await service.ImportAsync(id, 7));
+        await using (var db = factory.CreateDbContext()) { (await db.LabGatewayMappings.SingleAsync()).TestCode = "NEW"; await db.SaveChangesAsync(); }
+        Assert.Contains("Imported as unverified", await service.ImportAsync(id, 7));
+        payload.EventId = Guid.NewGuid(); await service.ReceiveAsync(GatewayId, payload);
+        await using (var db = factory.CreateDbContext()) { id = await db.LabGatewayIncomingResults.MaxAsync(x => x.ID); }
+        await service.RejectAsync(id, 8, "Analyzer rerun; keep first result.");
+        Assert.Contains("already rejected", await service.ImportAsync(id, 7));
+    }
+
+    [Theory]
+    [InlineData("SMP-1250-32", true)] [InlineData("PATIENT-A", false)] [InlineData("SMP-1250", false)]
+    [InlineData("SMP-0-32", false)] [InlineData("SMP-1250-32\n", false)] [InlineData("SMP-9223372036854775808-32", false)]
+    public void Sample_matching_requires_complete_order_barcode(string sample, bool valid) => Assert.Equal(valid, LabSampleCode.TryParse(sample, out _, out _));
+
+    [Fact]
+    public void Credentials_and_payload_limits_are_checked()
+    {
+        var token = new string('A', 64); Assert.True(LabGatewayService.TokenMatches(token, LabGatewayService.HashToken(token)));
+        Assert.False(LabGatewayService.TokenMatches(new string('B', 64), LabGatewayService.HashToken(token)));
+        var payload = Payload(); payload.Value = new string('x', 4001); Assert.False(payload.IsValid());
+        payload.Value = ""; Assert.False(payload.IsValid()); payload.Value = "12"; payload.EventId = Guid.Empty; Assert.False(payload.IsValid());
+    }
+
+    internal static GatewayResultRequest Payload() => new() { EventId = Guid.NewGuid(), DeviceId = "BC760", SampleId = "SMP-1250-32", TestCode = "HGB", Value = "12.1", Unit = "g/dL", Flag = "H", SourceStatus = "F" };
+    private static async Task<TestFactory> SeedAsync()
+    {
+        var factory = new TestFactory(); await using var db = factory.CreateDbContext();
+        db.LabGatewayClients.Add(new() { ID = GatewayId, Name = "Lab PC", TokenHash = new string('A', 64) });
+        db.Services.Add(new() { ID = 32, Name = "CBC" });
+        db.LabTestParameters.Add(new() { ID = 7, ServiceID = 32, ParameterName = "Haemoglobin", Unit = "g/dL", ReferenceRange = "11-16" });
+        db.LabGatewayMappings.Add(new() { GatewayID = GatewayId, DeviceID = "BC760", TestCode = "HGB", ParameterID = 7, ServiceID = 32, ExpectedUnit = "g/dL" });
+        db.EmergencyMemos.Add(new() { ID = 1250, PatientID = "PATIENT-A", PatientName = "Test Patient", Items = [new() { TestID = 32, Quantity = 1 }] });
+        db.EmergencyMemos.Add(new() { ID = 1251, PatientID = "PATIENT-A", PatientName = "Test Patient", Items = [new() { TestID = 32, Quantity = 1 }] });
+        db.LabSampleCollections.Add(new() { MemoID = 1250, ServiceID = 32, CollectedAt = DateTime.Now, Status = "Collected" });
+        await db.SaveChangesAsync(); return factory;
+    }
+    private sealed class TestFactory : IDbContextFactory<HpmDbContext>
+    {
+        private readonly string name = Guid.NewGuid().ToString();
+        public HpmDbContext CreateDbContext() => new(new DbContextOptionsBuilder<HpmDbContext>().UseInMemoryDatabase(name)
+            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Options);
+    }
+}

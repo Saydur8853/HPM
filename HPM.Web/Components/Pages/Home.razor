@@ -4,6 +4,7 @@
 @inject NavigationManager Nav
 @inject HospitalLicenseService Licenses
 @inject AuthenticationStateProvider AuthStateProvider
+@inject LedgerReportingService Ledger
 @implements IDisposable
 
 <PageTitle>Dashboard | @Branding.HospitalName</PageTitle>
@@ -11,7 +12,7 @@
 <div class="hd-header">
     <div>
         <h1>@L("ড্যাশবোর্ড", "Dashboard")</h1>
-        <p>@DateTime.Now.ToString("dd MMMM yyyy, dddd")</p>
+        <p>@DateTime.Now.ToString("dd MMMM yyyy, dddd")@if (loadedAt.HasValue){<span> · @L("হালনাগাদ", "as of") @loadedAt.Value.ToString("hh:mm tt")</span>}</p>
     </div>
     <button type="button" class="btn btn-sm btn-secondary" @onclick="LoadAsync" disabled="@loading">
         @(loading ? L("লোড হচ্ছে...", "Loading...") : L("রিফ্রেশ", "Refresh"))
@@ -24,37 +25,48 @@
 }
 
 <div class="hd-kpi-grid">
-    <div class="metric-card accent-blue"><span>@L("আজকের Patient", "Patients Today")</span><strong>@patientsToday</strong></div>
-    <div class="metric-card accent-emerald"><span>@L("আজকের Collection", "Collection Today")</span><strong>@I18n.FormatCurrency(collectionToday)</strong></div>
-    <div class="metric-card accent-red"><span>@L("আজকের বকেয়া", "Due Today")</span><strong>@I18n.FormatCurrency(dueToday)</strong></div>
+    <div class="metric-card accent-blue"><span>@L("আজকের Patient", "Patients Today")</span><strong style="font-variant-numeric: tabular-nums;">@patientsToday</strong></div>
+    @if (showMoney)
+    {
+        <div class="metric-card accent-emerald" title="@L("ক্যাশ, ব্যাংক ও MFS-এ আজকের নিট আদায় (রিফান্ড ও বাতিল বাদে), পোস্টেড লেজার থেকে", "Net money received today in Cash, Bank and MFS (after refunds and cancellations), from the posted ledger")">
+            <span>@L("আজকের Collection", "Collection Today")</span><strong style="font-variant-numeric: tabular-nums;">@I18n.FormatCurrency(collectionToday)</strong>
+        </div>
+        <div class="metric-card accent-red" title="@L("আজকের বিলে নতুন রোগী-বকেয়া (Patient Receivable), বকেয়া আদায় বাদে", "Patient Receivable raised by today's bills, before due collections")">
+            <span>@L("আজকের নতুন বকেয়া", "New dues today")</span><strong style="font-variant-numeric: tabular-nums;">@I18n.FormatCurrency(newDuesToday)</strong>
+        </div>
+    }
     @if (showIpd)
     {
-        <div class="metric-card accent-amber"><span>@L("ভর্তি আছেন", "Admitted")</span><strong>@admitted</strong></div>
-        <div class="metric-card accent-violet"><span>@L("খালি Bed", "Free Beds")</span><strong>@freeBeds / @totalBeds</strong></div>
+        <div class="metric-card accent-amber"><span>@L("ভর্তি আছেন", "Admitted")</span><strong style="font-variant-numeric: tabular-nums;">@admitted</strong></div>
+        <div class="metric-card accent-violet"><span>@L("খালি Bed", "Free Beds")</span><strong style="font-variant-numeric: tabular-nums;">@freeBeds / @totalBeds</strong></div>
     }
-    <div class="metric-card accent-red"><span>@L("Pending Report", "Pending Reports")</span><strong>@pendingReports</strong></div>
+    <div class="metric-card accent-red"><span>@L("Pending Report", "Pending Reports")</span><strong style="font-variant-numeric: tabular-nums;">@pendingReports</strong></div>
 </div>
 
-<section class="panel">
-    <div class="hd-split">
-        @foreach (var s in collectionSplit)
-        {
-            <div class="hd-split-item">
-                <span>@s.Name</span>
-                <strong>@I18n.FormatCurrency(s.Amount)</strong>
-            </div>
-        }
-    </div>
-</section>
+@if (showMoney)
+{
+    <section class="panel">
+        <div class="hd-split">
+            @foreach (var s in collectionSplit)
+            {
+                <div class="hd-split-item">
+                    <span>@s.Name</span>
+                    <strong style="font-variant-numeric: tabular-nums;">@I18n.FormatCurrency(s.Amount)</strong>
+                </div>
+            }
+        </div>
+    </section>
+}
 
 @code {
     private bool loading;
     private string? error;
     private bool showIpd = true;
-    private bool showPharmacy = true;
+    private bool showMoney;
+    private DateTime? loadedAt;
 
     private int patientsToday, admitted, freeBeds, totalBeds, pendingReports;
-    private decimal collectionToday, dueToday;
+    private decimal collectionToday, newDuesToday;
     private List<NameAmount> collectionSplit = [];
 
     private const int DiagnosticModuleId = 2;
@@ -65,15 +77,17 @@
     protected override async Task OnInitializedAsync()
     {
         I18n.OnLanguageChanged += HandleLanguageChanged;
-        if ((await AuthStateProvider.GetAuthenticationStateAsync()).User.IsInRole(RoleNames.AppOwner))
+        var user = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        if (user.IsInRole(RoleNames.AppOwner))
         {
             Nav.NavigateTo("/app-owner", true);
             return;
         }
 
+        // Money figures are for the finance roles only; everyone else sees the operational KPIs.
+        showMoney = user.IsInRole(RoleNames.Administrator) || user.IsInRole(RoleNames.Accountant);
         var enabled = await Licenses.EnabledModulesAsync();
         showIpd = enabled.Contains(LicensedModules.Ipd);
-        showPharmacy = enabled.Contains(LicensedModules.Pharmacy);
         await LoadAsync();
     }
 
@@ -87,40 +101,19 @@
             var today = DateTime.Today;
             var tomorrow = today.AddDays(1);
 
-            // Today's rows only, few columns: the dashboard stays light.
-            var opd = await db.OPDTickets.AsNoTracking()
+            // Operational counts: today's rows only, key columns only.
+            var opdKeys = await db.OPDTickets.AsNoTracking()
                 .Where(x => x.TransDate >= today && x.TransDate < tomorrow)
-                .Select(x => new { x.ID, x.RegNo, x.Total })
+                .Select(x => new { x.ID, x.RegNo })
                 .ToListAsync();
-            var memos = await db.EmergencyMemos.AsNoTracking()
+            var memoKeys = await db.EmergencyMemos.AsNoTracking()
                 .Where(x => x.TransDate >= today && x.TransDate < tomorrow && (x.ModuleID == DiagnosticModuleId || x.ModuleID == EmergencyModuleId))
-                .Select(x => new { x.ID, x.PatientID, x.ModuleID, x.Total, x.Discount, x.Paid })
+                .Select(x => new { x.ID, x.PatientID })
                 .ToListAsync();
-            var ot = await db.OTCashMemos.AsNoTracking()
-                .Where(x => x.TransDate >= today && x.TransDate < tomorrow)
-                .SumAsync(x => (decimal?)(x.Total - x.Discount)) ?? 0;
 
-            decimal pharmacyCash = 0, pharmacyCredit = 0;
-            if (showPharmacy)
-            {
-                var pharmacy = await db.PharmacyCashMemos.AsNoTracking()
-                    .Where(x => x.TransDate >= today && x.TransDate < tomorrow)
-                    .Select(x => new { Net = (x.Total ?? 0) - (x.Discount ?? 0), x.IsCredit })
-                    .ToListAsync();
-                pharmacyCash = pharmacy.Where(x => x.IsCredit != true).Sum(x => x.Net);
-                pharmacyCredit = pharmacy.Where(x => x.IsCredit == true).Sum(x => x.Net);
-            }
-
-            decimal ipdReceipts = 0, ipdDue = 0;
             var admittedToday = new List<string>();
             if (showIpd)
             {
-                ipdReceipts = await db.IpdMoneyReceipts.AsNoTracking()
-                    .Where(x => x.TransDate >= today && x.TransDate < tomorrow)
-                    .SumAsync(x => (decimal?)x.Amount) ?? 0;
-                ipdDue = await db.IpdFinalBills.AsNoTracking()
-                    .Where(x => x.GeneratedAt >= today && x.GeneratedAt < tomorrow)
-                    .SumAsync(x => (decimal?)x.BalanceDue) ?? 0;
                 admittedToday = await db.PatientAdmissions.AsNoTracking()
                     .Where(x => x.AdmissionDate >= today && x.AdmissionDate < tomorrow)
                     .Select(x => x.PatientID ?? ("adm-" + x.RegNo))
@@ -134,29 +127,36 @@
 
             // Each patient counted once across OPD, diagnostic, emergency and admission.
             var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var x in opd) keys.Add(string.IsNullOrWhiteSpace(x.RegNo) ? $"opd-{x.ID}" : x.RegNo.Trim());
-            foreach (var x in memos) keys.Add(string.IsNullOrWhiteSpace(x.PatientID) ? $"memo-{x.ID}" : x.PatientID.Trim());
+            foreach (var x in opdKeys) keys.Add(string.IsNullOrWhiteSpace(x.RegNo) ? $"opd-{x.ID}" : x.RegNo.Trim());
+            foreach (var x in memoKeys) keys.Add(string.IsNullOrWhiteSpace(x.PatientID) ? $"memo-{x.ID}" : x.PatientID.Trim());
             foreach (var x in admittedToday) keys.Add(x.Trim());
             patientsToday = keys.Count;
 
-            var opdAmount = opd.Sum(x => x.Total);
-            var diagnostic = memos.Where(x => x.ModuleID == DiagnosticModuleId).Sum(x => x.Paid);
-            var emergency = memos.Where(x => x.ModuleID == EmergencyModuleId).Sum(x => x.Paid) + ot;
-            collectionToday = opdAmount + diagnostic + emergency + pharmacyCash + ipdReceipts;
-            dueToday = memos.Sum(x => Math.Max(0, x.Total - x.Discount - x.Paid)) + pharmacyCredit + ipdDue;
-
-            collectionSplit =
-            [
-                new(L("ওপিডি", "OPD"), opdAmount),
-                new(L("ডায়াগনস্টিক", "Diagnostic"), diagnostic),
-                .. showPharmacy ? new[] { new NameAmount(L("ফার্মেসি", "Pharmacy"), pharmacyCash) } : Array.Empty<NameAmount>(),
-                .. showIpd ? new[] { new NameAmount(L("আইপিডি", "IPD"), ipdReceipts) } : Array.Empty<NameAmount>(),
-                new(L("ইমার্জেন্সি ও ওটি", "Emergency & OT"), emergency)
-            ];
+            if (showMoney)
+            {
+                // Money from the posted ledger: the same figures as the Accounts cash book and the report pages.
+                var collections = await Ledger.CollectionsAsync(today, tomorrow, I18n.IsBangla);
+                var dues = await Ledger.NewDuesAsync(today, tomorrow, I18n.IsBangla);
+                var t = collections.Total;
+                collectionToday = t.Net;
+                newDuesToday = dues.NewDues;
+                collectionSplit =
+                [
+                    new(L("ক্যাশ", "Cash"), t.Cash),
+                    new(L("ব্যাংক / কার্ড", "Bank / Card"), t.Bank),
+                    new(L("মোবাইল ব্যাংকিং (MFS)", "Mobile banking (MFS)"), t.Mfs),
+                    .. t.Refunds + t.Reversed != 0
+                        ? new[] { new NameAmount(L("রিফান্ড ও বাতিল (বাদ)", "Refunds & cancellations (deducted)"), t.Refunds + t.Reversed) }
+                        : Array.Empty<NameAmount>()
+                ];
+            }
+            loadedAt = DateTime.Now;
         }
         catch (Exception ex)
         {
             error = L("ড্যাশবোর্ড ডেটা লোড করা যায়নি: ", "Could not load dashboard data: ") + ex.GetBaseException().Message;
+            collectionToday = newDuesToday = 0;
+            collectionSplit = [];
         }
         finally
         {

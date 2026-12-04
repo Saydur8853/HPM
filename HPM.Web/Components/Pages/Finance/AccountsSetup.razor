@@ -23,9 +23,13 @@
                 <header class="px-card-head"><div class="px-card-title"><h2>@I18n.T("Doctor share of OPD visit fee")</h2></div></header>
                 <div class="px-card-body">
                     <div class="px-note-box">@I18n.T("Blank doctor value = hospital default.")</div>
+                    @if (!IsAdministrator)
+                    {
+                        <div class="tk-footer-msg tk-footer-msg-info">@I18n.T("Doctor payout shares can be changed only by an Administrator.")</div>
+                    }
                     <label class="px-field">
                         <span>@I18n.T("Hospital default (%)")</span>
-                        <input type="number" min="0" max="100" step="0.01" class="px-qty-input" @bind="defaultShare" />
+                        <input type="number" min="0" max="100" step="0.01" class="px-qty-input" disabled="@(!IsAdministrator || IsBusy)" @bind="defaultShare" />
                     </label>
                     <div class="px-search-box sm">
                         <span class="px-search-icon">🔍</span>
@@ -41,7 +45,7 @@
                                 var effective = own ?? defaultShare;
                                 <tr>
                                     <td>@d.Name @if (own is not null) { <span class="px-tag blue">@I18n.T("custom")</span> }</td>
-                                    <td class="r"><input type="number" min="0" max="100" step="0.01" class="px-cell-input" style="text-align:right" placeholder="@defaultShare.ToString("0.##")"
+                                    <td class="r"><input type="number" min="0" max="100" step="0.01" class="px-cell-input" style="text-align:right" disabled="@(!IsAdministrator || IsBusy)" placeholder="@defaultShare.ToString("0.##")"
                                                          value="@(own?.ToString("0.##") ?? "")" @onchange="e => SetDoctorShare(id, e.Value?.ToString())" /></td>
                                     <td class="r muted">@((100 - effective).ToString("0.##"))%</td>
                                 </tr>
@@ -105,12 +109,15 @@
     private List<string> methods = [];
     private Dictionary<string, string> methodMap = [];
     private string doctorSearch = "";
+    // Settings as loaded: only keys whose value changed are written back.
+    private Dictionary<string, string?> loaded = [];
 
     protected override async Task OnFinanceInitializedAsync()
     {
         await using var db = await DbFactory.CreateDbContextAsync();
         doctors = await db.Doctors.AsNoTracking().Where(x => x.IsActive).OrderBy(x => x.Name).ToListAsync();
         var settings = await AccountingSetup.SettingsAsync(db);
+        loaded = new Dictionary<string, string?>(settings);
         defaultShare = Parse(settings.GetValueOrDefault(AccountingSetup.DoctorVisitShareKey)) ?? 0;
         bloodBagRate = Parse(settings.GetValueOrDefault(AccountingSetup.BloodBagRateKey)) ?? 0;
         foreach (var kv in settings.Where(x => x.Key.StartsWith(AccountingSetup.DoctorVisitShareKey + ":")))
@@ -123,6 +130,7 @@
 
     private void SetDoctorShare(int id, string? raw)
     {
+        if (!IsAdministrator) return;
         var v = Parse(raw);
         if (v is null) doctorShares.Remove(id);
         else doctorShares[id] = Math.Clamp(v.Value, 0, 100);
@@ -130,25 +138,52 @@
 
     private async Task SaveAsync()
     {
+        if (IsBusy) return;
         if (defaultShare is < 0 or > 100) { Fail(I18n.T("Doctor share must be between 0 and 100.")); return; }
         if (bloodBagRate < 0) { Fail(I18n.T("Blood bag charge cannot be negative.")); return; }
+
+        // What the screen now says, key by key (null = remove the setting).
+        var desired = new Dictionary<string, string?>
+        {
+            [AccountingSetup.DoctorVisitShareKey] = Fmt(defaultShare),
+            [AccountingSetup.BloodBagRateKey] = bloodBagRate == 0 ? null : Fmt(bloodBagRate)
+        };
+        foreach (var key in loaded.Keys.Where(k => k.StartsWith(AccountingSetup.DoctorVisitShareKey + ":")))
+            desired[key] = null;
+        foreach (var kv in doctorShares.Where(x => x.Value is not null))
+            desired[$"{AccountingSetup.DoctorVisitShareKey}:{kv.Key}"] = Fmt(kv.Value!.Value);
+        foreach (var kv in methodMap)
+            desired[$"PAYMENT_ACCOUNT:{kv.Key}"] = kv.Value == AccountingSetup.GuessPaymentCode(kv.Key) ? null : kv.Value;
+        // A missing hospital default reads as 0 on screen, so 0 is "unchanged".
+        var changed = desired.Where(kv => !Same(loaded.GetValueOrDefault(kv.Key) ?? (kv.Key == AccountingSetup.DoctorVisitShareKey ? "0" : null), kv.Value)).ToList();
+        if (changed.Count == 0) { Success(I18n.T("Nothing changed.")); return; }
+        if (!IsAdministrator && changed.Any(kv => kv.Key == AccountingSetup.DoctorVisitShareKey || kv.Key.StartsWith(AccountingSetup.DoctorVisitShareKey + ":")))
+        { Fail(I18n.T("Only an Administrator can change doctor payout shares.")); return; }
+
         IsBusy = true;
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
-            await AccountingSetup.SaveSettingAsync(db, AccountingSetup.DoctorVisitShareKey, Fmt(defaultShare));
-            await AccountingSetup.SaveSettingAsync(db, AccountingSetup.BloodBagRateKey, bloodBagRate == 0 ? null : Fmt(bloodBagRate));
-            var existing = await db.AccountSettings.Where(x => x.Key.StartsWith(AccountingSetup.DoctorVisitShareKey + ":")).ToListAsync();
-            db.AccountSettings.RemoveRange(existing.Where(x => !doctorShares.ContainsKey(int.TryParse(x.Key[(AccountingSetup.DoctorVisitShareKey.Length + 1)..], out var i) ? i : -1)));
-            foreach (var kv in doctorShares.Where(x => x.Value is not null))
-                await AccountingSetup.SaveSettingAsync(db, $"{AccountingSetup.DoctorVisitShareKey}:{kv.Key}", Fmt(kv.Value!.Value));
-            foreach (var kv in methodMap)
-                await AccountingSetup.SaveSettingAsync(db, $"PAYMENT_ACCOUNT:{kv.Key}", kv.Value == AccountingSetup.GuessPaymentCode(kv.Key) ? null : kv.Value);
+            foreach (var kv in changed)
+                await AccountingSetup.SaveSettingAsync(db, kv.Key, kv.Value);
             await db.SaveChangesAsync();
-            Success(I18n.T("Accounts settings saved. They apply to new bills from now on."));
+            foreach (var kv in changed)
+            {
+                if (kv.Value is null) loaded.Remove(kv.Key);
+                else loaded[kv.Key] = kv.Value;
+            }
+            Success($"{changed.Count} {I18n.T("setting(s) saved. They apply to new bills from now on.")}");
         }
         catch (Exception ex) { Fail(RootMessage(ex)); }
         finally { IsBusy = false; }
+    }
+
+    /// <summary>Equal settings: both blank, the same number, or the same text.</summary>
+    private static bool Same(string? a, string? b)
+    {
+        if (string.IsNullOrWhiteSpace(a) && string.IsNullOrWhiteSpace(b)) return true;
+        if (Parse(a) is decimal x && Parse(b) is decimal y) return x == y;
+        return string.Equals(a?.Trim(), b?.Trim(), StringComparison.Ordinal);
     }
 
     private static decimal? Parse(string? s) =>

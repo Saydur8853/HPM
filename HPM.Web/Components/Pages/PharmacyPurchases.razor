@@ -5,6 +5,7 @@
 @inject IJSRuntime JS
 @inject IBarcodeQrService BarcodeQr
 @implements IDisposable
+@using System.Data
 @using System.Security.Claims
 @using HPM.Web.Components.Common
 
@@ -17,14 +18,9 @@
     <div style="display:flex; gap:6px; align-items:center;">
         <NavLink class="btn btn-ghost btn-sm" href="/pharmacy/requisition">@I18n.T("Requisitions")</NavLink>
         <NavLink class="btn btn-ghost btn-sm" href="/pharmacy/returns-payments">@I18n.T("Supplier Due & Return")</NavLink>
-        <button class="btn btn-secondary btn-sm" @onclick="Reset">@I18n.T("New Challan")</button>
+        <button class="btn btn-secondary btn-sm" @onclick="NewChallanAsync">@I18n.T("New Challan")</button>
     </div>
 </div>
-
-@if (!string.IsNullOrWhiteSpace(message))
-{
-    <div class="alert @messageClass" style="margin-bottom:12px;">@message</div>
-}
 
 <div class="module-layout">
     <div class="panel form-panel">
@@ -38,7 +34,7 @@
             }
         </div>
 
-        @if (savedChallan == null && approvedRequisitions.Count > 0)
+        @if (savedChallan == null && (approvedRequisitions.Count > 0 || loadedRequisitionId.HasValue))
         {
             <div style="margin:0 18px 10px; padding:8px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                 <span style="font-size:12px; font-weight:700; color:#334155;">@I18n.T("Load Approved Requisition"):</span>
@@ -46,10 +42,15 @@
                     <option value="0">@I18n.T("Select requisition...")</option>
                     @foreach (var r in approvedRequisitions)
                     {
-                        <option value="@r.ID">@r.RequisitionNo (@r.Items.Count items · @r.TransDate.ToLocalTime().ToString("dd MMM"))</option>
+                        <option value="@r.ID">@r.RequisitionNo (@r.Items.Count items · @r.TransDate.ToString("dd MMM"))</option>
                     }
                 </select>
-                <button type="button" class="btn btn-secondary btn-sm" @onclick="LoadSelectedRequisition">@I18n.T("Load Items")</button>
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="LoadSelectedRequisitionAsync">@I18n.T("Load Items")</button>
+                @if (loadedRequisitionId.HasValue)
+                {
+                    <span class="pill pill-success" title="@I18n.T("Saving this challan marks the requisition Received / Partially Received.")">@I18n.T("Receiving against") @loadedRequisitionNo</span>
+                    <button type="button" class="btn btn-ghost btn-sm" @onclick="UnlinkRequisition">@I18n.T("Unlink")</button>
+                }
             </div>
         }
 
@@ -79,26 +80,32 @@
             </label>
             <label>
                 <span>@I18n.T("Invoice Date") *</span>
-                <InputDate Type="InputDateType.Date" @bind-Value="invoiceDate" disabled="@(savedChallan != null)" />
+                <InputDate Type="InputDateType.Date" @bind-Value="invoiceDate" max="@DateTime.Today.ToString("yyyy-MM-dd")" disabled="@(savedChallan != null)" />
             </label>
         </div>
 
         @if (savedChallan == null)
         {
-            <div class="form-grid" style="grid-template-columns: 2fr 1fr 1.1fr 80px 95px 95px auto; gap:8px; align-items:end;">
+            <div class="form-grid" style="grid-template-columns: 2fr 1fr 1.1fr 75px 75px 95px 95px auto; gap:8px; align-items:end;">
                 <div class="pos-typeahead-wrapper">
                     <span style="font-size:12px; font-weight:600; color:#334155; display:block; margin-bottom:4px;">@I18n.T("Search Medicine") *</span>
                     <input type="text"
                            placeholder="@I18n.T("Type brand name...")"
+                           autocomplete="off"
                            @bind="medSearchQuery"
                            @bind:event="oninput"
-                           @onfocus="() => showMedDropdown = true" />
+                           @bind:after="MedSearchChanged"
+                           @onkeydown="MedKeyDown"
+                           @onfocus="() => showMedDropdown = true"
+                           @onblur="() => showMedDropdown = false" />
                     @if (showMedDropdown && FilteredMedicines.Any())
                     {
+                        var medIndex = 0;
                         <div class="pos-med-dropdown" style="z-index:130;">
                             @foreach (var m in FilteredMedicines)
                             {
-                                <div class="pos-med-item" @onmousedown:preventDefault @onclick="() => SelectMedicine(m)">
+                                var rowIndex = medIndex++;
+                                <div class="pos-med-item @(rowIndex == medHighlight ? "highlighted" : "")" @onmousedown:preventDefault @onclick="() => SelectMedicine(m)">
                                     <div class="pos-med-name">@m.Name</div>
                                     <span style="font-size:11px; color:#0369a1; font-weight:700;">TP: @I18n.FormatCurrency(m.BuyRate ?? 0) · MRP: @I18n.FormatCurrency(m.SaleRate ?? 0)</span>
                                 </div>
@@ -116,15 +123,19 @@
                 </label>
                 <label>
                     <span>@I18n.T("Qty") *</span>
-                    <InputNumber @bind-Value="lineQuantity" />
+                    <InputNumber @bind-Value="lineQuantity" min="1" />
+                </label>
+                <label title="@I18n.T("Free (bonus) units received with this line. Their cost is folded into the unit cost.")">
+                    <span>@I18n.T("Bonus Qty")</span>
+                    <InputNumber @bind-Value="lineBonus" min="0" />
                 </label>
                 <label>
                     <span>@I18n.T("Buy (TP)") *</span>
-                    <InputNumber @bind-Value="lineBuyRate" />
+                    <InputNumber @bind-Value="lineBuyRate" min="0" />
                 </label>
                 <label>
                     <span>@I18n.T("Sale (MRP)") *</span>
-                    <InputNumber @bind-Value="lineSaleRate" />
+                    <InputNumber @bind-Value="lineSaleRate" min="0" />
                 </label>
                 <div>
                     <button type="button" class="btn btn-secondary" @onclick="AddLine">+ @I18n.T("Add")</button>
@@ -141,6 +152,7 @@
                         <th>@I18n.T("Batch")</th>
                         <th>@I18n.T("Expiry")</th>
                         <th class="num">@I18n.T("Qty")</th>
+                        <th class="num">@I18n.T("Bonus")</th>
                         <th class="num">@I18n.T("Buy (TP)")</th>
                         <th class="num">@I18n.T("Sale (MRP)")</th>
                         <th class="num">@I18n.T("Total")</th>
@@ -150,8 +162,9 @@
                 <tbody>
                     @if (lines.Count == 0)
                     {
-                        <tr><td colspan="9"><div class="empty-state small">@I18n.T("Search a medicine above and enter batch, expiry & quantity.")</div></td></tr>
+                        <tr><td colspan="10"><div class="empty-state small">@I18n.T("Search a medicine above and enter batch, expiry & quantity.")</div></td></tr>
                     }
+                    @{ var unitCosts = EffectiveUnitCosts(); }
                     @for (var i = 0; i < lines.Count; i++)
                     {
                         var index = i;
@@ -172,11 +185,11 @@
                             <td>
                                 @if (savedChallan == null)
                                 {
-                                    <InputDate Type="InputDateType.Date" style="width:128px; height:28px;" @bind-Value="x.ExpireDate" />
+                                    <InputDate Type="InputDateType.Date" style="@(x.ExpireDate == null ? "width:128px; height:28px; border-color:#dc2626;" : "width:128px; height:28px;")" @bind-Value="x.ExpireDate" />
                                 }
                                 else
                                 {
-                                    @x.ExpireDate.ToString("dd MMM yyyy")
+                                    @(x.ExpireDate?.ToString("dd MMM yyyy") ?? "—")
                                 }
                             </td>
                             <td class="num">
@@ -189,13 +202,26 @@
                                     @x.Quantity
                                 }
                             </td>
+                            <td class="num">
+                                @if (savedChallan == null)
+                                {
+                                    <InputNumber style="width:60px; height:28px; text-align:right;" @bind-Value="x.Bonus" />
+                                }
+                                else
+                                {
+                                    @x.Bonus
+                                }
+                            </td>
                             <td class="num">@I18n.FormatCurrency(x.BuyRate)</td>
                             <td class="num">@I18n.FormatCurrency(x.SaleRate)</td>
-                            <td class="num"><b>@I18n.FormatCurrency(x.Total)</b></td>
+                            <td class="num">
+                                <b>@I18n.FormatCurrency(x.Total)</b>
+                                <br /><small class="text-muted" title="@I18n.T("Stock cost per unit after discount, VAT and bonus")">@I18n.T("Cost/unit"): @I18n.FormatCurrency(index < unitCosts.Count ? unitCosts[index] : 0)</small>
+                            </td>
                             <td style="text-align:right;">
                                 @if (savedChallan == null)
                                 {
-                                    <button class="icon-btn" type="button" @onclick="() => RemoveLine(index)">✕</button>
+                                    <button class="icon-btn" type="button" title="@I18n.T("Remove line")" aria-label="@I18n.T("Remove line")" @onclick="() => RemoveLine(index)">✕ @I18n.T("Remove")</button>
                                 }
                             </td>
                         </tr>
@@ -212,6 +238,13 @@
         </div>
 
         <div class="form-actions">
+            @if (!string.IsNullOrWhiteSpace(message))
+            {
+                <div class="tk-footer-msg tk-footer-msg-@messageClass" role="status" aria-live="polite" style="margin-right:auto; min-width:0;">
+                    <span class="tk-footer-msg-icon">@(messageClass == "danger" ? "⚠" : messageClass == "success" ? "✓" : "ℹ")</span>
+                    <span>@message</span>
+                </div>
+            }
             @if (savedChallan == null)
             {
                 <button class="btn btn-primary" @onclick="() => PostAsync(false)" disabled="@isSaving">
@@ -224,7 +257,7 @@
             else
             {
                 <button class="btn btn-primary" @onclick="PrintAsync">@I18n.T("Print A4 Challan")</button>
-                <button class="btn btn-secondary" @onclick="Reset">@I18n.T("New Challan")</button>
+                <button class="btn btn-secondary" @onclick="NewChallanAsync">@I18n.T("New Challan")</button>
             }
         </div>
     </div>
@@ -298,6 +331,7 @@
                     <th>@I18n.T("Batch")</th>
                     <th>@I18n.T("Expiry")</th>
                     <th class="num">@I18n.T("Qty")</th>
+                    <th class="num">@I18n.T("Bonus")</th>
                     <th class="num">@I18n.T("Buy Rate (TP)")</th>
                     <th class="num">@I18n.T("Sale Rate (MRP)")</th>
                     <th class="num">@I18n.T("Amount")</th>
@@ -311,8 +345,9 @@
                         <td>@(i + 1)</td>
                         <td><b>@MedicineName(x.ServiceID)</b></td>
                         <td>@x.BatchNo</td>
-                        <td>@x.ExpireDate.ToString("dd MMM yyyy")</td>
+                        <td>@(x.ExpireDate?.ToString("dd MMM yyyy") ?? "—")</td>
                         <td class="num">@x.Quantity</td>
+                        <td class="num">@x.Bonus</td>
                         <td class="num">@I18n.FormatCurrency(x.BuyRate)</td>
                         <td class="num">@I18n.FormatCurrency(x.SaleRate)</td>
                         <td class="num">@I18n.FormatCurrency(x.Total)</td>
@@ -355,6 +390,10 @@
 
     private long selectedReqToLoad;
     private long loadedQueryReqId;
+    // The requisition this draft receives against. The challan table has no requisition column, so the link
+    // lives in page state and the requisition status is updated in the same transaction as the challan.
+    private long? loadedRequisitionId;
+    private string loadedRequisitionNo = "";
     private int supplierId;
     private int storeId = 1;
     private string invoiceNo = "";
@@ -365,9 +404,11 @@
     private int lineMedicineId;
     private string medSearchQuery = "";
     private bool showMedDropdown;
+    private int medHighlight = -1;
     private string lineBatch = "";
-    private DateTime lineExpiry = DateTime.Today.AddYears(1);
+    private DateTime? lineExpiry;
     private decimal lineQuantity = 1;
+    private decimal lineBonus;
     private decimal lineBuyRate;
     private decimal lineSaleRate;
     private string purchaseScanQuery = "";
@@ -397,11 +438,11 @@
 
     protected override void OnParametersSet()
     {
-        if (QueryReqId.HasValue && QueryReqId.Value > 0 && loadedQueryReqId != QueryReqId.Value && approvedRequisitions.Count > 0)
+        if (QueryReqId.HasValue && QueryReqId.Value > 0 && loadedQueryReqId != QueryReqId.Value && approvedRequisitions.Count > 0 && lines.Count == 0)
         {
             selectedReqToLoad = QueryReqId.Value;
             loadedQueryReqId = QueryReqId.Value;
-            LoadSelectedRequisition();
+            ApplySelectedRequisition();
         }
     }
 
@@ -424,159 +465,354 @@
             .ToListAsync();
     }
 
+    private void MedSearchChanged()
+    {
+        // Typed text no longer names the picked medicine.
+        lineMedicineId = 0;
+        showMedDropdown = true;
+        medHighlight = -1;
+    }
+
+    private void MedKeyDown(KeyboardEventArgs e)
+    {
+        var list = FilteredMedicines;
+        switch (e.Key)
+        {
+            case "ArrowDown":
+                showMedDropdown = true;
+                if (list.Count > 0) medHighlight = Math.Min(medHighlight + 1, list.Count - 1);
+                break;
+            case "ArrowUp":
+                if (list.Count > 0) medHighlight = Math.Max(medHighlight - 1, 0);
+                break;
+            case "Enter":
+                if (showMedDropdown && medHighlight >= 0 && medHighlight < list.Count) SelectMedicine(list[medHighlight]);
+                break;
+            case "Escape":
+                showMedDropdown = false;
+                break;
+        }
+    }
+
     private void SelectMedicine(Service m)
     {
         lineMedicineId = m.ID;
         medSearchQuery = m.Name ?? "";
         lineBuyRate = m.BuyRate ?? 0;
         lineSaleRate = m.SaleRate ?? 0;
-        if (supplierId == 0 && m.SupplierID.HasValue && m.SupplierID.Value > 0)
-            supplierId = m.SupplierID.Value;
+        // The supplier is not auto-filled from the medicine master: the user picks the invoice's supplier.
         showMedDropdown = false;
+        medHighlight = -1;
     }
 
-    private void LoadSelectedRequisition()
+    private async Task<bool> ConfirmDiscardDraftAsync()
+    {
+        if (savedChallan != null || lines.Count == 0) return true;
+        return await JS.InvokeAsync<bool>("hpm.confirm", I18n.T("Discard the unsaved challan lines?") + $" ({lines.Count})");
+    }
+
+    private async Task LoadSelectedRequisitionAsync()
+    {
+        if (selectedReqToLoad <= 0) { Fail("Select a requisition to load."); return; }
+        if (!await ConfirmDiscardDraftAsync()) return;
+        ApplySelectedRequisition();
+    }
+
+    private void ApplySelectedRequisition()
     {
         var req = approvedRequisitions.FirstOrDefault(x => x.ID == selectedReqToLoad);
         if (req == null) return;
+        savedChallan = null;
         storeId = req.StoreID;
-        lines = req.Items.Select(item =>
+        loadedRequisitionId = req.ID;
+        loadedRequisitionNo = req.RequisitionNo;
+        lines = req.Items.OrderBy(x => x.SLNO).Select(item =>
         {
             var med = medicines.FirstOrDefault(m => m.ID == item.ServiceID);
-            if (supplierId == 0 && med?.SupplierID > 0) supplierId = med.SupplierID.Value;
             return new PurchaseLine
             {
                 ServiceID = item.ServiceID,
                 BatchNo = "",
-                ExpireDate = DateTime.Today.AddYears(1),
+                ExpireDate = null, // must be typed from the supplier's batch; never guessed
                 Quantity = item.RequestedQty,
                 BuyRate = item.EstimatedRate ?? med?.BuyRate ?? 0,
                 SaleRate = med?.SaleRate ?? 0
             };
         }).ToList();
-        Success($"Loaded {lines.Count} items from {req.RequisitionNo}. Fill Batch No & Supplier Invoice No before saving.");
+        Info($"Loaded {lines.Count} items from {req.RequisitionNo}. Select the Supplier, then enter Batch No and Expiry Date for every row (expiry is left blank on purpose) and the Supplier Invoice No before saving.");
+    }
+
+    private void UnlinkRequisition()
+    {
+        loadedRequisitionId = null;
+        loadedRequisitionNo = "";
     }
 
     private void AddLine()
     {
-        if (lineMedicineId <= 0 || string.IsNullOrWhiteSpace(lineBatch) || lineExpiry <= DateTime.Today || lineQuantity <= 0 || lineBuyRate < 0 || lineSaleRate < 0)
+        if (lineMedicineId <= 0 || !medicines.Any(x => x.ID == lineMedicineId))
         {
-            Fail("Medicine, batch no, future expiry date, quantity and valid prices are required.");
+            Fail("Select a medicine from the list.");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(lineBatch) || lineExpiry == null || lineExpiry.Value.Date <= DateTime.Today || lineQuantity <= 0 || lineBonus < 0 || lineBuyRate < 0 || lineSaleRate < 0)
+        {
+            Fail("Medicine, batch no, future expiry date, quantity, bonus (0 or more) and valid prices are required.");
             return;
         }
         lines.Add(new PurchaseLine
         {
             ServiceID = lineMedicineId,
             BatchNo = lineBatch.Trim(),
-            ExpireDate = lineExpiry.Date,
+            ExpireDate = lineExpiry.Value.Date,
             Quantity = lineQuantity,
+            Bonus = lineBonus,
             BuyRate = lineBuyRate,
             SaleRate = lineSaleRate
         });
+        ClearLineInputs();
+        message = "";
+    }
+
+    private void ClearLineInputs()
+    {
         lineMedicineId = 0;
         medSearchQuery = "";
+        showMedDropdown = false;
+        medHighlight = -1;
         lineBatch = "";
+        lineExpiry = null;
         lineQuantity = 1;
+        lineBonus = 0;
         lineBuyRate = 0;
         lineSaleRate = 0;
-        message = "";
     }
 
     private void RemoveLine(int i) => lines.RemoveAt(i);
 
+    /// <summary>
+    /// Stock cost per unit for each line: the line's TP value, less its share of the header discount, plus its
+    /// share of VAT (both split by line value), divided over paid + bonus units. Saved lines show the stored cost.
+    /// </summary>
+    private List<decimal> EffectiveUnitCosts()
+    {
+        if (savedChallan != null) return lines.Select(x => x.SavedUnitCost ?? x.BuyRate).ToList();
+        var shares = LineShares(lines, discount, vat);
+        return lines.Select((x, i) => UnitCost(x, shares[i].Discount, shares[i].Vat)).ToList();
+    }
+
+    private static List<(decimal Discount, decimal Vat)> LineShares(List<PurchaseLine> rows, decimal discountAmount, decimal vatAmount)
+    {
+        var weights = rows.Select((x, i) => (Key: i, Weight: x.Total)).ToList();
+        var d = AccountingPosting.Split(discountAmount, weights).ToDictionary(x => x.Key, x => x.Amount);
+        var v = AccountingPosting.Split(vatAmount, weights).ToDictionary(x => x.Key, x => x.Amount);
+        return rows.Select((_, i) => (d.GetValueOrDefault(i), v.GetValueOrDefault(i))).ToList();
+    }
+
+    private static decimal UnitCost(PurchaseLine x, decimal discountShare, decimal vatShare)
+    {
+        var units = x.Quantity + x.Bonus;
+        return units <= 0 ? 0 : Math.Round((x.Total - discountShare + vatShare) / units, 2);
+    }
+
+    private async Task NewChallanAsync()
+    {
+        if (!await ConfirmDiscardDraftAsync()) return;
+        Reset();
+    }
+
     private async Task OpenChallanAsync(long id)
     {
+        if (!await ConfirmDiscardDraftAsync()) return;
         await using var db = await DbFactory.CreateDbContextAsync();
-        savedChallan = await db.MedicineReceivingChallans.AsNoTracking().Include(x => x.Items).FirstOrDefaultAsync(x => x.ID == id);
-        if (savedChallan == null) return;
-        supplierId = savedChallan.Supplier;
-        storeId = savedChallan.StoreID ?? 1;
-        invoiceNo = savedChallan.InvoiceNo ?? "";
-        invoiceDate = savedChallan.InvoiceDate;
-        discount = savedChallan.Discount;
-        vat = savedChallan.VAT;
-        lines = savedChallan.Items.OrderBy(x => x.SLNO).Select(x => new PurchaseLine
+        var challan = await db.MedicineReceivingChallans.AsNoTracking().Include(x => x.Items).FirstOrDefaultAsync(x => x.ID == id);
+        if (challan == null) return;
+        savedChallan = challan;
+        UnlinkRequisition();
+        ClearLineInputs();
+        supplierId = challan.Supplier;
+        storeId = challan.StoreID ?? 1;
+        invoiceNo = challan.InvoiceNo ?? "";
+        invoiceDate = challan.InvoiceDate;
+        discount = challan.Discount;
+        vat = challan.VAT;
+        // Item.Quantity is the received quantity (paid + bonus) and Item.Total the TP value, so the shown TP is
+        // Total / Quantity; bonus is not stored separately (no column), it is part of the quantity.
+        lines = challan.Items.OrderBy(x => x.SLNO).Select(x => new PurchaseLine
         {
             ServiceID = x.ServiceID,
             BatchNo = x.BatchNo ?? "",
-            ExpireDate = x.ExpireDate ?? DateTime.Today,
+            ExpireDate = x.ExpireDate,
             Quantity = x.Quantity,
-            BuyRate = x.BuyRate,
-            SaleRate = x.SaleRate ?? 0
+            BuyRate = x.Quantity > 0 ? Math.Round(x.Total / x.Quantity, 2) : x.BuyRate,
+            SaleRate = x.SaleRate ?? 0,
+            SavedTotal = x.Total,
+            SavedUnitCost = x.BuyRate
         }).ToList();
         message = "";
     }
 
     private async Task PostAsync(bool printAfterSave)
     {
-        if (supplierId <= 0 || storeId <= 0 || string.IsNullOrWhiteSpace(invoiceNo) || lines.Count == 0)
-        {
-            Fail("Supplier, store, invoice no and at least one medicine are required.");
-            return;
-        }
-        if (lines.Any(x => string.IsNullOrWhiteSpace(x.BatchNo) || x.ExpireDate <= DateTime.Today || x.Quantity <= 0))
-        {
-            Fail("Every row must have a Batch No, future Expiry Date, and Quantity > 0.");
-            return;
-        }
-        if (discount < 0 || vat < 0 || discount > GrossTotal)
-        {
-            Fail("Invalid discount or VAT.");
-            return;
-        }
-
+        if (isSaving) return;
         isSaving = true;
         try
         {
-            var h = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
+            if (supplierId <= 0 || storeId <= 0 || string.IsNullOrWhiteSpace(invoiceNo) || lines.Count == 0)
             {
-                if (await db.MedicineReceivingChallans.AnyAsync(x => x.Supplier == supplierId && x.InvoiceNo == invoiceNo.Trim()))
-                    throw new InvalidOperationException("This supplier invoice no already exists.");
-                var uid = await CurrentUserIdAsync();
-                var now = DateTime.Now;
-                var header = new MedicineReceivingChallan { Supplier = supplierId, InvoiceNo = invoiceNo.Trim(), InvoiceDate = invoiceDate, IsPosted = true, Total = GrossTotal, Discount = discount, VAT = vat, StoreID = storeId, EnteredBy = uid, TransDate = now };
-                db.MedicineReceivingChallans.Add(header);
-                await db.SaveChangesAsync();
-                var sl = 1;
-                foreach (var x in lines)
-                {
-                    var bNo = x.BatchNo.Trim();
-                    var item = new MedicineReceivingChallanItem { ChallanNo = header.ID, ServiceID = x.ServiceID, SLNO = sl++, Total = x.Total, BuyRate = x.BuyRate, SaleRate = x.SaleRate, Quantity = x.Quantity, Discount = 0, VAT = 0, ExpireDate = x.ExpireDate, BatchNo = bNo };
-                    db.MedicineReceivingChallanItems.Add(item);
-                    await db.SaveChangesAsync();
-                    var stock = await db.MedicineStoreBalances.FirstOrDefaultAsync(b => b.MedicineStoreID == storeId && b.ServiceID == x.ServiceID && b.BatchNo == bNo && b.ExpireDate == x.ExpireDate);
-                    if (stock == null) db.MedicineStoreBalances.Add(new MedicineStoreBalance { ServiceID = x.ServiceID, MedicineStoreID = storeId, Balance = x.Quantity, ExpireDate = x.ExpireDate, MedicineReceivingChallanSubID = item.ID, BatchNo = bNo });
-                    else stock.Balance += x.Quantity;
-                    var med = await db.Services.FindAsync(x.ServiceID);
-                    if (med != null && x.SaleRate > 0)
-                    {
-                        med.BuyRate = x.BuyRate;
-                        med.SaleRate = x.SaleRate;
-                    }
-                }
-                var net = GrossTotal - discount + vat;
-                var previous = await db.SupplierLedgers.Where(x => x.SupplierID == supplierId).OrderByDescending(x => x.ID).Select(x => (decimal?)x.Balance).FirstOrDefaultAsync() ?? 0;
-                db.SupplierLedgers.Add(new SupplierLedger { SupplierID = supplierId, ChallanNo = header.ID, Debit = 0, Credit = net, Balance = previous + net, TransDate = now });
-                if (net > 0)
-                    AccountingPosting.AddPostedVoucher(db, "Purchase", invoiceDate, $"Medicine purchase from {SupplierName(supplierId)}", $"PHARMACY-PURCHASE:{header.ID}", uid, (await AccountingSetup.IdAsync(db, AccountCodes.MedicineInventory), net, 0), (AccountingPosting.SupplierPayable, 0, net));
-                await db.SaveChangesAsync();
-                return header;
-            });
-
-            savedChallan = h;
-            Success($"Challan #PUR-{h.ID} saved and stock updated.");
-            await LoadAsync();
-
-            if (printAfterSave)
-            {
-                StateHasChanged();
-                await Task.Yield();
-                await PrintAsync();
+                Fail("Supplier, store, invoice no and at least one medicine are required.");
+                return;
             }
-        }
-        catch (Exception ex)
-        {
-            Fail($"Failed: {ex.Message}");
+            if (invoiceDate.Date > DateTime.Today)
+            {
+                Fail("Invoice date cannot be in the future.");
+                return;
+            }
+            if (lines.Any(x => x.ExpireDate == null))
+            {
+                Fail("Enter the Expiry Date for every row (rows loaded from a requisition have no expiry yet).");
+                return;
+            }
+            if (lines.Any(x => string.IsNullOrWhiteSpace(x.BatchNo) || x.ExpireDate!.Value.Date <= DateTime.Today || x.Quantity <= 0 || x.Bonus < 0 || x.BuyRate < 0 || x.SaleRate < 0))
+            {
+                Fail("Every row must have a Batch No, future Expiry Date, Quantity > 0 and Bonus of 0 or more.");
+                return;
+            }
+            if (discount < 0 || vat < 0 || discount > GrossTotal)
+            {
+                Fail("Invalid discount or VAT.");
+                return;
+            }
+
+            var uid = await CurrentUserIdAsync();
+            // Snapshot everything the transaction uses, so edits during the save cannot leak in (or into a retry).
+            var postSupplier = supplierId;
+            var postStore = storeId;
+            var postInvoiceNo = invoiceNo.Trim();
+            var postInvoiceDate = invoiceDate.Date;
+            var postDiscount = discount;
+            var postVat = vat;
+            var postLines = lines.Select(x => x.Clone()).ToList();
+            var postGross = postLines.Sum(x => x.Total);
+            var net = postGross - postDiscount + postVat;
+            var shares = LineShares(postLines, postDiscount, postVat);
+            var reqId = loadedRequisitionId;
+            var supplierName = SupplierName(postSupplier);
+
+            (MedicineReceivingChallan Header, string? RequisitionStatus) result;
+            try
+            {
+                result = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
+                {
+                    await FinancialControl.EnsurePostingAllowedAsync(db, postInvoiceDate, uid);
+                    if (await db.MedicineReceivingChallans.AnyAsync(x => x.Supplier == postSupplier && x.InvoiceNo == postInvoiceNo))
+                        throw new InvalidOperationException("This supplier invoice no already exists.");
+
+                    PurchaseRequisition? requisition = null;
+                    if (reqId.HasValue)
+                    {
+                        requisition = await db.PurchaseRequisitions.Include(x => x.Items).FirstOrDefaultAsync(x => x.ID == reqId.Value)
+                            ?? throw new InvalidOperationException("The loaded requisition no longer exists.");
+                        if (requisition.Status != "Approved")
+                            throw new InvalidOperationException($"Requisition {requisition.RequisitionNo} is {requisition.Status}; it can no longer be received. Unlink it or reload the page.");
+                    }
+
+                    var now = DateTime.Now;
+                    var header = new MedicineReceivingChallan { Supplier = postSupplier, InvoiceNo = postInvoiceNo, InvoiceDate = postInvoiceDate, IsPosted = true, Total = postGross, Discount = postDiscount, VAT = postVat, StoreID = postStore, EnteredBy = uid, TransDate = now };
+                    db.MedicineReceivingChallans.Add(header);
+                    await db.SaveChangesAsync();
+                    var sl = 1;
+                    for (var i = 0; i < postLines.Count; i++)
+                    {
+                        var x = postLines[i];
+                        var bNo = x.BatchNo.Trim();
+                        var expiry = x.ExpireDate!.Value.Date;
+                        var receivedQty = x.Quantity + x.Bonus;
+                        // Buy_Rate holds the stock cost per unit (net of discount, plus VAT, spread over bonus units):
+                        // POS COGS, stock-control write-offs and supplier returns read it. Total keeps the TP value.
+                        var item = new MedicineReceivingChallanItem
+                        {
+                            ChallanNo = header.ID,
+                            ServiceID = x.ServiceID,
+                            SLNO = sl++,
+                            Total = x.Total,
+                            BuyRate = UnitCost(x, shares[i].Discount, shares[i].Vat),
+                            SaleRate = x.SaleRate,
+                            Quantity = receivedQty,
+                            Discount = shares[i].Discount,
+                            VAT = shares[i].Vat,
+                            ExpireDate = expiry,
+                            BatchNo = bNo
+                        };
+                        db.MedicineReceivingChallanItems.Add(item);
+                        await db.SaveChangesAsync();
+                        var stock = await db.MedicineStoreBalances.FirstOrDefaultAsync(b => b.MedicineStoreID == postStore && b.ServiceID == x.ServiceID && b.BatchNo == bNo && b.ExpireDate == expiry);
+                        if (stock == null) db.MedicineStoreBalances.Add(new MedicineStoreBalance { ServiceID = x.ServiceID, MedicineStoreID = postStore, Balance = receivedQty, ExpireDate = expiry, MedicineReceivingChallanSubID = item.ID, BatchNo = bNo });
+                        else stock.Balance += receivedQty;
+                        var med = await db.Services.FindAsync(x.ServiceID);
+                        if (med != null && x.SaleRate > 0)
+                        {
+                            med.BuyRate = x.BuyRate; // master keeps the supplier TP
+                            med.SaleRate = x.SaleRate;
+                        }
+                    }
+
+                    var previous = await db.SupplierLedgers.Where(x => x.SupplierID == postSupplier).OrderByDescending(x => x.ID).Select(x => (decimal?)x.Balance).FirstOrDefaultAsync() ?? 0;
+                    db.SupplierLedgers.Add(new SupplierLedger { SupplierID = postSupplier, ChallanNo = header.ID, Debit = 0, Credit = net, Balance = previous + net, TransDate = now });
+                    if (net > 0)
+                        AccountingPosting.AddPostedVoucher(db, "Purchase", postInvoiceDate, $"Medicine purchase from {supplierName}", $"PHARMACY-PURCHASE:{header.ID}", uid,
+                            (await AccountingSetup.IdAsync(db, AccountCodes.MedicineInventory), net, 0),
+                            (await AccountingSetup.IdAsync(db, AccountCodes.SupplierPayable), 0, net));
+
+                    string? requisitionStatus = null;
+                    if (requisition != null)
+                    {
+                        var receivedByMedicine = postLines.GroupBy(x => x.ServiceID).ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity + x.Bonus));
+                        var complete = requisition.Items.GroupBy(x => x.ServiceID)
+                            .All(g => receivedByMedicine.GetValueOrDefault(g.Key) >= g.Sum(x => x.RequestedQty));
+                        requisition.Status = complete ? "Received" : "Partially Received";
+                        var receiptNote = $"Received on PUR-{header.ID}";
+                        requisition.ReviewNote = string.IsNullOrWhiteSpace(requisition.ReviewNote) ? receiptNote : $"{requisition.ReviewNote} | {receiptNote}";
+                        if (requisition.ReviewNote.Length > 500) requisition.ReviewNote = requisition.ReviewNote[..500];
+                        requisitionStatus = $"{requisition.RequisitionNo}: {requisition.Status}";
+                    }
+
+                    await db.SaveChangesAsync();
+                    return (header, requisitionStatus);
+                }, IsolationLevel.Serializable);
+            }
+            catch (Exception ex)
+            {
+                Fail($"Failed: {ex.GetBaseException().Message}");
+                return;
+            }
+
+            savedChallan = result.Header;
+            var postedShares = shares;
+            lines = postLines.Select((x, i) =>
+            {
+                x.SavedUnitCost = UnitCost(x, postedShares[i].Discount, postedShares[i].Vat);
+                return x;
+            }).ToList();
+            UnlinkRequisition();
+            selectedReqToLoad = 0;
+            Success($"Challan #PUR-{result.Header.ID} saved and stock updated." + (result.RequisitionStatus == null ? "" : $" Requisition {result.RequisitionStatus}."));
+
+            // The challan is committed; a refresh or print problem must not look like a failed save.
+            try
+            {
+                await LoadAsync();
+                if (printAfterSave)
+                {
+                    StateHasChanged();
+                    await Task.Yield();
+                    await PrintAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                Info($"Challan #PUR-{result.Header.ID} saved, but refresh/print failed: {ex.GetBaseException().Message}");
+            }
         }
         finally { isSaving = false; }
     }
@@ -584,7 +820,9 @@
     private async Task<int> CurrentUserIdAsync()
     {
         var u = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
-        return int.TryParse(u.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 1;
+        return int.TryParse(u.FindFirstValue(ClaimTypes.NameIdentifier), out var id) && id > 0
+            ? id
+            : throw new InvalidOperationException("Your sign-in has no user id. Please sign out and sign in again.");
     }
 
     private async Task PrintAsync() => await JS.InvokeVoidAsync("hpm.printElement", "purchase-print", $"PUR-{savedChallan?.ID}");
@@ -593,13 +831,14 @@
     {
         savedChallan = null;
         selectedReqToLoad = 0;
+        UnlinkRequisition();
         supplierId = 0;
         storeId = stores.FirstOrDefault(x => x.IsActive)?.ID ?? 1;
         invoiceNo = "";
         invoiceDate = DateTime.Today;
         discount = 0;
         vat = 0;
-        medSearchQuery = "";
+        ClearLineInputs();
         lines = [];
         message = "";
     }
@@ -608,6 +847,7 @@
     private string SupplierName(int id) => suppliers.FirstOrDefault(x => x.ID == id)?.Name ?? "—";
     private string StoreName(int? id) => stores.FirstOrDefault(x => x.ID == id)?.Name ?? "—";
     private void Success(string x) { messageClass = "success"; message = x; }
+    private void Info(string x) { messageClass = "info"; message = x; }
     private void Fail(string x) { messageClass = "danger"; message = x; }
 
     public void Dispose() => I18n.OnLanguageChanged -= HandleLanguageChanged;
@@ -616,10 +856,16 @@
     {
         public int ServiceID { get; set; }
         public string BatchNo { get; set; } = "";
-        public DateTime ExpireDate { get; set; }
+        public DateTime? ExpireDate { get; set; }
         public decimal Quantity { get; set; }
+        public decimal Bonus { get; set; }
         public decimal BuyRate { get; set; }
         public decimal SaleRate { get; set; }
-        public decimal Total => Quantity * BuyRate;
+        /// <summary>TP value stored on a saved challan line (reprints use it as-is).</summary>
+        public decimal? SavedTotal { get; set; }
+        /// <summary>Stock cost per unit stored on a saved challan line.</summary>
+        public decimal? SavedUnitCost { get; set; }
+        public decimal Total => SavedTotal ?? Quantity * BuyRate;
+        public PurchaseLine Clone() => (PurchaseLine)MemberwiseClone();
     }
 }

@@ -11,12 +11,12 @@ namespace HPM.Web.Services;
 /// </summary>
 public static class TabularFileReader
 {
-    public static List<string[]> Read(string fileName, byte[] content)
+    public static List<string[]> Read(string fileName, byte[] content, string? preferredSheetName = null)
     {
         var ext = Path.GetExtension(fileName).ToLowerInvariant();
         var rows = ext switch
         {
-            ".xlsx" => ReadXlsx(content),
+            ".xlsx" => ReadXlsx(content, preferredSheetName),
             ".csv" or ".txt" => ReadCsv(DecodeText(content)),
             _ => throw new InvalidOperationException("Only .csv and .xlsx files are supported. (.xls is not supported — save it as .xlsx or .csv first.)")
         };
@@ -93,7 +93,7 @@ public static class TabularFileReader
     private static readonly XNamespace RelNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     private static readonly XNamespace PkgRel = "http://schemas.openxmlformats.org/package/2006/relationships";
 
-    private static List<string[]> ReadXlsx(byte[] content)
+    private static List<string[]> ReadXlsx(byte[] content, string? preferredSheetName)
     {
         using var zip = new ZipArchive(new MemoryStream(content), ZipArchiveMode.Read);
 
@@ -107,7 +107,7 @@ public static class TabularFileReader
                 .ToList();
         }
 
-        var sheetPath = FirstSheetPath(zip);
+        var sheetPath = FirstSheetPath(zip, preferredSheetName);
         var sheetEntry = zip.GetEntry(sheetPath) ?? throw new InvalidOperationException("The Excel file has no worksheet.");
         using var sheetStream = sheetEntry.Open();
         var sheet = XDocument.Load(sheetStream);
@@ -143,20 +143,22 @@ public static class TabularFileReader
         return rows;
     }
 
-    private static string FirstSheetPath(ZipArchive zip)
+    private static string FirstSheetPath(ZipArchive zip, string? preferredSheetName)
     {
         var workbookEntry = zip.GetEntry("xl/workbook.xml");
         var relsEntry = zip.GetEntry("xl/_rels/workbook.xml.rels");
         if (workbookEntry is not null && relsEntry is not null)
         {
             using var wb = workbookEntry.Open();
-            var firstSheet = XDocument.Load(wb).Descendants(Main + "sheet").FirstOrDefault();
+            var sheets = XDocument.Load(wb).Descendants(Main + "sheet").ToList();
+            var firstSheet = sheets.FirstOrDefault(x => string.Equals((string?)x.Attribute("name"), preferredSheetName, StringComparison.OrdinalIgnoreCase))
+                ?? sheets.FirstOrDefault();
             var relId = (string?)firstSheet?.Attribute(RelNs + "id");
             using var rs = relsEntry.Open();
             var target = XDocument.Load(rs).Descendants(PkgRel + "Relationship")
                 .FirstOrDefault(x => (string?)x.Attribute("Id") == relId)?.Attribute("Target")?.Value;
             if (!string.IsNullOrEmpty(target))
-                return target.StartsWith('/') ? target.TrimStart('/') : "xl/" + target;
+                return new Uri(new Uri("https://workbook.invalid/xl/workbook.xml"), target).AbsolutePath.TrimStart('/');
         }
         return "xl/worksheets/sheet1.xml";
     }
