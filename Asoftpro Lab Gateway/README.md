@@ -1,0 +1,139 @@
+# Asoftpro Lab Gateway
+
+Standalone Windows desktop gateway for the hospital mother PC. This project is independent of HPM.Web and does not change the cloud application or its database.
+
+This release implements PostgreSQL setup, an automatic Windows receiver service, a tray/desktop portal, MAGLUMI 800 ASTM, BC-760 Mindray ASTM and BS-240 HL7/MLLP TCP receivers, local raw-message/result storage and duplicate suppression. All six device tabs can be opened; MAGLUMI, BS-240 and BC-760 have connection drivers.
+
+**Collected results remain pending matching. Patient/order mapping, clinical approval, cloud REST synchronization and report publication are future phases. This is a collection build requiring qualification with each actual analyzer before clinical use.**
+
+## Run on the mother PC
+
+1. Copy `dist/win-x64` to the mother PC. Start `Asoftpro Lab Gateway.exe` from that folder. The release is self-contained; a separate .NET installation is not required.
+2. First setup requests Windows administrator permission. Use the same Windows account that will operate the portal. Service installation, PostgreSQL installation and firewall configuration require this permission; ordinary portal launches do not.
+3. Setup detects PostgreSQL automatically. It reuses the Gateway-managed server, a registered Windows PostgreSQL installation, a previously saved connection, or a responding PostgreSQL server on the default local port. If none is found, it installs a dedicated local server on an available port. No mode, host or port selection is shown. An unrelated process occupying port 5432 is not treated as PostgreSQL.
+4. Choose the database name, dedicated database username, password and confirmation. Names use lowercase letters, numbers and underscores. Passwords require at least 12 characters. Existing roles are not silently given a new password; existing unrelated databases are refused.
+5. If an existing independent PostgreSQL installation is found, a password field appears for its administrator. This permission is required to create a new database/user; Windows administrator access does not bypass PostgreSQL authentication. The username defaults to the registered superuser or `postgres`; expand **Use a different administrator** only if necessary. Existing credentials and databases are not reset. Custom portable clusters on non-default ports without registry entries need separate support; detection does not scan arbitrary local ports.
+6. Click **Install and start**. Setup provisions PostgreSQL/tables, installs the automatic background service, creates the desktop icon and registers the tray portal for Windows login. New installations have no configured device, no device listener and no inbound device allow rule. No analyzer, switch or lab IP is required. Existing device settings are preserved during repair.
+7. When the lab PCs are ready, use the portal's **Connection settings**. This is now a separate window with no database setup or administrator database password. Open the relevant device tab, click Connection, enable it, enter both lab IPv4 addresses and its listener port, and save. Start with **MAGLUMI legacy** framing unless the actual transmission requires checksum frames. Disabling the connection removes its device allow rule without deleting results.
+
+The **Setup log** box shows the actual external commands, their streamed stdout/stderr and exit codes while installation runs. SQL and Windows service/file/registry operations are also listed. Database passwords, administrator passwords, SQL-escaped credentials and generated service credentials are redacted. The log stays on screen on failure and is not written to a plaintext log file.
+
+If the signed-in Windows user is a standard account and UAC uses another administrator's credentials, the shortcut, portal access and login entry belong to that administrator. For this release, install and operate with the intended Windows account using its own administrator elevation.
+
+Automatic PostgreSQL installation downloads the pinned EnterpriseDB PostgreSQL **17.12-2 x64** installer and checks its pinned SHA-256 before execution. For offline setup, retain the matching installer in `prerequisites` next to the EXE. The installer is run with a protected temporary option file; database passwords are not passed in process arguments. Setup does not disable Windows Firewall or enable internet connection sharing.
+
+## MAGLUMI settings
+
+| Setting | Value |
+| --- | --- |
+| Protocol | ASTM (TCP/IP) |
+| Socket IP | Mother PC lab adapter IPv4 |
+| Socket port | Same as gateway listener, normally 2001 |
+| Automatic Uploading | Enabled after controlled connection testing |
+| Automatic Downloading | Disabled: this release does not answer test-order queries |
+| Auto Upload Control Data | Disabled for the initial patient-result rollout |
+| Checksum Check | Disabled for MAGLUMI legacy; enabled only with matching standard checksum framing |
+
+Preserve the analyzer/host IDs already in use until qualification. Record all current analyzer settings before changing them. The first connection test must establish that this software version acts as a TCP client to the mother PC; alternative behavior requires an adapter change. No device settings are changed by this application.
+
+The gateway acknowledges the legacy ENQ and STX, commits the complete STX...ETX message before its result ACK, and acknowledges EOT as shown in the supplied manual. The standard decoder validates frame sequence and checksum, handles ETB continuation/ETX record frames and exact retransmissions, and stores intermediate frames before ACK. TCP fragments are buffered. Active transmissions have a 30-second read timeout and a 1 MiB message limit. Incomplete sessions are not promoted to results; the analyzer must resend them. Intermediate standard frames remain in `frame_receipts` for investigation and are not automatically replayed after a restart.
+
+An acknowledgement means the message was durably captured, **not** that a result was clinically approved. Malformed/unmatched messages and unsupported queries are retained for review. `Q` query records do not create results. Non-ASCII wire bytes are preserved byte-for-byte through Latin-1 storage; field encoding must be confirmed if the analyzer sends localized patient text.
+
+## Mindray device settings
+
+Both Mindray PCs act as TCP clients. The gateway listens on the mother PC. Enter the mother PC lab IP and the same port in the analyzer software; enter the device PC source IP in the corresponding gateway connection window. The source TCP port on the device PC is assigned automatically and is not a second setting.
+
+| Device | Gateway port (default) | Device communication settings |
+| --- | --- | --- |
+| BS-240 | 7118 | TCP/IP; HL7; Unidirectional; Auto Connect to LIS; Retry after Disconnect; Send Complete Samples on, Send Incomplete Samples off |
+| BC-760 | 5001 | Network Connection; ASTM; labXpert 20.0; labXpert as Server unchecked; Sample Direct Communication; all tests completed; 2-Way LIS/HIS Not enabled |
+
+On BC-760, leave print bitmap, histogram, scattergram and 3D scattergram transmission off. Disable Auto transmit QC data for the first patient-result rollout. Do not enable QC transmission in common-sample format. Native QC messages and the documented QC-level marker (05001) are retained with QC status and do not produce patient result rows. Analysis results, instrument flags, test identifiers and original analyzer times are retained; patient/order matching and approval still remain pending.
+
+The BS-240 screenshot explicitly shows HL7, but the supplied chemistry manual is named BS-430. This build uses that manual's HL7 2.3.1 chemistry profile: barcode from OBR-2 (fallback sample ID OBR-3), channel number from OBX-3, test name from OBX-4. Real BS-240 wire data must confirm this profile. MLLP uses 0B ... 1C 0D. A correlated ACK^R01/MSA response follows the database transaction; invalid/unsupported chemistry messages are retained and rejected with AR where a valid header permits a response. Calibration/QC are kept outside patient results. Channel mappings in the device software must match the eventual HPM test mappings.
+
+BC-760 follows the supplied BC-700-series manual's **labXpert ASTM** profile: ENQ/ACK, numbered 0?7 checksum frames, ETB continuations, ETX final frame and EOT. Its checksum excludes ETB/ETX (section 3.3.5, confirmed against the published Take Mode BC and Blood Mode 40 frame checksums). This differs from the MAGLUMI standard-checksum option. BC-760 text is decoded as UTF-8 after complete reassembly. R-record identifiers use the fourth component as the test code; graph and instrument metadata stay in the raw message rather than patient results. Native QC message types 00003/00004 and common-sample QC markers are excluded from patient results.
+
+All three receivers operate concurrently and retry independently. Each listener has its own source-IP firewall rule, heartbeat and device-scoped storage. Port conflicts on the same mother-PC IP are rejected before saving. Existing MAGLUMI configuration remains readable; schema changes add test name/source status without deleting existing results. Changing any connection restarts the shared receiver service, briefly interrupting all three connections; do this between uploads.
+
+## Portal and startup
+
+- **Connections:** six devices, connection status, last stored message and last result.
+- **Device tabs:** ST-200 Aqua, Finecare Plus, BW-200, MAGLUMI 800, BS-240 and BC-760. Each opens its own results/messages panel and queries data only for that device.
+- **Results:** latest 500 stored values, including sample ID, test code, value, unit, range, flags and original analyzer timestamp; Mindray rows also show test name and source result status.
+- **Messages:** latest 200 original ASTM/HL7 messages, parse status and rejection/query reason. Select a row to view its original payload.
+- MAGLUMI, BS-240 and BC-760 each have a **Connection** button. ST-200, Finecare and BW-200 remain **Driver not configured**.
+- The header shows database health and a refresh button. Status cards, permanent explanatory banners and cloud placeholders have been removed. Errors appear only when present.
+- Closing the portal hides it to the notification area. Double-click the desktop icon or tray icon to reopen it. The tray menu can exit the portal without stopping the receiver.
+- The receiver service and managed PostgreSQL start automatically at boot, including before login. The portal starts minimized to the tray when the setup account signs in. Actual restart behavior must be checked on the destination PC.
+- A stale heartbeat is displayed as receiver offline; database failure clears previously displayed data rather than showing a false connected state.
+- Each supported device's **Connection** button opens a separate elevated device window and restarts only the receiver. It does not provision, reinstall or restart PostgreSQL. Avoid reconfiguration during uploads.
+
+The peer allowlist checks the source IPv4, followed by device-specific protocol validation. This identifies the expected PC but is **not cryptographic device authentication**. Keep the lab network isolated. The portal currently trusts the setup Windows account and does not offer a separate clinical user-login or approval workflow.
+
+## Installed locations
+
+| Item | Location |
+| --- | --- |
+| Application | `%ProgramFiles%\Asoftpro\Lab Gateway` |
+| Configuration | `%ProgramData%\Asoftpro\Lab Gateway\gateway.dpapi` |
+| Managed PostgreSQL data | `%ProgramData%\Asoftpro\Lab Gateway\PostgreSQL\data` |
+| Managed PostgreSQL binaries | `%ProgramFiles%\Asoftpro\Lab Gateway\PostgreSQL` |
+| Receiver service | `AsoftproLabGateway` |
+| Managed database service | `AsoftproLabPostgres` |
+| Startup entry | Setup account's `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
+
+Passwords are encrypted with machine-scoped Windows DPAPI and protected filesystem permissions. The application role is not a PostgreSQL superuser. Managed PostgreSQL listens on loopback only. Existing PostgreSQL installation settings are not changed. The managed PostgreSQL superuser recovery password is stored in `postgres-admin.dpapi`; treat the whole data directory as sensitive. DPAPI files are machine-bound and are not a portable backup.
+
+Database tables: `devices`, `raw_messages`, `results`, `frame_receipts`, `gateway_schema`. All devices share the common tables through `device_id`; future drivers do not require a separate result table for every device. Exact raw-message retransmissions are suppressed per device in a PostgreSQL transaction. A repeat with different wire content is preserved as a new result and must be reconciled in the future matching/verification workflow.
+
+Use PostgreSQL `pg_dump` in custom format for backups, storing backup files on a separate protected disk. Enter the chosen application database credentials interactively; do not put passwords in command arguments. Also maintain a UPS. Internet outages do not affect local capture, but mother-PC/network outages require analyzer retransmission. No cloud sync queue is active yet.
+
+## Build and checks
+
+```powershell
+dotnet build '.\Asoftpro.LabGateway.csproj' -c Release
+dotnet test '.\Tests\Asoftpro.LabGateway.Tests.csproj' -c Release
+.\publish.ps1
+# Bundle the checksum-verified PostgreSQL installer for offline setup:
+.\publish.ps1 -IncludePostgres
+```
+
+The optional PostgreSQL integration tests run a **new temporary portable cluster**, never the installed database:
+
+```powershell
+$env:GATEWAY_TEST_PG_BIN = 'C:\test-tools\pgsql\bin'
+dotnet test '.\Tests\Asoftpro.LabGateway.Tests.csproj' -c Release
+```
+
+These test message parsing, missing sample IDs, complete envelopes, queries, fragmented legacy TCP reads, standard checksums/continuations/record frames, retransmission, frame-size limits, failed durable writes, real PostgreSQL transactions/concurrent deduplication, rejected-message retention and a real loopback TCP receiver with reconnects. GUI previews can be rendered without installing anything:
+
+```powershell
+& '.\dist\win-x64\Asoftpro Lab Gateway.exe' --render-preview 'C:\temp\gateway.png'
+& '.\dist\win-x64\Asoftpro Lab Gateway.exe' --render-setup 'C:\temp\setup.png'
+& '.\dist\win-x64\Asoftpro Lab Gateway.exe' --render-connection 'C:\temp\connection.png'
+& '.\dist\win-x64\Asoftpro Lab Gateway.exe' --render-device 'C:\temp\maglumi.png' MAGLUMI800
+```
+
+## Destination acceptance checks
+
+Before use, check automatic PostgreSQL installation on a clean Windows x64 PC, existing-instance setup, failed-setup repair, installer offline mode, shortcut reopening, receiver operation with the portal closed, and a full reboot. Verify the actual source IP/firewall and each analyzer's handshake/framing/checksum behavior with a controlled test sample. Compare every sample ID, test, value, unit, flag and completion time against the analyzer. Test resends and interrupted transmissions. Cloud sync and clinical verification are intentionally absent and must not be inferred from successful capture.
+
+## References
+
+- Supplied files in `../GOOD_HEALTH/Maglumi LIS Connection Reference Material`.
+- `../GOOD_HEALTH/Communication protocol of BC-700 series.pdf`, chapters 1 and 3, sample/QC examples and Appendix C.
+- `../GOOD_HEALTH/Lis Interface Manual Mindray BS-430.pdf`, HL7 interface sections and result examples; BS-240.jpeg and updated mindray_BC760.jpeg.
+- [PostgreSQL Windows installers](https://www.postgresql.org/download/windows/)
+- [EDB unattended installer options](https://www.enterprisedb.com/docs/supported-open-source/postgresql/installing/command_line_parameters/)
+- [Pinned Windows installer checksum](https://get.enterprisedb.com/postgresql/postgresql-17.12-2-windows-x64.exe.sha256)
+- [PostgreSQL server protocol detection](https://www.postgresql.org/docs/current/protocol-flow.html)
+
+The EXE is currently unsigned. Windows may show an unknown-publisher prompt; production distribution should use the organization's code-signing certificate.
+
+## Updating an existing installation
+
+Exit the portal using its notification-area menu **Exit portal**; clicking X only hides it and can leave the installed EXE locked. Extract the new ZIP into a separate folder and run `& ".\Asoftpro Lab Gateway.exe" --setup` from PowerShell in that folder. Keep the saved database name, username and password. Setup reuses the existing database and preserves device settings/results. It stops the receiver, checks whether installed application files can be written before PostgreSQL provisioning, then copies the new binaries and restarts the service. A locked/denied file reports its name and recovery steps. If setup fails it attempts to restart the existing receiver; an `sc.exe start` log entry on failure does not mean the update completed. Destination upgrade still needs verification on the mother PC.
+
+Version 0.1.6 fixes a portal ReadOnlyException while showing unconfigured devices. The SQL-computed status column is made writable in the local display table before applying configuration overrides. This does not update database records. A display exception after a successful query no longer changes the database health label to unavailable.

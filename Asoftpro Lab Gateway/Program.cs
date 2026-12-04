@@ -1,0 +1,85 @@
+using System.Diagnostics;
+using System.Security.Principal;
+using System.ServiceProcess;
+using Application = System.Windows.Application;
+
+namespace Asoftpro.LabGateway;
+
+internal static class Program
+{
+    [STAThread]
+    public static void Main(string[] args)
+    {
+        if (args.Contains("--service"))
+        {
+            ServiceBase.Run(new ReceiverService());
+            return;
+        }
+        var connectionIndex = Array.IndexOf(args, "--connections");
+        var connectionDevice = connectionIndex >= 0 && connectionIndex + 1 < args.Length ? args[connectionIndex + 1] : "MAGLUMI800";
+        if (!DeviceCatalog.All.Any(d => d.Id == connectionDevice && d.DriverAvailable)) return;
+        var setupMode = args.Contains("--setup") || args.Contains("--connections") || !File.Exists(GatewayConfig.ConfigFile);
+        var first = true;
+        using var mutex = setupMode ? null : new Mutex(true, @"Local\AsoftproLabGateway.Desktop", out first);
+        if (!first)
+        {
+            try { using var signal = EventWaitHandle.OpenExisting(@"Local\AsoftproLabGateway.OpenPortal"); signal.Set(); } catch { }
+            return;
+        }
+        var app = new Application { ShutdownMode = System.Windows.ShutdownMode.OnMainWindowClose };
+        app.DispatcherUnhandledException += (_, e) =>
+        {
+            System.Windows.MessageBox.Show("The operation could not be completed. " + SafeError.Describe(e.Exception), "Asoftpro Lab Gateway");
+            e.Handled = true;
+        };
+        if (args.Contains("--render-preview") || args.Contains("--render-setup") || args.Contains("--render-connection") || args.Contains("--render-device"))
+        {
+            var isSetup = args.Contains("--render-setup");
+            var isConnection = args.Contains("--render-connection");
+            var isDevice = args.Contains("--render-device");
+            var index = Array.IndexOf(args, isSetup ? "--render-setup" : isConnection ? "--render-connection" : isDevice ? "--render-device" : "--render-preview");
+            if (index + 1 >= args.Length) return;
+            System.Windows.Window window = isSetup ? new SetupWindow(preview: true) : isConnection ? new ConnectionWindow(preview: true, deviceId: index + 2 < args.Length ? args[index + 2] : "MAGLUMI800") : new MainWindow(new GatewayConfig(), preview: true);
+            if (isDevice && window is MainWindow portal) portal.SelectDevice(index + 2 < args.Length ? args[index + 2] : GatewayStore.DeviceId);
+            window.Show(); window.UpdateLayout();
+            app.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)window.ActualWidth, (int)window.ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+            bitmap.Render(window);
+            var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+            using (var output = File.Create(args[index + 1])) encoder.Save(output);
+            window.Close(); return;
+        }
+        if (args.Contains("--setup") || args.Contains("--connections") || !File.Exists(GatewayConfig.ConfigFile))
+        {
+            if (!IsAdministrator())
+            {
+                try { Process.Start(new ProcessStartInfo(Environment.ProcessPath!, args.Contains("--connections") ? "--connections " + connectionDevice : "--setup") { UseShellExecute = true, Verb = "runas" }); }
+                catch { System.Windows.MessageBox.Show("Setup requires Windows administrator permission to install PostgreSQL and the background service. Run the app again to retry."); }
+                return;
+            }
+            if (args.Contains("--connections") && File.Exists(GatewayConfig.ConfigFile)) app.Run(new ConnectionWindow(deviceId: connectionDevice));
+            else app.Run(new SetupWindow());
+        }
+        else
+        {
+            try { app.Run(new MainWindow(GatewayConfig.Load(), args.Contains("--tray"))); }
+            catch (Exception e) { System.Windows.MessageBox.Show("Could not open the gateway. " + SafeError.Describe(e) + "\nRun the installed EXE with --setup to repair configuration."); }
+        }
+    }
+
+    public static bool IsAdministrator() => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+}
+
+internal static class SafeError
+{
+    public static string Describe(Exception e) => e switch
+    {
+        Npgsql.PostgresException p => $"PostgreSQL rejected the operation (SQLSTATE {p.SqlState}). Check database permissions and setup values.",
+        Npgsql.NpgsqlException => "PostgreSQL is unavailable or authentication failed. Check the PostgreSQL service, host, port and credentials.",
+        System.Net.Sockets.SocketException => "The network address/port is unavailable. Check the adapter, port and firewall.",
+        UnauthorizedAccessException => "Access denied. Setup requires administrator permission; the portal is available to the Windows account used for setup.",
+        OperationCanceledException => "The operation timed out or was cancelled.",
+        _ => e is InvalidOperationException or ArgumentException or InvalidDataException ? e.Message : $"An error occurred ({e.GetType().Name})."
+    };
+}
