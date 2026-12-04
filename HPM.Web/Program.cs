@@ -67,6 +67,7 @@ builder.Services.AddScoped<I18nService>();
 builder.Services.AddScoped<PatientSelectionState>();
 builder.Services.AddSingleton<UserWorkspacePreferences>();
 builder.Services.AddSingleton<StoreInventoryService>();
+builder.Services.AddSingleton<LedgerReportingService>();
 builder.Services.AddSingleton<IBarcodeQrService, BarcodeQrService>();
 builder.Services.AddRateLimiter(options =>
 {

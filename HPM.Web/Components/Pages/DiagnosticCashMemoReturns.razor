@@ -20,7 +20,7 @@
                 <span>@I18n.T("Cash Memo Return & Refund")</span>
             </h1>
             <span class="tickets-count-pill" title="@I18n.T("Total historical returns")">
-                @recent.Count @I18n.T("Returns")
+                @totalReturnsCount @I18n.T("Returns")
             </span>
             @if (todayReturnsCount > 0)
             {
@@ -28,7 +28,7 @@
                     ⚡ @todayReturnsCount @I18n.T("Today") · @I18n.FormatCurrency(todayRefundTotal)
                 </span>
             }
-            @if (!string.IsNullOrWhiteSpace(message))
+            @if (!string.IsNullOrWhiteSpace(message) && !(memo is not null && savedReturn is null))
             {
                 <span class="tickets-inline-alert @messageClass" title="@message">
                     @(messageClass.Contains("danger") ? "⚠" : "✓") @message
@@ -100,9 +100,11 @@
                                     }
                                     else
                                     {
-                                        @foreach (var match in memoMatches)
+                                        @for (var mi = 0; mi < memoMatches.Count; mi++)
                                         {
-                                            <button type="button" class="return-memo-suggestion" @onclick="() => LoadMemoByIdAsync(match.ID)">
+                                            var match = memoMatches[mi];
+                                            var isHighlighted = mi == highlightedMatch;
+                                            <button type="button" class="return-memo-suggestion @(isHighlighted ? "kb-active" : "")" aria-selected="@(isHighlighted ? "true" : "false")" @onclick="() => LoadMemoByIdAsync(match.ID)">
                                                 <span class="return-memo-suggestion-id">#@match.ID</span>
                                                 <div class="return-memo-suggestion-info">
                                                     <span class="return-memo-suggestion-name">@match.PatientName</span>
@@ -360,9 +362,13 @@
                                                 {
                                                     <span class="return-status-badge reported" title="@I18n.T("Result has already been verified/reported")">🔒 @I18n.T("Report Done")</span>
                                                 }
-                                                else if (!isAdministrator && (line.SampleStatus is "InProcess" or "Completed"))
+                                                else if (line.HasEnteredResult)
                                                 {
-                                                    <span class="return-status-badge inlab" title="@I18n.T("Sample is currently processing in laboratory")">⏳ @I18n.T("In Lab")</span>
+                                                    <span class="return-status-badge inlab" title="@I18n.T("Result values are entered (not yet verified). Administrator override with a reason is required.")">✎ @I18n.T("Result Entered")@(isAdministrator ? " · " + I18n.T("Admin") : "")</span>
+                                                }
+                                                else if (line.IsInLab)
+                                                {
+                                                    <span class="return-status-badge inlab" title="@I18n.T("Sample is in laboratory processing. Administrator override with a reason is required.")">⏳ @I18n.T("In Lab")@(isAdministrator ? " · " + I18n.T("Admin") : "")</span>
                                                 }
                                                 else
                                                 {
@@ -379,6 +385,7 @@
                                                         <input type="number"
                                                                class="return-qty-input"
                                                                @bind="line.Quantity"
+                                                               @bind:after="() => ClampQty(line)"
                                                                min="1"
                                                                max="@line.Remaining" />
                                                         <button type="button" class="return-qty-btn" @onclick="() => IncrementQty(line)" disabled="@(line.Quantity >= line.Remaining)">+</button>
@@ -420,7 +427,8 @@
                         </div>
                         <input class="classic-input"
                                @bind="reason"
-                               maxlength="500"
+                               @bind:event="oninput"
+                               maxlength="400"
                                placeholder="@I18n.T("Enter specific justification for return / cancellation...")"
                                style="height:34px; width:100%; border-radius:7px;" />
                     </div>
@@ -440,7 +448,7 @@
                             <span class="value">@I18n.FormatCurrency(estimatedReceivableAdjustment)</span>
                         </div>
                         <div class="return-settlement-card refund-kpi">
-                            <span class="label">💵 @I18n.T("Cash Refund Payable")</span>
+                            <span class="label">💵 @I18n.T("Refund Payable")</span>
                             <span class="value">@I18n.FormatCurrency(estimatedCashRefund)</span>
                         </div>
                     </div>
@@ -452,12 +460,19 @@
                             <label style="margin:0;">
                                 <span style="font-size:11.5px; font-weight:700; color:#334155;">@I18n.T("Refund Method") <span class="required-mark">*</span></span>
                                 <select class="classic-input" @bind="refundMethod" style="height:32px; border-radius:6px;">
-                                    <option value="Cash">@I18n.T("Cash")</option>
+                                    @foreach (var m in RefundMethodOptions)
+                                    {
+                                        <option value="@m">@I18n.T(m)@(string.Equals(m, OriginalPaymentMethod, StringComparison.OrdinalIgnoreCase) ? " (" + I18n.T("original") + ")" : "")</option>
+                                    }
                                 </select>
+                                @if (!string.Equals(refundMethod, OriginalPaymentMethod, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    <small style="display:block; color:#b45309; font-size:10.5px; margin-top:2px;">⚠ @I18n.T("Memo was paid by") @OriginalPaymentMethod</small>
+                                }
                             </label>
                             <label style="margin:0;">
-                                <span style="font-size:11.5px; font-weight:700; color:#334155;">@I18n.T("Refund Reference")</span>
-                                <input class="classic-input" @bind="refundReference" maxlength="100" placeholder="@I18n.T("Voucher / reference number (optional)")" style="height:32px; border-radius:6px;" />
+                                <span style="font-size:11.5px; font-weight:700; color:#334155;">@I18n.T("Refund Reference") @if (!RefundIsCash) { <span class="required-mark">*</span> }</span>
+                                <input class="classic-input" @bind="refundReference" @bind:event="oninput" maxlength="100" placeholder="@(RefundIsCash ? I18n.T("Voucher / reference number (optional)") : I18n.T("Transaction ID / cheque no. (required)"))" style="height:32px; border-radius:6px;" />
                             </label>
                             <div style="grid-column:span 2;">
                                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:3px;">
@@ -466,24 +481,39 @@
                                         @I18n.T("Same as Patient")
                                     </button>
                                 </div>
-                                <input class="classic-input" @bind="refundReceivedBy" maxlength="100" placeholder="@I18n.T("Patient or attendant name who received the cash")" style="height:32px; border-radius:6px; width:100%;" />
+                                <input class="classic-input" @bind="refundReceivedBy" @bind:event="oninput" maxlength="100" placeholder="@I18n.T("Patient or attendant name who received the refund")" style="height:32px; border-radius:6px; width:100%;" />
                             </div>
                             @if (!canIssueCashRefund)
                             {
                                 <div class="alert danger" style="grid-column:span 2; margin:0; padding:6px 10px; font-size:11px;">
-                                    ⚠️ @I18n.T("Cash refunds require Cashier or Administrator authorization.")
+                                    ⚠️ @I18n.T("Refunds require Cashier or Administrator authorization.")
                                 </div>
                             }
                         </div>
                     }
 
                     <!-- Post Action Bar -->
-                    <div class="return-action-bar">
+                    <div class="return-action-bar diag-return-action-bar">
+                        <div class="diag-return-action-left">
+                            @if (!string.IsNullOrWhiteSpace(message))
+                            {
+                                <span class="tk-footer-msg tk-footer-msg-@MessageKind" role="status" aria-live="polite">
+                                    <span class="tk-footer-msg-icon">@(MessageKind == "danger" ? "⚠" : MessageKind == "info" ? "ℹ" : "✓")</span>
+                                    <span>@message</span>
+                                </span>
+                            }
+                            @if (!saving && PostBlockers.Count > 0)
+                            {
+                                <span class="diag-return-missing" title="@string.Join(", ", PostBlockers)">
+                                    @I18n.T("Missing"): @string.Join(", ", PostBlockers)
+                                </span>
+                            }
+                        </div>
                         <button type="button" class="btn btn-secondary" @onclick="Reset" style="padding:7px 16px;">
                             @I18n.T("Cancel")
                         </button>
                         <button type="button" class="btn btn-primary" @onclick="PostAsync" disabled="@(!CanPostReturn)" style="padding:7px 20px; font-weight:700; display:inline-flex; align-items:center; gap:6px;">
-                            @(saving ? I18n.T("Posting…") : (estimatedCashRefund > 0 ? $"✓ {I18n.T("Post Return & Refund")} ({I18n.FormatCurrency(estimatedCashRefund)})" : $"✓ {I18n.T("Post Return & Ledger Adjustment")}"))
+                            @(saving ? I18n.T("Posting…") : (estimatedCashRefund > 0 ? $"✓ {I18n.T("Post Return & Refund")} ({I18n.FormatCurrency(estimatedCashRefund)} · {I18n.T(refundMethod)})" : $"✓ {I18n.T("Post Return & Ledger Adjustment")}"))
                         </button>
                     </div>
                 }
@@ -540,8 +570,12 @@
                                     <strong style="color:#b45309;">@I18n.FormatCurrency(savedReturn.ReceivableAdjustment)</strong>
                                 </div>
                                 <div>
-                                    <span>@I18n.T("Cash Refund")</span>
+                                    <span>@I18n.T("Refund")</span>
                                     <strong style="color:#15803d; font-size:14px;">@I18n.FormatCurrency(savedReturn.RefundAmount)</strong>
+                                </div>
+                                <div>
+                                    <span>@I18n.T("Refund Method")</span>
+                                    <strong>@(savedReturn.RefundMethod is null ? "—" : I18n.T(savedReturn.RefundMethod))@(string.IsNullOrWhiteSpace(savedReturn.RefundReference) ? "" : $" · {savedReturn.RefundReference}")</strong>
                                 </div>
                                 <div>
                                     <span>@I18n.T("Refund Receiver")</span>
@@ -565,7 +599,7 @@
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    @foreach (var line in lines)
+                                    @foreach (var line in lines.Where(x => x.Selected))
                                     {
                                         <tr>
                                             <td><strong>@ServiceName(line.Item.TestID)</strong></td>
@@ -602,7 +636,7 @@
             <div class="diagnostic-card-header">
                 <div style="display:flex; align-items:center; gap:8px;">
                     <h2>@I18n.T("Recent Returns")</h2>
-                    <span class="diagnostic-badge">@recent.Count</span>
+                    <span class="diagnostic-badge" title="@I18n.T("Total return vouchers")">@totalReturnsCount</span>
                 </div>
             </div>
 
@@ -621,16 +655,16 @@
                 </div>
                 <div class="return-recent-filter-pills">
                     <button type="button" class="return-recent-filter-btn @(recentStatusFilter == "all" ? "active" : "")" @onclick='() => recentStatusFilter = "all"'>
-                        @I18n.T("All") (@recent.Count)
+                        @I18n.T("All") (@totalReturnsCount)
                     </button>
                     <button type="button" class="return-recent-filter-btn @(recentStatusFilter == "today" ? "active" : "")" @onclick='() => recentStatusFilter = "today"'>
-                        @I18n.T("Today") (@recent.Count(r => r.TransDate.Date == DateTime.Today))
+                        @I18n.T("Today") (@todayAllCount)
                     </button>
                     <button type="button" class="return-recent-filter-btn @(recentStatusFilter == "posted" ? "active" : "")" @onclick='() => recentStatusFilter = "posted"'>
-                        @I18n.T("Completed") (@recent.Count(r => r.Status == "Posted"))
+                        @I18n.T("Completed") (@postedReturnsCount)
                     </button>
                     <button type="button" class="return-recent-filter-btn @(recentStatusFilter is "cancelled" or "voided" ? "active" : "")" @onclick='() => recentStatusFilter = "cancelled"'>
-                        @I18n.T("Cancelled") (@recent.Count(r => r.Status == "Cancelled"))
+                        @I18n.T("Cancelled") (@cancelledReturnsCount)
                     </button>
                 </div>
             </div>
@@ -709,7 +743,7 @@
                                     }
                                 </td>
                                 <td class="text-right" style="text-align:right;">
-                                    <button type="button" class="return-row-view-btn" @onclick="() => OpenReturnAsync(entry.ID)" title="@I18n.T("View return details")">
+                                    <button type="button" class="return-row-view-btn" @onclick="async () => await OpenReturnAsync(entry.ID)" title="@I18n.T("View return details")">
                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                                             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
                                             <polyline points="14 2 14 8 20 8"></polyline>
@@ -726,7 +760,7 @@
             </div>
 
             <div class="return-recent-footer">
-                <span>@I18n.T("Showing") <b>@FilteredRecentReturns.Count()</b> @I18n.T("of") <b>@recent.Count</b> @I18n.T("returns")</span>
+                <span>@I18n.T("Showing") <b>@FilteredRecentReturns.Count()</b> @I18n.T("of") <b>@recent.Count</b> @I18n.T("latest") · @totalReturnsCount @I18n.T("returns")</span>
                 <span>@DateTime.Today.ToString("dd MMM yyyy")</span>
             </div>
         </div>
@@ -770,20 +804,28 @@
                     {
                         <div class="due"><span>@I18n.T("Due / IPD Adjustment")</span><strong>@I18n.FormatCurrency(estimatedReceivableAdjustment)</strong></div>
                     }
-                    <div class="refund"><span>💵 @I18n.T("Cash Refund")</span><strong>@I18n.FormatCurrency(estimatedCashRefund)</strong></div>
+                    <div class="refund"><span>💵 @I18n.T("Refund") (@I18n.T(refundMethod))</span><strong>@I18n.FormatCurrency(estimatedCashRefund)</strong></div>
                 </div>
 
                 @if (estimatedCashRefund > 0)
                 {
                     <div class="return-confirm-receiver">
                         <span>@I18n.T("Refund Received By")</span>
-                        <strong>@refundReceivedBy</strong>
+                        <strong>@refundReceivedBy@(string.IsNullOrWhiteSpace(refundReference) ? "" : $" · {I18n.T("Ref")}: {refundReference.Trim()}")</strong>
+                    </div>
+                }
+
+                @if (!string.IsNullOrWhiteSpace(overrideReason))
+                {
+                    <div class="return-confirm-receiver">
+                        <span>@I18n.T("Admin override reason")</span>
+                        <strong>@overrideReason</strong>
                     </div>
                 }
 
                 <div class="return-confirm-warning">
                     <span>!</span>
-                    <p><strong>@I18n.T("Important"):</strong> @I18n.T("Posting will update the bill, central cash, accounting entries and cancel active sample/test tracking. Please verify with patient.")</p>
+                    <p><strong>@I18n.T("Important"):</strong> @I18n.T("Posting will update the bill, the cash drawer (cash refunds only), accounting entries and cancel active sample/test tracking. Please verify with patient.")</p>
                 </div>
             </div>
 
@@ -815,7 +857,7 @@
                     <div><span>@I18n.T("Return Voucher")</span><strong>#@savedReturn.ID</strong></div>
                     <div><span>@I18n.T("Original Memo")</span><strong>#@memo.ID</strong></div>
                     <div><span>@I18n.T("Bill Adjustment")</span><strong>@I18n.FormatCurrency(savedReturn.AdjustmentAmount)</strong></div>
-                    <div><span>@I18n.T("Cash Refund")</span><strong>@I18n.FormatCurrency(savedReturn.RefundAmount)</strong></div>
+                    <div><span>@I18n.T("Refund")@(savedReturn.RefundMethod is null ? "" : $" ({I18n.T(savedReturn.RefundMethod)})")</span><strong>@I18n.FormatCurrency(savedReturn.RefundAmount)</strong></div>
                 </div>
 
                 <label class="void-reason-field">
@@ -851,10 +893,21 @@
         <table class="data-table"><thead><tr><th>@I18n.T("Investigation / Test")</th><th class="num">@I18n.T("Qty")</th><th class="num">@I18n.T("Rate")</th><th class="num">@I18n.T("Amount")</th></tr></thead><tbody>
             @foreach (var line in lines.Where(x => x.Selected)) { <tr><td>@ServiceName(line.Item.TestID)</td><td class="num">@line.Quantity</td><td class="num">@I18n.FormatCurrency(line.Item.Rate)</td><td class="num">@I18n.FormatCurrency(line.Item.Rate * line.Quantity)</td></tr> }
         </tbody></table>
-        <div class="print-total"><div><span>@I18n.T("Reason"):</span> <b>@savedReturn.Reason</b></div><div><span>@I18n.T("Refund Method"):</span> <b>@(savedReturn.RefundMethod ?? "—") @(string.IsNullOrWhiteSpace(savedReturn.RefundReference) ? "" : $"· {savedReturn.RefundReference}")</b></div><div><span>@I18n.T("Refund Received By"):</span> <b>@(savedReturn.RefundReceivedBy ?? "—")</b></div><div><span>@I18n.T("Due / IPD Adjustment"):</span> <b>@I18n.FormatCurrency(savedReturn.ReceivableAdjustment)</b></div><div class="grand"><span>@I18n.T("Cash Refund"):</span> <b>@I18n.FormatCurrency(savedReturn.RefundAmount)</b></div></div>
+        <div class="print-total"><div><span>@I18n.T("Reason"):</span> <b>@savedReturn.Reason</b></div><div><span>@I18n.T("Refund Method"):</span> <b>@(savedReturn.RefundMethod ?? "—") @(string.IsNullOrWhiteSpace(savedReturn.RefundReference) ? "" : $"· {savedReturn.RefundReference}")</b></div><div><span>@I18n.T("Refund Received By"):</span> <b>@(savedReturn.RefundReceivedBy ?? "—")</b></div><div><span>@I18n.T("Due / IPD Adjustment"):</span> <b>@I18n.FormatCurrency(savedReturn.ReceivableAdjustment)</b></div><div class="grand"><span>@I18n.T("Refund")@(savedReturn.RefundMethod is null ? "" : $" ({savedReturn.RefundMethod})"):</span> <b>@I18n.FormatCurrency(savedReturn.RefundAmount)</b></div></div>
         <PrintDocumentFooter SignTitle1="Patient / Attendant" SignTitle2="Authorized By" SignTitle3="Cashier" />
     </div>
 }
+
+<style>
+    .diagnostic-classic-fit .return-qty-stepper { display: inline-flex; align-items: center; gap: 2px; }
+    .diagnostic-classic-fit .return-qty-btn { width: 32px; height: 32px; min-width: 32px; font-size: 16px; }
+    .diagnostic-classic-fit .return-qty-input { width: 44px !important; height: 32px !important; }
+    .diagnostic-classic-fit .return-memo-suggestion.kb-active { background: #dbeafe; box-shadow: inset 3px 0 0 #2563eb; }
+    .diag-return-action-bar { align-items: center; }
+    .diag-return-action-left { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-right: auto; min-width: 0; }
+    .diag-return-action-left .tk-footer-msg { padding: 5px 10px; font-size: 12.5px; }
+    .diag-return-missing { font-size: 11.5px; font-weight: 600; color: #b45309; background: #fffbeb; border: 1px dashed #fcd34d; border-radius: 6px; padding: 4px 8px; max-width: 420px; }
+</style>
 
 @code {
     private List<Service> services = [];
@@ -888,6 +941,27 @@
     private string recentFilter = "";
     private string recentStatusFilter = "all";
     private bool selectAllChecked;
+    private int highlightedMatch = -1;
+    private string overrideReason = "";
+    private int totalReturnsCount;
+    private int postedReturnsCount;
+    private int cancelledReturnsCount;
+    private int todayAllCount;
+    private int todayReturnsCount;
+    private decimal todayRefundTotal;
+
+    /// <summary>Sample states that mean the specimen is already in the laboratory. Used by the screen and the server check alike.</summary>
+    private static readonly HashSet<string> InLabSampleStatuses = new(StringComparer.OrdinalIgnoreCase) { "Collected", "Received", "Scheduled", "InProcess", "Completed" };
+    private static readonly string[] StandardRefundMethods = ["Cash", "Bank", "MFS"];
+
+    /// <summary>How the memo's bill was paid (due receipts keep their own method; the memo keeps the original).</summary>
+    private string OriginalPaymentMethod => string.IsNullOrWhiteSpace(memo?.PaymentMethod) ? "Cash" : memo!.PaymentMethod!.Trim();
+    private IEnumerable<string> RefundMethodOptions =>
+        StandardRefundMethods.Any(m => string.Equals(m, OriginalPaymentMethod, StringComparison.OrdinalIgnoreCase))
+            ? StandardRefundMethods
+            : StandardRefundMethods.Append(OriginalPaymentMethod);
+    private bool RefundIsCash => AccountingSetup.IsCashMethod(refundMethod);
+    private string MessageKind => messageClass.Contains("danger") ? "danger" : messageClass.Contains("info") ? "info" : "success";
 
     private readonly string[] commonReasons =
     [
@@ -898,9 +972,6 @@
         "Duplicate Billing",
         "Financial Constraints"
     ];
-
-    private int todayReturnsCount => recent.Count(x => x.TransDate.Date == DateTime.Today && x.Status == "Posted");
-    private decimal todayRefundTotal => recent.Where(x => x.TransDate.Date == DateTime.Today && x.Status == "Posted").Sum(x => x.RefundAmount);
 
     private IEnumerable<DiagnosticCashMemoReturn> FilteredRecentReturns =>
         recent.Where(r =>
@@ -921,11 +992,30 @@
     private decimal priorReceivableAdjustment => Math.Max(0, priorAdjustment - priorRefund);
     private decimal estimatedReceivableAdjustment => Math.Min(estimatedAdjustment, Math.Max(0, originalReceivable - priorReceivableAdjustment));
     private decimal estimatedCashRefund => Math.Max(0, estimatedAdjustment - estimatedReceivableAdjustment);
-    private bool CanPostReturn => !saving
-        && memo is not null
-        && lines.Any(x => x.Selected && x.Quantity > 0 && x.Quantity <= x.Remaining)
-        && !string.IsNullOrWhiteSpace(reason)
-        && (estimatedCashRefund <= 0 || (canIssueCashRefund && !string.IsNullOrWhiteSpace(refundReceivedBy)));
+    private bool CanPostReturn => !saving && memo is not null && PostBlockers.Count == 0;
+
+    /// <summary>What still stops the Post button, shown next to it.</summary>
+    private List<string> PostBlockers
+    {
+        get
+        {
+            var missing = new List<string>();
+            if (memo is null || savedReturn is not null) return missing;
+            var selected = lines.Where(x => x.Selected).ToList();
+            if (selected.Count == 0) missing.Add(I18n.T("select at least one test"));
+            else if (selected.Any(x => x.Quantity <= 0 || x.Quantity > x.Remaining)) missing.Add(I18n.T("valid return quantity"));
+            if (string.IsNullOrWhiteSpace(reason)) missing.Add(I18n.T("return reason"));
+            if (selected.Count > 0 && estimatedAdjustment <= 0) missing.Add(I18n.T("adjustable amount (memo already fully adjusted)"));
+            if (estimatedCashRefund > 0)
+            {
+                if (!canIssueCashRefund) missing.Add(I18n.T("Cashier/Administrator authorization for refund"));
+                if (!RefundMethodOptions.Contains(refundMethod, StringComparer.OrdinalIgnoreCase)) missing.Add(I18n.T("refund method"));
+                if (string.IsNullOrWhiteSpace(refundReceivedBy)) missing.Add(I18n.T("refund receiver name"));
+                if (!RefundIsCash && string.IsNullOrWhiteSpace(refundReference)) missing.Add(I18n.T("refund reference (transaction ID / cheque no.)"));
+            }
+            return missing;
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -953,10 +1043,60 @@
             .OrderByDescending(x => x.ID)
             .Take(100)
             .ToListAsync();
+
+        // Counters come from the whole table, not from the latest 100 rows shown in the list.
+        var today = DateTime.Today;
+        var tomorrow = today.AddDays(1);
+        var byStatus = await db.DiagnosticCashMemoReturns.AsNoTracking()
+            .GroupBy(x => x.Status)
+            .Select(g => new { Status = g.Key, Count = g.Count() })
+            .ToListAsync();
+        totalReturnsCount = byStatus.Sum(x => x.Count);
+        postedReturnsCount = byStatus.Where(x => x.Status == "Posted").Sum(x => x.Count);
+        cancelledReturnsCount = byStatus.Where(x => x.Status == "Cancelled").Sum(x => x.Count);
+        var todayRows = db.DiagnosticCashMemoReturns.AsNoTracking().Where(x => x.TransDate >= today && x.TransDate < tomorrow);
+        todayAllCount = await todayRows.CountAsync();
+        todayReturnsCount = await todayRows.CountAsync(x => x.Status == "Posted");
+        todayRefundTotal = await todayRows.Where(x => x.Status == "Posted").SumAsync(x => (decimal?)x.RefundAmount) ?? 0;
     }
 
     private void HandleLanguageChanged() => InvokeAsync(StateHasChanged);
-    private async Task HandleLookupKeyDown(KeyboardEventArgs e) { if (e.Key == "Enter") await FindMemoAsync(); }
+
+    private async Task HandleLookupKeyDown(KeyboardEventArgs e)
+    {
+        var showingMatches = memo is null && !searchingMemos && memoMatches.Count > 0;
+        switch (e.Key)
+        {
+            case "ArrowDown" when showingMatches:
+                highlightedMatch = Math.Min(memoMatches.Count - 1, highlightedMatch + 1);
+                break;
+            case "ArrowUp" when showingMatches:
+                highlightedMatch = Math.Max(-1, highlightedMatch - 1);
+                break;
+            case "Escape":
+                memoMatches = [];
+                highlightedMatch = -1;
+                break;
+            case "Enter":
+                if (showingMatches && highlightedMatch >= 0 && highlightedMatch < memoMatches.Count)
+                    await LoadMemoByIdAsync(memoMatches[highlightedMatch].ID);
+                else
+                    await FindMemoAsync();
+                break;
+        }
+    }
+
+    /// <summary>"LAB-123" (lab barcode) or "B123" (bill barcode) name a memo directly.</summary>
+    private static bool TryParseDirectMemoCode(string raw, out long id)
+    {
+        id = 0;
+        var s = raw.Trim();
+        string digits;
+        if (s.StartsWith("LAB-", StringComparison.OrdinalIgnoreCase)) digits = s[4..];
+        else if (s.Length > 1 && (s[0] == 'B' || s[0] == 'b') && s.Skip(1).All(char.IsDigit)) digits = s[1..];
+        else return false;
+        return long.TryParse(digits, out id) && id > 0;
+    }
 
     private async Task QueueMemoSuggestionsAsync()
     {
@@ -978,8 +1118,10 @@
         {
             await Task.Delay(300, token);
             memoMatches = await SearchMemoMatchesAsync(raw, token);
+            highlightedMatch = -1;
         }
         catch (OperationCanceledException) { }
+        catch (Exception ex) { memoMatches = []; Fail(ex.GetBaseException().Message); }
         finally
         {
             if (!token.IsCancellationRequested) searchingMemos = false;
@@ -988,10 +1130,9 @@
 
     private async Task<List<CashMemoDInvestigation>> SearchMemoMatchesAsync(string raw, CancellationToken token = default)
     {
-        var lookup = raw.StartsWith("LAB-", StringComparison.OrdinalIgnoreCase) ? raw[4..] : raw;
-        var hasMemoId = long.TryParse(lookup, out var memoId) && memoId > 0;
+        var hasMemoId = TryParseDirectMemoCode(raw, out var memoId) || (long.TryParse(raw, out memoId) && memoId > 0);
         await using var db = await DbFactory.CreateDbContextAsync(token);
-        return await db.EmergencyMemos.AsNoTracking()
+        var found = await db.EmergencyMemos.AsNoTracking()
             .Where(x => x.ModuleID == 2 &&
                 ((hasMemoId && x.ID == memoId) ||
                  (x.PatientID != null && x.PatientID.Contains(raw)) ||
@@ -1000,36 +1141,62 @@
             .OrderByDescending(x => x.ID)
             .Take(10)
             .ToListAsync(token);
+        // an exact memo-number hit is listed first
+        return found.OrderByDescending(x => hasMemoId && x.ID == memoId).ToList();
     }
 
     private async Task FindMemoAsync()
     {
         var raw = memoLookup.Trim();
-        if (raw.StartsWith("LAB-", StringComparison.OrdinalIgnoreCase)) raw = raw[4..];
-        if (long.TryParse(raw, out var id) && id > 0)
-        {
-            await LoadMemoByIdAsync(id);
-            return;
-        }
-        if (raw.Length < 2) { Fail(I18n.T("Enter at least two characters to search.")); return; }
         memoSearchCts?.Cancel();
-        searchingMemos = true;
-        memoMatches = await SearchMemoMatchesAsync(raw);
-        searchingMemos = false;
-        memo = null;
-        savedReturn = null;
-        if (memoMatches.Count == 0) { Fail(I18n.T("No matching diagnostic cash memo was found.")); return; }
-        if (memoMatches.Count == 1) { await LoadMemoByIdAsync(memoMatches[0].ID); return; }
-        Success(I18n.T("Select the correct diagnostic memo from the matches below."));
+        try
+        {
+            if (TryParseDirectMemoCode(raw, out var directId))
+            {
+                searchingMemos = false;
+                await LoadMemoByIdAsync(directId);
+                return;
+            }
+            if (raw.Length < 2) { searchingMemos = false; Fail(I18n.T("Enter at least two characters to search.")); return; }
+            searchingMemos = true;
+            memoMatches = await SearchMemoMatchesAsync(raw);
+            highlightedMatch = -1;
+            searchingMemos = false;
+            memo = null;
+            savedReturn = null;
+            if (memoMatches.Count == 0) { Fail(I18n.T("No matching diagnostic cash memo was found.")); return; }
+            if (memoMatches.Count == 1) { await LoadMemoByIdAsync(memoMatches[0].ID); return; }
+            Info(I18n.T("Several memos match. Use ↑/↓ and Enter, or click the correct memo."));
+        }
+        catch (Exception ex)
+        {
+            searchingMemos = false;
+            Fail(ex.GetBaseException().Message);
+        }
     }
 
     private async Task LoadMemoByIdAsync(long id)
     {
+        try
+        {
+            await LoadMemoCoreAsync(id);
+        }
+        catch (Exception ex)
+        {
+            Fail(ex.GetBaseException().Message);
+        }
+    }
+
+    private async Task LoadMemoCoreAsync(long id)
+    {
+        memoSearchCts?.Cancel();
+        searchingMemos = false;
         await using var db = await DbFactory.CreateDbContextAsync();
         memo = await db.EmergencyMemos.AsNoTracking().Include(x => x.Items).FirstOrDefaultAsync(x => x.ID == id && x.ModuleID == 2);
         if (memo is null) { Fail(I18n.T("Diagnostic cash memo was not found.")); return; }
         memoLookup = memo.ID.ToString();
         memoMatches = [];
+        highlightedMatch = -1;
 
         var returned = await db.DiagnosticCashMemoReturnItems.AsNoTracking()
             .Where(x => x.CashMemoItem!.MemoID == id && x.Return!.Status == "Posted")
@@ -1037,23 +1204,28 @@
             .ToDictionaryAsync(x => x.Key, x => x.Sum(y => y.Quantity));
 
         var testIds = memo.Items.Select(x => x.TestID).Distinct().ToList();
-        var reportedTestIds = (await db.LabTestResults.AsNoTracking()
-            .Where(x => x.MemoID == id && testIds.Contains(x.ServiceID) && (x.IsVerified || x.ReportedAt != null))
-            .Select(x => x.ServiceID)
-            .Distinct()
-            .ToListAsync()).ToHashSet();
+        var activeResults = await db.LabTestResults.AsNoTracking()
+            .Where(x => x.MemoID == id && testIds.Contains(x.ServiceID) && x.Status != "Cancelled")
+            .Select(x => new { x.ServiceID, x.IsVerified, x.ReportedAt, x.ResultValue })
+            .ToListAsync();
+        var reportedTestIds = activeResults.Where(x => x.IsVerified || x.ReportedAt != null).Select(x => x.ServiceID).ToHashSet();
+        var enteredTestIds = activeResults.Where(x => !string.IsNullOrWhiteSpace(x.ResultValue)).Select(x => x.ServiceID).ToHashSet();
 
-        var sampleStatuses = await db.LabSampleCollections.AsNoTracking()
+        // latest sample row per test (same rule as the server check)
+        var sampleRows = await db.LabSampleCollections.AsNoTracking()
             .Where(x => x.MemoID == id && testIds.Contains(x.ServiceID))
-            .GroupBy(x => x.ServiceID)
-            .ToDictionaryAsync(x => x.Key, x => x.OrderByDescending(s => s.ID).Select(s => s.Status).FirstOrDefault() ?? "");
+            .Select(x => new { x.ID, x.ServiceID, x.Status })
+            .ToListAsync();
+        var sampleStatuses = sampleRows.GroupBy(x => x.ServiceID)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(s => s.ID).Select(s => s.Status).FirstOrDefault() ?? "");
 
         lines = memo.Items.OrderBy(x => x.SLNo).Select(x =>
         {
             var remaining = Math.Max(0, x.Quantity - returned.GetValueOrDefault(x.ID));
             var isReported = reportedTestIds.Contains(x.TestID);
+            var hasEntered = enteredTestIds.Contains(x.TestID);
             var sampleStatus = sampleStatuses.GetValueOrDefault(x.TestID, "");
-            return new ReturnLine(x, remaining, isReported, sampleStatus, isAdministrator);
+            return new ReturnLine(x, remaining, isReported, hasEntered, sampleStatus, isAdministrator);
         }).ToList();
 
         originalGross = memo.Items.Sum(x => x.Rate * x.Quantity);
@@ -1062,7 +1234,9 @@
         priorRefund = await db.DiagnosticCashMemoReturns.Where(x => x.MemoID == id && x.Status == "Posted").SumAsync(x => (decimal?)x.RefundAmount) ?? 0;
         savedReturn = null;
         reason = "";
-        refundMethod = "Cash";
+        overrideReason = "";
+        // default: refund through the same channel the bill was paid with
+        refundMethod = RefundMethodOptions.FirstOrDefault(m => string.Equals(m, OriginalPaymentMethod, StringComparison.OrdinalIgnoreCase)) ?? "Cash";
         refundReference = "";
         refundReceivedBy = memo.PatientName ?? "";
         selectAllChecked = false;
@@ -1103,6 +1277,12 @@
         if (line.Quantity > 1) line.Quantity--;
     }
 
+    private void ClampQty(ReturnLine line)
+    {
+        if (line.Remaining <= 0) { line.Quantity = 0; return; }
+        line.Quantity = Math.Clamp(line.Quantity, 1, line.Remaining);
+    }
+
     private void SelectCommonReason(string r)
     {
         if (savedReturn is not null) return;
@@ -1123,23 +1303,44 @@
 
     private async Task QuickPrintReturnAsync(long id)
     {
-        await OpenReturnAsync(id);
+        if (!await OpenReturnAsync(id)) return;
         await Task.Yield();
         await PrintAsync();
     }
 
-    private void PostAsync()
+    private async Task PostAsync()
     {
-        var selected = lines.Where(x => x.Selected).ToList();
-        if (memo is null || selected.Count == 0 || string.IsNullOrWhiteSpace(reason)) { Fail(I18n.T("Select at least one investigation and enter a return reason.")); return; }
-        if (selected.Any(x => x.Quantity <= 0 || x.Quantity > x.Remaining)) { Fail(I18n.T("Return quantity must be within the remaining quantity.")); return; }
-        if (estimatedCashRefund > 0)
+        try
         {
-            if (!canIssueCashRefund) { Fail(I18n.T("Cash refunds require Cashier or Administrator authorization.")); return; }
-            if (refundMethod != "Cash") { Fail(I18n.T("Select a valid refund method.")); return; }
-            if (string.IsNullOrWhiteSpace(refundReceivedBy)) { Fail(I18n.T("Enter the name of the person receiving the refund.")); return; }
+            foreach (var l in lines.Where(x => x.Selected)) ClampQty(l);
+            var selected = lines.Where(x => x.Selected).ToList();
+            if (memo is null || selected.Count == 0 || string.IsNullOrWhiteSpace(reason)) { Fail(I18n.T("Select at least one investigation and enter a return reason.")); return; }
+            if (selected.Any(x => x.Quantity <= 0 || x.Quantity > x.Remaining)) { Fail(I18n.T("Return quantity must be within the remaining quantity.")); return; }
+            if (estimatedCashRefund > 0)
+            {
+                if (!canIssueCashRefund) { Fail(I18n.T("Refunds require Cashier or Administrator authorization.")); return; }
+                if (!RefundMethodOptions.Contains(refundMethod, StringComparer.OrdinalIgnoreCase)) { Fail(I18n.T("Select a valid refund method.")); return; }
+                if (string.IsNullOrWhiteSpace(refundReceivedBy)) { Fail(I18n.T("Enter the name of the person receiving the refund.")); return; }
+                if (!RefundIsCash && string.IsNullOrWhiteSpace(refundReference)) { Fail(I18n.T("Enter the bank / MFS transaction ID or cheque number for a non-cash refund.")); return; }
+            }
+
+            // Tests whose sample is in the lab or whose results are already typed in need an administrator override with a reason.
+            overrideReason = "";
+            var needOverride = selected.Where(x => x.NeedsAdminOverride).ToList();
+            if (needOverride.Count > 0)
+            {
+                if (!isAdministrator) { Fail(I18n.T("Some selected tests are in laboratory processing or have results entered. Administrator authorization is required.")); return; }
+                var names = string.Join(", ", needOverride.Select(x => ServiceName(x.Item.TestID)));
+                var prompt = I18n.IsBangla
+                    ? $"এই টেস্টগুলো ল্যাবে আছে বা ফলাফল লেখা হয়েছে: {names}। ফেরতের অনুমোদনের কারণ লিখুন:"
+                    : $"These tests are in the lab or have results entered: {names}. Enter the reason for authorizing this return:";
+                var entered = await JS.InvokeAsync<string?>("hpm.prompt", prompt);
+                if (string.IsNullOrWhiteSpace(entered)) { Fail(I18n.T("Administrator override cancelled: a reason is required.")); return; }
+                overrideReason = entered.Trim().Length > 90 ? entered.Trim()[..90] : entered.Trim();
+            }
+            showPostConfirmation = true;
         }
-        showPostConfirmation = true;
+        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
     }
 
     private void ClosePostConfirmation() => showPostConfirmation = false;
@@ -1148,13 +1349,27 @@
     {
         if (memo is null || !CanPostReturn) { showPostConfirmation = false; return; }
         var selected = lines.Where(x => x.Selected).ToList();
+        // snapshot the form so a retried transaction (execution strategy) uses the same values
+        var memoId = memo.ID;
+        var returnReason = reason.Trim();
+        var adminOverride = overrideReason.Trim();
+        var fullReason = string.IsNullOrEmpty(adminOverride) ? returnReason : $"{returnReason} | Admin override: {adminOverride}";
+        if (fullReason.Length > 500) fullReason = fullReason[..500];
+        var chosenMethod = RefundMethodOptions.FirstOrDefault(m => string.Equals(m, refundMethod, StringComparison.OrdinalIgnoreCase)) ?? "";
+        var chosenReference = string.IsNullOrWhiteSpace(refundReference) ? null : refundReference.Trim();
+        var receiver = refundReceivedBy.Trim();
+        var canRefund = canIssueCashRefund;
+        var isAdmin = isAdministrator;
         showPostConfirmation = false;
         saving = true;
+        (DiagnosticCashMemoReturn Header, decimal Adjustment, decimal Refund) result;
         try
         {
-            var result = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
+            var userId = await CurrentUserIdAsync();
+            result = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
             {
-                var source = await db.EmergencyMemos.Include(x => x.Items).SingleAsync(x => x.ID == memo.ID && x.ModuleID == 2);
+                var source = await db.EmergencyMemos.Include(x => x.Items).SingleAsync(x => x.ID == memoId && x.ModuleID == 2);
+                var isIpd = source.PatientType == "2";
                 if (source.PatientType == "2" && !string.IsNullOrWhiteSpace(source.RegNo))
                 {
                     var admission = await db.PatientAdmissions.AsNoTracking().FirstOrDefaultAsync(x => x.RegNo == source.RegNo);
@@ -1166,11 +1381,20 @@
                     var sold = source.Items.Single(x => x.ID == line.Item.ID);
                     var already = await db.DiagnosticCashMemoReturnItems.Where(x => x.CashMemoItemID == sold.ID && x.Return!.Status == "Posted").SumAsync(x => (int?)x.Quantity) ?? 0;
                     if (line.Quantity > sold.Quantity - already) throw new InvalidOperationException($"Return quantity exceeded for {ServiceName(sold.TestID)}.");
-                    if (await db.LabTestResults.AnyAsync(x => x.MemoID == source.ID && x.ServiceID == sold.TestID && (x.IsVerified || x.ReportedAt != null)))
+                    var activeResults = db.LabTestResults.Where(x => x.MemoID == source.ID && x.ServiceID == sold.TestID && x.Status != "Cancelled");
+                    if (await activeResults.AnyAsync(x => x.IsVerified || x.ReportedAt != null))
                         throw new InvalidOperationException($"{ServiceName(sold.TestID)} already has a reported/verified result and cannot be returned.");
-                    var sampleStatus = await db.LabSampleCollections.Where(x => x.MemoID == source.ID && x.ServiceID == sold.TestID).Select(x => x.Status).FirstOrDefaultAsync();
-                    if (!isAdministrator && sampleStatus is "Collected" or "Received" or "Scheduled" or "InProcess" or "Completed")
-                        throw new InvalidOperationException($"{ServiceName(sold.TestID)} is already in laboratory processing. Administrator authorization is required.");
+                    var hasEnteredResult = await activeResults.AnyAsync(x => x.ResultValue != null && x.ResultValue.Trim() != "");
+                    var sampleStatus = await db.LabSampleCollections.Where(x => x.MemoID == source.ID && x.ServiceID == sold.TestID)
+                        .OrderByDescending(x => x.ID).Select(x => x.Status).FirstOrDefaultAsync();
+                    var inLab = sampleStatus is not null && InLabSampleStatuses.Contains(sampleStatus);
+                    if (hasEnteredResult || inLab)
+                    {
+                        if (!isAdmin)
+                            throw new InvalidOperationException($"{ServiceName(sold.TestID)} is in laboratory processing or has results entered. Administrator authorization is required.");
+                        if (string.IsNullOrEmpty(adminOverride))
+                            throw new InvalidOperationException($"{ServiceName(sold.TestID)} is in laboratory processing or has results entered. An administrator override reason is required.");
+                    }
                 }
 
                 var priorTotal = await db.DiagnosticCashMemoReturns.Where(x => x.MemoID == source.ID && x.Status == "Posted").SumAsync(x => (decimal?)x.AdjustmentAmount) ?? 0;
@@ -1183,16 +1407,25 @@
                 var originalDue = Math.Max(0, net - source.Paid);
                 var priorReceivable = Math.Max(0, priorTotal - priorCash);
                 var receivableAdjustment = Math.Min(adjustment, Math.Max(0, originalDue - priorReceivable));
+                // source.Paid is everything received on the memo, including later due receipts (DIAG-DUE:{id}:…),
+                // so the refundable part (adjustment beyond the open due) already counts that money.
                 var refund = adjustment - receivableAdjustment;
-                var userId = await CurrentUserIdAsync();
+                if (refund > 0)
+                {
+                    if (!canRefund) throw new InvalidOperationException("Refunds require Cashier or Administrator authorization.");
+                    if (string.IsNullOrWhiteSpace(chosenMethod)) throw new InvalidOperationException("Select a valid refund method.");
+                    if (string.IsNullOrWhiteSpace(receiver)) throw new InvalidOperationException("Enter the name of the person receiving the refund.");
+                    if (!AccountingSetup.IsCashMethod(chosenMethod) && chosenReference is null)
+                        throw new InvalidOperationException("A transaction ID / cheque number is required for a non-cash refund.");
+                }
                 var now = DateTime.Now;
                 var header = new DiagnosticCashMemoReturn
                 {
                     MemoID = source.ID, AdjustmentAmount = adjustment, RefundAmount = refund,
-                    ReceivableAdjustment = receivableAdjustment, Reason = reason.Trim(), Status = "Posted",
-                    RefundMethod = refund > 0 ? refundMethod : null,
-                    RefundReference = refund > 0 && !string.IsNullOrWhiteSpace(refundReference) ? refundReference.Trim() : null,
-                    RefundReceivedBy = refund > 0 ? refundReceivedBy.Trim() : null,
+                    ReceivableAdjustment = receivableAdjustment, Reason = fullReason, Status = "Posted",
+                    RefundMethod = refund > 0 ? chosenMethod : null,
+                    RefundReference = refund > 0 ? chosenReference : null,
+                    RefundReceivedBy = refund > 0 ? receiver : null,
                     EnteredBy = userId, TransDate = now
                 };
                 db.DiagnosticCashMemoReturns.Add(header);
@@ -1221,58 +1454,118 @@
                             labResult.Status = "Cancelled";
                             labResult.CancelledBy = userId;
                             labResult.CancelledAt = now;
-                            labResult.CancellationReason = $"Diagnostic return voucher #{header.ID}: {reason.Trim()}";
+                            var cancelNote = $"Diagnostic return voucher #{header.ID}: {fullReason}";
+                            labResult.CancellationReason = cancelNote.Length > 500 ? cancelNote[..500] : cancelNote;
                         }
                     }
                 }
 
                 var diagIncomeId = await AccountingSetup.IdAsync(db, AccountCodes.DiagnosticIncome);
-                // money came in (and goes back) through the memo's payment method: Cash / Bank / MFS
-                var paidAccountId = await AccountingSetup.PaymentAccountIdAsync(db, source.PaymentMethod);
                 var originalReference = $"DIAGNOSTIC:{source.ID}";
                 if (!await db.AccountVouchers.AnyAsync(x => x.Reference == originalReference && x.IsPosted && x.Status != "Cancelled"))
                 {
+                    // Rebuild only the bill's own voucher: money collected later already sits in its DIAG-DUE receipts
+                    // (Dr payment account, Cr Patient Receivable), so it must not be debited here a second time.
+                    var dueReceipts = await DueReceiptsTotalAsync(db, source.ID);
+                    var billPaid = Math.Clamp(source.Paid - dueReceipts, 0, net);
+                    var billAccountId = await AccountingSetup.PaymentAccountIdAsync(db, source.PaymentMethod);
                     var originalLines = new List<(int AccountID, decimal Debit, decimal Credit)>();
-                    if (source.Paid > 0) originalLines.Add((paidAccountId, source.Paid, 0));
-                    if (net - source.Paid > 0) originalLines.Add((AccountingPosting.PatientReceivable, net - source.Paid, 0));
+                    if (billPaid > 0) originalLines.Add((billAccountId, billPaid, 0));
+                    if (net - billPaid > 0) originalLines.Add((AccountingPosting.PatientReceivable, net - billPaid, 0));
                     originalLines.Add((diagIncomeId, 0, net));
-                    AccountingPosting.AddPostedVoucher(db, source.Paid > 0 ? "Receipt" : "Journal", source.TransDate, $"Diagnostic memo #{source.ID}", originalReference, source.EnteredBy, originalLines.ToArray());
+                    AccountingPosting.AddPostedVoucher(db, billPaid > 0 ? "Receipt" : "Journal", source.TransDate, $"Diagnostic memo #{source.ID}", originalReference, source.EnteredBy, originalLines.ToArray());
                 }
+                // The refund leaves through the method chosen at the counter (default: the memo's own method).
+                var refundAccountId = refund > 0 ? await AccountingSetup.PaymentAccountIdAsync(db, chosenMethod) : 0;
                 var returnLines = new List<(int AccountID, decimal Debit, decimal Credit)> { (diagIncomeId, adjustment, 0) };
-                if (refund > 0) returnLines.Add((paidAccountId, 0, refund));
+                if (refund > 0) returnLines.Add((refundAccountId, 0, refund));
                 if (receivableAdjustment > 0) returnLines.Add((AccountingPosting.PatientReceivable, 0, receivableAdjustment));
-                AccountingPosting.AddPostedVoucher(db, "Sales Return", now, $"Investigation return for memo #{source.ID}", $"DIAGNOSTIC-RETURN:{header.ID}", userId, returnLines.ToArray());
-                if (refund > 0) db.CentralCashCollections.Add(new CentralCashCollection { Amount = -refund, ModuleFlag = 12, HeadID = 12, EnteredBy = userId, TransDate = now, TransDateCL = now, ReferenceID = source.ID });
+                var narration = $"Investigation return for memo #{source.ID}"
+                    + (refund > 0 ? $" — refund {refund:N2} via {chosenMethod}{(chosenReference is null ? "" : $" (Ref: {chosenReference})")}" : "");
+                AccountingPosting.AddPostedVoucher(db, "Sales Return", now, narration, $"DIAGNOSTIC-RETURN:{header.ID}", userId, returnLines.ToArray());
+                // Cash drawer: only cash actually handed back at an OPD counter (IPD memos never enter the drawer).
+                if (refund > 0 && !isIpd && AccountingSetup.IsCashMethod(chosenMethod))
+                    db.CentralCashCollections.Add(new CentralCashCollection { Amount = -refund, ModuleFlag = AccountingPosting.ModuleFlags.Diagnostic, HeadID = AccountingPosting.ModuleFlags.Diagnostic, EnteredBy = userId, TransDate = now, TransDateCL = now, ReferenceID = source.ID });
                 await db.SaveChangesAsync();
                 // returned tests no longer earn the referring doctor a commission
                 await AccountingSetup.ResyncDiagnosticCommissionForMemoAsync(db, source.ID, userId);
                 await db.SaveChangesAsync();
                 return (Header: header, Adjustment: adjustment, Refund: refund);
             }, IsolationLevel.Serializable);
+        }
+        catch (Exception ex)
+        {
+            Fail(ex.GetBaseException().Message);
+            saving = false;
+            return;
+        }
 
-            savedReturn = result.Header;
-            priorAdjustment += result.Adjustment;
-            priorRefund += result.Refund;
-            Success(I18n.T($"Return voucher #{result.Header.ID} posted successfully."));
+        // Committed. From here on nothing may report the return as failed.
+        savedReturn = result.Header;
+        lines = selected; // the voucher shows only what was returned
+        priorAdjustment += result.Adjustment;
+        priorRefund += result.Refund;
+        overrideReason = "";
+        Success(result.Refund > 0
+            ? I18n.T($"Return voucher #{result.Header.ID} posted. Refund {I18n.FormatCurrency(result.Refund)} via {result.Header.RefundMethod}.")
+            : I18n.T($"Return voucher #{result.Header.ID} posted successfully."));
+        saving = false;
+        try
+        {
             await using var refreshDb = await DbFactory.CreateDbContextAsync();
             await LoadRecentReturnsAsync(refreshDb);
             recentBills = await refreshDb.EmergencyMemos.AsNoTracking().Where(x => x.ModuleID == 2).OrderByDescending(x => x.ID).Take(8).ToListAsync();
         }
-        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
-        finally { saving = false; }
+        catch (Exception ex)
+        {
+            Info(I18n.T($"Return voucher #{result.Header.ID} was posted, but the recent list could not be refreshed: {ex.GetBaseException().Message}"));
+        }
     }
 
-    private async Task OpenReturnAsync(long id)
+    /// <summary>Total received on a memo through later due receipts (DIAG-DUE:{memoId}:yyyyMMddHHmmss), not cancelled.</summary>
+    private static async Task<decimal> DueReceiptsTotalAsync(HpmDbContext db, long memoId)
+    {
+        var prefix = $"DIAG-DUE:{memoId}:";
+        return await db.AccountVoucherLines.AsNoTracking()
+            .Where(l => l.Voucher!.Reference!.StartsWith(prefix) && l.Voucher.IsPosted && l.Voucher.Status != "Cancelled"
+                        && l.AccountID == AccountingPosting.PatientReceivable)
+            .SumAsync(l => (decimal?)(l.Credit - l.Debit)) ?? 0;
+    }
+
+    /// <summary>Opens a saved return voucher; reports errors on screen instead of breaking the circuit.</summary>
+    private async Task<bool> OpenReturnAsync(long id)
+    {
+        try
+        {
+            await LoadReturnCoreAsync(id);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Fail(ex.GetBaseException().Message);
+            return false;
+        }
+    }
+
+    private async Task LoadReturnCoreAsync(long id)
     {
         await using var db = await DbFactory.CreateDbContextAsync();
-        savedReturn = await db.DiagnosticCashMemoReturns.AsNoTracking().Include(x => x.Items).SingleAsync(x => x.ID == id);
-        memo = await db.EmergencyMemos.AsNoTracking().Include(x => x.Items).SingleAsync(x => x.ID == savedReturn.MemoID);
+        var loadedReturn = await db.DiagnosticCashMemoReturns.AsNoTracking().Include(x => x.Items).SingleAsync(x => x.ID == id);
+        var loadedMemo = await db.EmergencyMemos.AsNoTracking().Include(x => x.Items).SingleAsync(x => x.ID == loadedReturn.MemoID);
+        memoSearchCts?.Cancel();
+        searchingMemos = false;
+        showPostConfirmation = false;
+        savedReturn = loadedReturn;
+        memo = loadedMemo;
         memoLookup = memo.ID.ToString();
         reason = savedReturn.Reason;
         refundMethod = savedReturn.RefundMethod ?? "Cash";
         refundReference = savedReturn.RefundReference ?? "";
         refundReceivedBy = savedReturn.RefundReceivedBy ?? "";
-        lines = savedReturn.Items.Select(x => new ReturnLine(memo.Items.Single(i => i.ID == x.CashMemoItemID), x.Quantity, false, "", true) { Selected = true, Quantity = x.Quantity }).ToList();
+        overrideReason = "";
+        memoMatches = [];
+        highlightedMatch = -1;
+        lines = savedReturn.Items.Select(x => new ReturnLine(memo.Items.Single(i => i.ID == x.CashMemoItemID), x.Quantity, false, false, "", true) { Selected = true, Quantity = x.Quantity }).ToList();
         originalGross = memo.Items.Sum(x => x.Rate * x.Quantity);
         originalNet = Math.Max(0, memo.Total - memo.Discount);
         priorAdjustment = await db.DiagnosticCashMemoReturns.Where(x => x.MemoID == memo.ID && x.ID < id && x.Status == "Posted").SumAsync(x => (decimal?)x.AdjustmentAmount) ?? 0;
@@ -1299,9 +1592,10 @@
         var cancellationReason = voidReason.Trim();
         showVoidConfirmation = false;
         saving = true;
+        var returnId = savedReturn.ID;
         try
         {
-            var returnId = savedReturn.ID;
+            var userId = await CurrentUserIdAsync();
             await ResilientTransaction.ExecuteAsync<bool>(DbFactory, async db =>
             {
                 var entity = await db.DiagnosticCashMemoReturns.Include(x => x.Items).SingleAsync(x => x.ID == returnId);
@@ -1309,7 +1603,6 @@
                 if (await db.DiagnosticCashMemoReturns.AnyAsync(x => x.MemoID == entity.MemoID && x.Status == "Posted" && x.ID > entity.ID))
                     throw new InvalidOperationException("Void the latest active return voucher for this memo first.");
 
-                var userId = await CurrentUserIdAsync();
                 var now = DateTime.Now;
                 var source = await db.EmergencyMemos.Include(x => x.Items).SingleAsync(x => x.ID == entity.MemoID);
                 if (source.PatientType == "2" && !string.IsNullOrWhiteSpace(source.RegNo))
@@ -1360,8 +1653,17 @@
                     }
                 }
 
+                // Put cash back in the drawer only if this return actually took cash out of it (cash refund at an
+                // OPD counter). Bank/MFS refunds and IPD memos never wrote a drawer row. The refund row was written
+                // with the return's own timestamp, which identifies it (also for returns posted before this fix).
                 if (entity.RefundAmount > 0)
-                    db.CentralCashCollections.Add(new CentralCashCollection { Amount = entity.RefundAmount, ModuleFlag = 12, HeadID = 12, EnteredBy = userId, TransDate = now, TransDateCL = now, ReferenceID = source.ID });
+                {
+                    var drawerRowExists = await db.CentralCashCollections.AnyAsync(x =>
+                        x.ModuleFlag == AccountingPosting.ModuleFlags.Diagnostic && x.ReferenceID == source.ID
+                        && x.Amount == -entity.RefundAmount && x.TransDate == entity.TransDate);
+                    if (drawerRowExists)
+                        db.CentralCashCollections.Add(new CentralCashCollection { Amount = entity.RefundAmount, ModuleFlag = AccountingPosting.ModuleFlags.Diagnostic, HeadID = AccountingPosting.ModuleFlags.Diagnostic, EnteredBy = userId, TransDate = now, TransDateCL = now, ReferenceID = source.ID });
+                }
 
                 entity.Status = "Cancelled";
                 entity.CancelledBy = userId;
@@ -1373,18 +1675,47 @@
                 await db.SaveChangesAsync();
                 return true;
             }, IsolationLevel.Serializable);
+        }
+        catch (Exception ex)
+        {
+            Fail(ex.GetBaseException().Message);
+            saving = false;
+            return;
+        }
 
-            Success(I18n.T($"Return voucher #{returnId} was voided with a complete reversal."));
-            await OpenReturnAsync(returnId);
+        // Committed: a refresh problem must not be reported as a failed void.
+        saving = false;
+        var reopened = await OpenReturnAsync(returnId);
+        try
+        {
             await using var refreshDb = await DbFactory.CreateDbContextAsync();
             await LoadRecentReturnsAsync(refreshDb);
         }
-        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
-        finally { saving = false; }
+        catch (Exception ex)
+        {
+            Info(I18n.T($"Return voucher #{returnId} was voided, but the recent list could not be refreshed: {ex.GetBaseException().Message}"));
+            return;
+        }
+        if (reopened) Success(I18n.T($"Return voucher #{returnId} was voided with a complete reversal."));
+        else Info(I18n.T($"Return voucher #{returnId} was voided, but it could not be reopened on screen. Use the Recent Returns list."));
     }
 
-    private async Task<int> CurrentUserIdAsync() { var user = (await AuthStateProvider.GetAuthenticationStateAsync()).User; return int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 1; }
-    private Task PrintAsync() => JS.InvokeVoidAsync("hpm.printElement", "diagnostic-return-print").AsTask();
+    private async Task<int> CurrentUserIdAsync()
+    {
+        var user = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        if (int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var id) && id > 0) return id;
+        throw new InvalidOperationException("Your login session has no valid user ID. Please sign in again before posting.");
+    }
+
+    private async Task PrintAsync()
+    {
+        try
+        {
+            if (savedReturn is null || memo is null) { Fail(I18n.T("Open a return voucher before printing.")); return; }
+            await JS.InvokeVoidAsync("hpm.printElement", "diagnostic-return-print");
+        }
+        catch (Exception ex) { Fail(I18n.T("Printing failed") + ": " + ex.GetBaseException().Message); }
+    }
     private string ServiceName(int id) => services.FirstOrDefault(x => x.ID == id)?.Name ?? "—";
     private void Reset()
     {
@@ -1401,6 +1732,8 @@
         refundReference = "";
         refundReceivedBy = "";
         voidReason = "";
+        overrideReason = "";
+        highlightedMatch = -1;
         lines = [];
         message = "";
         originalGross = originalNet = priorAdjustment = priorRefund = 0;
@@ -1409,6 +1742,7 @@
 
     private void Success(string text) { messageClass = "success"; message = text; }
     private void Fail(string text) { messageClass = "danger"; message = text; }
+    private void Info(string text) { messageClass = "info"; message = text; }
 
     public void Dispose()
     {
@@ -1424,17 +1758,22 @@
         public bool Selected { get; set; }
         public int Quantity { get; set; }
         public bool IsReported { get; }
+        public bool HasEnteredResult { get; }
         public string SampleStatus { get; }
+        public bool IsInLab => InLabSampleStatuses.Contains(SampleStatus);
+        /// <summary>Returnable only by an administrator who records a reason.</summary>
+        public bool NeedsAdminOverride => Remaining > 0 && !IsReported && (IsInLab || HasEnteredResult);
         public bool CanReturn { get; }
         public string BlockReason { get; }
 
-        public ReturnLine(CashMemoSubDInvestigation item, int remaining, bool isReported, string sampleStatus, bool isAdmin)
+        public ReturnLine(CashMemoSubDInvestigation item, int remaining, bool isReported, bool hasEnteredResult, string sampleStatus, bool isAdmin)
         {
             Item = item;
             Remaining = remaining;
             Quantity = remaining > 0 ? remaining : 0;
             IsReported = isReported;
-            SampleStatus = sampleStatus;
+            HasEnteredResult = hasEnteredResult;
+            SampleStatus = sampleStatus ?? "";
 
             if (remaining <= 0)
             {
@@ -1446,7 +1785,12 @@
                 CanReturn = false;
                 BlockReason = "Report Verified";
             }
-            else if (!isAdmin && (sampleStatus is "Collected" or "Received" or "Scheduled" or "InProcess" or "Completed"))
+            else if (!isAdmin && hasEnteredResult)
+            {
+                CanReturn = false;
+                BlockReason = "Result Entered";
+            }
+            else if (!isAdmin && IsInLab)
             {
                 CanReturn = false;
                 BlockReason = "In Lab Processing";

@@ -13,7 +13,8 @@
 
 <div class="patient-classic-fit">
     <div class="patient-classic-card">
-        <EditForm @key="editor.ID" Model="editor" OnValidSubmit="SaveAsync">
+        @* Save runs only from the Save button (type="button"); Enter in any field must never submit/create a patient. *@
+        <EditForm @key="editor.ID" Model="editor" OnSubmit="IgnoreImplicitSubmit" Context="formContext">
             <DataAnnotationsValidator />
 
             <div class="patient-sketch-layout">
@@ -426,20 +427,21 @@
                 <div class="sketch-footer-status">
                     @if (!string.IsNullOrWhiteSpace(message))
                     {
-                        <div class="inline-status @messageClass">
-                            @if (messageClass == "success")
-                            {
-                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
-                            }
-                            else
-                            {
-                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
-                            }
-                            <span class="status-msg-text">@message</span>
-                            @if (editor.ID > 0)
-                            {
-                                <span class="status-reg-datetime">| Reg: <strong>@editor.TransDate.ToString("dd-MMM-yyyy hh:mm tt")</strong></span>
-                            }
+                        <div class="tk-footer-msg @(messageClass == "success" ? "tk-footer-msg-success" : messageClass == "info" ? "tk-footer-msg-info" : "tk-footer-msg-danger")" role="status" aria-live="polite">
+                            <span class="tk-footer-msg-icon">@(messageClass == "success" ? "✓" : messageClass == "info" ? "ℹ" : "⚠")</span>
+                            <span>
+                                @message
+                                @if (editor.ID > 0)
+                                {
+                                    <span class="status-reg-datetime">| Reg: <strong>@editor.TransDate.ToString("dd-MMM-yyyy hh:mm tt")</strong></span>
+                                }
+                                @if (editor.ID <= 0 && messageClass == "success" && !string.IsNullOrWhiteSpace(lastSavedPatientId))
+                                {
+                                    <button type="button" class="btn btn-outline-primary btn-print-card" tabindex="-1" style="margin-left:8px;" @onclick="OpenLastSavedCardAsync" title="@I18n.T("Print / Export Patient Card (Ctrl+P)")">
+                                        @I18n.T("Print Card") (@lastSavedPatientId)
+                                    </button>
+                                }
+                            </span>
                         </div>
                     }
                 </div>
@@ -448,8 +450,9 @@
                     <!-- Dynamic Save / Update Button (Tab 26) -->
                     <button id="btn-save-profile" 
                             class="btn @(editor.ID > 0 ? "btn-update-action" : "btn-save-update")" 
-                            type="submit" 
-                            tabindex="26" 
+                            type="button"
+                            tabindex="26"
+                            @onclick="() => SubmitAsync(formContext)"
                             @onkeydown="HandleSaveButtonKeyDown"
                             disabled="@saving">
                         @if (saving)
@@ -1131,6 +1134,12 @@
     private int? ageMonths;
     private int? ageDays;
 
+    // Last newly-registered patient (form is reset after create; this keeps "Print card" reachable).
+    private string? lastSavedPatientId;
+    // Snapshot of the form as last loaded/saved/cleared, used to detect unsaved typing before Esc wipes it.
+    private string cleanSnapshot = string.Empty;
+    private string? focusAfterRenderId;
+
     // Live suggestion lists
     private List<Registration> idSuggestions = new();
     private bool showIdSuggestions = false;
@@ -1269,6 +1278,7 @@
     {
         I18n.OnLanguageChanged += HandleLanguageChanged;
         CalculateAgeFromDob(editor.DateOfBirth);
+        cleanSnapshot = FormSnapshot();
         return Task.CompletedTask;
     }
 
@@ -1285,6 +1295,16 @@
             {
                 // Defensive guard against circuit interruption or JS loading delay
             }
+        }
+
+        if (focusAfterRenderId is { } focusId)
+        {
+            focusAfterRenderId = null;
+            try
+            {
+                await JS.InvokeVoidAsync("hpm.focusElementById", focusId);
+            }
+            catch { }
         }
 
         if (showIdSuggestions)
@@ -1325,6 +1345,11 @@
                     showCardPreview = true;
                     await InvokeAsync(StateHasChanged);
                 }
+                else if (!string.IsNullOrWhiteSpace(lastSavedPatientId))
+                {
+                    await OpenLastSavedCardAsync();
+                    await InvokeAsync(StateHasChanged);
+                }
                 else
                 {
                     messageClass = "danger";
@@ -1354,18 +1379,47 @@
                 break;
 
             case "clear":
-                if (showCardPreview)
+                // Esc closes the top-most popup first; it only clears the form when nothing is open.
+                if (showWebcamModal)
                 {
-                    showCardPreview = false;
+                    await CloseWebcamModal();
                     await InvokeAsync(StateHasChanged);
                     break;
                 }
-                CancelPatientAction();
-                showDependencyModal = false;
-                dependencyMessage = string.Empty;
+                if (showCardPreview || showWristbandPreview)
+                {
+                    showCardPreview = false;
+                    showWristbandPreview = false;
+                    await InvokeAsync(StateHasChanged);
+                    break;
+                }
+                if (pendingDependency is not null || confirmingProfileDeletion)
+                {
+                    CancelPatientAction();
+                    await InvokeAsync(StateHasChanged);
+                    break;
+                }
+                if (showDependencyModal)
+                {
+                    CloseDependencyModal();
+                    await InvokeAsync(StateHasChanged);
+                    break;
+                }
+                if (showIdSuggestions || showPhoneSuggestions)
+                {
+                    showIdSuggestions = false;
+                    showPhoneSuggestions = false;
+                    await InvokeAsync(StateHasChanged);
+                    break;
+                }
+                if (HasUnsavedInput()
+                    && !await JS.InvokeAsync<bool>("hpm.confirm", "Clear the form? The details you typed have not been saved and will be lost."))
+                {
+                    break;
+                }
                 Reset();
+                focusAfterRenderId = "input-patient-id";
                 await InvokeAsync(StateHasChanged);
-                await JS.InvokeVoidAsync("hpm.focusElementById", "input-patient-id");
                 break;
         }
     }
@@ -1416,7 +1470,23 @@
                 ageDays = value.HasValue ? Math.Clamp(value.Value, 0, 30) : null;
                 break;
         }
+        // Registration has no Age column, so a typed age is kept as an approximate date of birth.
+        editor.DateOfBirth = DobFromTypedAge();
     }
+
+    private bool HasTypedAge() => (ageYears ?? 0) > 0 || (ageMonths ?? 0) > 0 || (ageDays ?? 0) > 0;
+
+    private DateTime? DobFromTypedAge() => HasTypedAge()
+        ? DateTime.Today.AddYears(-(ageYears ?? 0)).AddMonths(-(ageMonths ?? 0)).AddDays(-(ageDays ?? 0))
+        : null;
+
+    private string FormSnapshot() => string.Join("\u001f",
+        editor.Name, editor.Contact, editor.Sex, editor.BloodGroup, editor.DateOfBirth?.ToString("yyyy-MM-dd"),
+        ageYears, ageMonths, ageDays, editor.Weight, editor.Email, editor.FatherName, editor.MotherName,
+        editor.CareOf, editor.Occupation, editor.PresentVillage, editor.PresentPO, editor.PresentPS, editor.PresentDistrict,
+        editor.PermanentVillage, editor.PermanentPO, editor.PermanentPS, editor.PermanentDistrict, editor.PhotoData);
+
+    private bool HasUnsavedInput() => FormSnapshot() != cleanSnapshot;
 
     private void OnSameAddressCheckboxChanged(ChangeEventArgs e)
     {
@@ -1717,10 +1787,8 @@
         }
         else if (e.Key == "Escape")
         {
+            // Form clearing (with confirmation) is handled by the page-level Esc shortcut.
             showIdSuggestions = false;
-            idInput = string.Empty;
-            if (editor.ID > 0) Reset();
-            message = string.Empty;
         }
         else if (e.Key == "Enter")
         {
@@ -1737,10 +1805,8 @@
         }
         else if (e.Key == "Escape")
         {
+            // Form clearing (with confirmation) is handled by the page-level Esc shortcut.
             showPhoneSuggestions = false;
-            editor.Contact = string.Empty;
-            if (editor.ID > 0) Reset();
-            message = string.Empty;
         }
         else if (e.Key == "Enter")
         {
@@ -1763,6 +1829,12 @@
         showIdSuggestions = false;
         if (string.IsNullOrWhiteSpace(idInput) || idInput.Trim().Equals("AUTO", StringComparison.OrdinalIgnoreCase))
         {
+            if (HasUnsavedInput())
+            {
+                messageClass = "info";
+                message = "Type a Patient ID to search. The form has unsaved details - press Esc if you want to clear it.";
+                return;
+            }
             Reset();
             return;
         }
@@ -1796,25 +1868,40 @@
                     .FirstOrDefaultAsync(x => x.PatientID == stripped);
             }
 
-            // 2. Direct lookup on numeric ID
-            if (patient == null && long.TryParse(term, out var numId))
-            {
-                patient = await db.Registrations.AsNoTracking()
-                    .FirstOrDefaultAsync(x => x.ID == numId);
-            }
-
-            // 3. Direct lookup on Contact Mobile
-            if (patient == null)
-            {
-                patient = await db.Registrations.AsNoTracking()
-                    .FirstOrDefaultAsync(x => x.Contact == term);
-            }
-
             if (patient != null)
             {
                 Select(patient);
                 messageClass = "success";
                 message = $"Loaded patient {patient.PatientID} - {patient.Name}";
+                return;
+            }
+
+            // 2. No exact ID: exact mobile matches, then partial ID / mobile / name matches.
+            //    Load only when exactly one patient matches; otherwise make the user pick.
+            var matches = await db.Registrations.AsNoTracking()
+                .Where(x => x.Contact == term)
+                .OrderByDescending(x => x.ID)
+                .SelectWithoutPhoto()
+                .Take(50)
+                .ToListAsync();
+            var fromPartialSearch = false;
+            if (matches.Count == 0)
+            {
+                matches = await BuildPatientQuery(db, term).Take(patientPageSize).ToListAsync();
+                fromPartialSearch = true;
+            }
+
+            if (matches.Count == 1)
+            {
+                await SelectSuggestion(matches[0]);
+            }
+            else if (matches.Count > 1)
+            {
+                idSuggestions = matches;
+                hasMorePatientIdSuggestions = fromPartialSearch && matches.Count >= patientPageSize;
+                showIdSuggestions = true;
+                messageClass = "info";
+                message = $"More than one patient matches '{term}'. Pick the correct patient from the list.";
             }
             else
             {
@@ -1837,25 +1924,36 @@
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
-            var patient = await db.Registrations.AsNoTracking()
+            var matches = await db.Registrations.AsNoTracking()
                 .Where(x => x.Contact == phone)
                 .OrderByDescending(x => x.ID)
-                .FirstOrDefaultAsync();
+                .SelectWithoutPhoto()
+                .Take(50)
+                .ToListAsync();
 
-            if (patient == null && phone.StartsWith("0") && phone.Length == 11)
+            if (matches.Count == 0 && phone.StartsWith("0") && phone.Length == 11)
             {
                 var noZero = phone.Substring(1);
-                patient = await db.Registrations.AsNoTracking()
+                matches = await db.Registrations.AsNoTracking()
                     .Where(x => x.Contact != null && x.Contact.EndsWith(noZero))
                     .OrderByDescending(x => x.ID)
-                    .FirstOrDefaultAsync();
+                    .SelectWithoutPhoto()
+                    .Take(50)
+                    .ToListAsync();
             }
 
-            if (patient != null)
+            if (matches.Count == 1)
             {
-                Select(patient);
-                messageClass = "success";
-                message = $"Loaded patient {patient.PatientID} - {patient.Name}";
+                await SelectSuggestion(matches[0]);
+            }
+            else if (matches.Count > 1)
+            {
+                // A phone shared by family members: never auto-pick one of them.
+                phoneSuggestions = matches;
+                hasMorePhoneSuggestions = false;
+                showPhoneSuggestions = true;
+                messageClass = "info";
+                message = $"{matches.Count} patients use mobile '{phone}'. Pick the correct patient from the list, or keep typing to register a new one.";
             }
             else
             {
@@ -1913,14 +2011,46 @@
             editor.PermanentPS = editor.PresentPS;
             editor.PermanentDistrict = editor.PresentDistrict;
         }
+        cleanSnapshot = FormSnapshot();
+    }
+
+    private Task IgnoreImplicitSubmit() => Task.CompletedTask;
+
+    private async Task SubmitAsync(EditContext formContext)
+    {
+        if (saving) return;
+
+        var problems = new List<string>();
+        if (string.IsNullOrWhiteSpace(editor.Name)) problems.Add("Enter the patient's name");
+        if (string.IsNullOrWhiteSpace(editor.Sex)) problems.Add("Select the patient's sex");
+        if (!editor.DateOfBirth.HasValue && !HasTypedAge()) problems.Add("Enter age or date of birth");
+        if (problems.Count == 0 && !formContext.Validate())
+        {
+            problems.AddRange(formContext.GetValidationMessages().Distinct());
+        }
+
+        if (problems.Count > 0)
+        {
+            messageClass = "danger";
+            message = "Not saved: " + string.Join(" • ", problems) + ".";
+            return;
+        }
+
+        await SaveAsync();
     }
 
     private async Task SaveAsync()
     {
+        if (saving) return;
         saving = true;
         message = string.Empty;
+        var isNew = editor.ID <= 0;
         try
         {
+            editor.DateOfBirth ??= DobFromTypedAge();
+            if (!editor.DateOfBirth.HasValue)
+                throw new InvalidOperationException("Enter age or date of birth.");
+
             editor.Name = ToTitleCase(editor.Name?.Trim());
             editor.FatherName = ToTitleCase(editor.FatherName?.Trim());
             editor.MotherName = ToTitleCase(editor.MotherName?.Trim());
@@ -1947,17 +2077,27 @@
                 editor.PermanentDistrict = ToTitleCase(editor.PermanentDistrict?.Trim());
             }
 
-            if (editor.ID <= 0)
+            if (isNew)
             {
                 await CreatePatientAsync();
+
+                // Start a fresh NEW form so the next patient can't overwrite this record.
+                var savedId = editor.PatientID;
+                var savedName = editor.Name;
+                Reset();
+                PatientSelection.Select(savedId); // keep the new patient selected for other pages (Reset clears it)
+                lastSavedPatientId = savedId;
+                focusAfterRenderId = "input-patient-id";
+                messageClass = "success";
+                message = $"Patient {savedId} saved ({savedName}). Form cleared for the next patient.";
             }
             else
             {
                 await UpdatePatientAsync();
+                cleanSnapshot = FormSnapshot();
+                messageClass = "success";
+                message = $"Patient profile {editor.PatientID} updated successfully.";
             }
-
-            messageClass = "success";
-            message = $"Patient profile {editor.PatientID} saved successfully.";
         }
         catch (Exception ex)
         {
@@ -2093,6 +2233,40 @@
         showWristbandPreview = false;
         CalculateAgeFromDob(editor.DateOfBirth);
         message = string.Empty;
+        lastSavedPatientId = null;
+        cleanSnapshot = FormSnapshot();
+    }
+
+    private async Task OpenLastSavedCardAsync()
+    {
+        if (string.IsNullOrWhiteSpace(lastSavedPatientId)) return;
+        if (HasUnsavedInput()
+            && !await JS.InvokeAsync<bool>("hpm.confirm", "Open the card of the last saved patient? The details you typed for the new patient will be lost."))
+        {
+            return;
+        }
+
+        try
+        {
+            var patientId = lastSavedPatientId;
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var patient = await db.Registrations.AsNoTracking().FirstOrDefaultAsync(x => x.PatientID == patientId);
+            if (patient is null)
+            {
+                messageClass = "danger";
+                message = $"Patient {patientId} was not found.";
+                return;
+            }
+            Select(patient);
+            messageClass = "success";
+            message = $"Loaded patient {patient.PatientID} - {patient.Name}";
+            showCardPreview = true;
+        }
+        catch (Exception ex)
+        {
+            messageClass = "danger";
+            message = $"Could not open patient card: {ex.GetBaseException().Message}";
+        }
     }
 
     private static Registration NewPatient() => new() { PatientID = "AUTO", DateOfBirth = null, TransDate = DateTime.Now };

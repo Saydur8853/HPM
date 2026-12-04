@@ -110,6 +110,8 @@ public static class AccountingPosting
             throw new InvalidOperationException("Only an approved voucher can be reversed.");
         if (original.Status == "Cancelled")
             throw new InvalidOperationException("This voucher is already cancelled.");
+        if (original.VoucherType == "Reversal" || original.ReversalOfVoucherID != null)
+            throw new InvalidOperationException("A reversal voucher cannot itself be reversed.");
         if (string.IsNullOrWhiteSpace(reason))
             throw new InvalidOperationException("A cancellation reason is required.");
         if (await db.AccountVouchers.AnyAsync(x => x.ReversalOfVoucherID == original.ID))

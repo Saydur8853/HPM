@@ -16,13 +16,13 @@
     </div>
 
     <div class="pharm-tab-pills">
-        <button type="button" class="pharm-tab-pill @(activeScreenTab == "movement" && adjustmentType == "Inter-Store Transfer" ? "active" : "")" @onclick='() => SwitchMode("Inter-Store Transfer")'>
+        <button type="button" class="pharm-tab-pill @(activeScreenTab == "movement" && adjustmentType == "Inter-Store Transfer" ? "active" : "")" @onclick='() => SwitchModeAsync("Inter-Store Transfer")'>
             @I18n.T("Store Transfer")
         </button>
-        <button type="button" class="pharm-tab-pill @(activeScreenTab == "movement" && adjustmentType == "Issue to Department" ? "active" : "")" @onclick='() => SwitchMode("Issue to Department")'>
+        <button type="button" class="pharm-tab-pill @(activeScreenTab == "movement" && adjustmentType == "Issue to Department" ? "active" : "")" @onclick='() => SwitchModeAsync("Issue to Department")'>
             @I18n.T("Ward / Dept Issue")
         </button>
-        <button type="button" class="pharm-tab-pill @(activeScreenTab == "movement" && (adjustmentType == "Count Correction" || adjustmentType.Contains("Disposal")) ? "active" : "")" @onclick='() => SwitchMode("Count Correction")'>
+        <button type="button" class="pharm-tab-pill @(activeScreenTab == "movement" && (adjustmentType == "Count Correction" || adjustmentType.Contains("Disposal")) ? "active" : "")" @onclick='() => SwitchModeAsync("Count Correction")'>
             @I18n.T("Count & Disposal")
         </button>
         <button type="button" class="pharm-tab-pill @(activeScreenTab == "audit" ? "active" : "")" @onclick='() => activeScreenTab = "audit"'>
@@ -32,11 +32,11 @@
 
     <div style="display:flex; gap:6px; align-items:center;">
         <NavLink class="btn btn-ghost btn-sm" href="/pharmacy/stock">&larr; @I18n.T("Stock & Expiry")</NavLink>
-        <button class="btn btn-secondary btn-sm" @onclick="Reset">@I18n.T("New Entry")</button>
+        <button class="btn btn-secondary btn-sm" @onclick="NewEntryAsync">@I18n.T("New Entry")</button>
     </div>
 </div>
 
-@if (!string.IsNullOrWhiteSpace(message))
+@if (activeScreenTab == "audit" && !string.IsNullOrWhiteSpace(message))
 {
     <div class="alert @messageClass" style="margin-bottom:12px;">@message</div>
 }
@@ -58,7 +58,7 @@
             <div class="form-grid">
                 <label>
                     <span>@I18n.T("From Store") *</span>
-                    <select @bind="storeId" @bind:after="SelectionContextChanged" disabled="@(savedAdjustment != null)">
+                    <select @bind="storeId" @bind:after="SelectionContextChanged" disabled="@(savedAdjustment != null || lines.Count > 0)" title="@(lines.Count > 0 ? I18n.T("Remove the added lines to change the store.") : "")">
                         @foreach (var x in stores.Where(x => x.IsActive))
                         {
                             <option value="@x.ID">@x.Name</option>
@@ -96,7 +96,7 @@
                 {
                     <label>
                         <span>@I18n.T("Action Type") *</span>
-                        <select @bind="adjustmentType" @bind:after="SelectionContextChanged" disabled="@(savedAdjustment != null)">
+                        <select @bind="adjustmentType" @bind:after="SelectionContextChanged" disabled="@(savedAdjustment != null || lines.Count > 0)" title="@(lines.Count > 0 ? I18n.T("Remove the added lines to change the action type.") : "")">
                             <option value="Count Correction">@I18n.T("Physical Count Correction")</option>
                             <option value="Damaged Disposal">@I18n.T("Damaged Disposal")</option>
                             <option value="Expired Disposal">@I18n.T("Expired Disposal")</option>
@@ -106,7 +106,7 @@
 
                 <label class="span-2">
                     <span>@I18n.T("Note / Reason") *</span>
-                    <input type="text" @bind="reason" maxlength="500" placeholder="@I18n.T("Purpose or reference note...")" disabled="@(savedAdjustment != null)" />
+                    <input type="text" @bind="reason" maxlength="400" placeholder="@I18n.T("Purpose or reference note...")" disabled="@(savedAdjustment != null)" />
                 </label>
             </div>
 
@@ -117,15 +117,21 @@
                         <span style="font-size:12px; font-weight:600; color:#334155; display:block; margin-bottom:4px;">@I18n.T("Search Medicine Batch") *</span>
                         <input type="text"
                                placeholder="@I18n.T("Type medicine or batch #...")"
+                               autocomplete="off"
                                @bind="batchSearchQuery"
                                @bind:event="oninput"
-                               @onfocus="() => showBatchDropdown = true" />
+                               @bind:after="BatchSearchChanged"
+                               @onkeydown="BatchKeyDown"
+                               @onfocus="() => showBatchDropdown = true"
+                               @onblur="() => showBatchDropdown = false" />
                         @if (showBatchDropdown && FilteredAvailableStocks.Any())
                         {
+                            var batchIndex = 0;
                             <div class="pos-med-dropdown" style="z-index:130;">
                                 @foreach (var b in FilteredAvailableStocks)
                                 {
-                                    <div class="pos-med-item" @onmousedown:preventDefault @onclick="() => SelectBatch(b)">
+                                    var rowIndex = batchIndex++;
+                                    <div class="pos-med-item @(rowIndex == batchHighlight ? "highlighted" : "")" @onmousedown:preventDefault @onclick="() => SelectBatch(b)">
                                         <div>
                                             <div class="pos-med-name">@MedicineName(b.ServiceID)</div>
                                             <div class="pos-med-sub">Batch: <b>@(b.BatchNo ?? "—")</b> &bull; Exp: @(b.ExpireDate?.ToString("dd MMM yyyy") ?? "—")</div>
@@ -142,7 +148,7 @@
                     </label>
                     <label>
                         <span>@LocalizedInputLabel *</span>
-                        <InputNumber @bind-Value="enteredQuantity" />
+                        <InputNumber @bind-Value="enteredQuantity" min="@(adjustmentType == "Count Correction" ? "0" : "1")" />
                     </label>
                     <div>
                         <button class="btn btn-secondary" type="button" @onclick="AddLine">+ @I18n.T("Add")</button>
@@ -180,7 +186,7 @@
                                 <td style="text-align:right;">
                                     @if (savedAdjustment == null)
                                     {
-                                        <button class="icon-btn" type="button" @onclick="() => lines.RemoveAt(index)">✕</button>
+                                        <button class="icon-btn" type="button" title="@I18n.T("Remove line")" aria-label="@I18n.T("Remove line")" @onclick="() => lines.RemoveAt(index)">✕ @I18n.T("Remove")</button>
                                     }
                                 </td>
                             </tr>
@@ -190,6 +196,13 @@
             </div>
 
             <div class="form-actions">
+                @if (!string.IsNullOrWhiteSpace(message))
+                {
+                    <div class="tk-footer-msg tk-footer-msg-@messageClass" role="status" aria-live="polite" style="margin-right:auto; min-width:0;">
+                        <span class="tk-footer-msg-icon">@(messageClass == "danger" ? "⚠" : messageClass == "success" ? "✓" : "ℹ")</span>
+                        <span>@message</span>
+                    </div>
+                }
                 @if (savedAdjustment == null)
                 {
                     <button class="btn btn-primary" @onclick="() => PostAsync(false)" disabled="@isSaving">
@@ -202,7 +215,7 @@
                 else
                 {
                     <button class="btn btn-primary" @onclick="PrintAdjustmentAsync">@I18n.T("Print A4 Voucher")</button>
-                    <button class="btn btn-secondary" @onclick="Reset">@I18n.T("New Entry")</button>
+                    <button class="btn btn-secondary" @onclick="NewEntryAsync">@I18n.T("New Entry")</button>
                 }
             </div>
         </div>
@@ -347,6 +360,11 @@ else
     [SupplyParameterFromQuery(Name = "view")]
     public string? ViewMode { get; set; }
 
+    private const string TransferMode = "Inter-Store Transfer";
+    private const string IssueMode = "Issue to Department";
+    private const string CountMode = "Count Correction";
+    private const string TransferInType = "Transfer In";
+
     private List<Service> medicines = [];
     private List<MedicineStore> stores = [];
     private List<MedicineStoreBalance> stocks = [];
@@ -359,14 +377,15 @@ else
 
     private string activeScreenTab = "movement";
     private int storeId = 1, targetStoreId, departmentId, stockId;
-    private string adjustmentType = "Inter-Store Transfer", reason = "Inter-Store Stock Transfer", search = "", message = "", messageClass = "success";
+    private string adjustmentType = TransferMode, reason = "Inter-Store Stock Transfer", search = "", message = "", messageClass = "success";
     private string batchSearchQuery = "";
     private bool showBatchDropdown;
+    private int batchHighlight = -1;
     private decimal enteredQuantity = 1, selectedBalance;
     private bool isSaving;
 
     private IEnumerable<MedicineStoreBalance> FilteredAvailableStocks => stocks
-        .Where(x => x.MedicineStoreID == storeId && (adjustmentType == "Count Correction" || x.Balance > 0))
+        .Where(x => x.MedicineStoreID == storeId && (adjustmentType == CountMode || x.Balance > 0))
         .Where(x => string.IsNullOrWhiteSpace(batchSearchQuery)
             || MedicineName(x.ServiceID).Contains(batchSearchQuery.Trim(), StringComparison.OrdinalIgnoreCase)
             || (x.BatchNo?.Contains(batchSearchQuery.Trim(), StringComparison.OrdinalIgnoreCase) ?? false))
@@ -376,13 +395,13 @@ else
 
     private string LocalizedInputLabel => adjustmentType switch
     {
-        "Count Correction" => I18n.T("Actual Count"),
-        "Inter-Store Transfer" => I18n.T("Transfer Qty"),
-        "Issue to Department" => I18n.T("Issue Qty"),
+        CountMode => I18n.T("Actual Count"),
+        TransferMode => I18n.T("Transfer Qty"),
+        IssueMode => I18n.T("Issue Qty"),
         _ => I18n.T("Dispose Qty")
     };
 
-    private decimal CalculatedChange => adjustmentType == "Count Correction" ? enteredQuantity - selectedBalance : -enteredQuantity;
+    private decimal CalculatedChange => adjustmentType == CountMode ? enteredQuantity - selectedBalance : -enteredQuantity;
     private List<AuditRow> FilteredAudit => audit.Where(x => string.IsNullOrWhiteSpace(search) || x.MedicineName.Contains(search, StringComparison.OrdinalIgnoreCase) || x.StoreName.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
 
     protected override async Task OnInitializedAsync()
@@ -394,21 +413,45 @@ else
     protected override void OnParametersSet()
     {
         if (string.Equals(ViewMode, "department-issue", StringComparison.OrdinalIgnoreCase))
-            SwitchMode("Issue to Department");
+            ApplyMode(IssueMode);
         else if (string.Equals(ViewMode, "transfer", StringComparison.OrdinalIgnoreCase))
-            SwitchMode("Inter-Store Transfer");
+            ApplyMode(TransferMode);
         else if (string.Equals(ViewMode, "audit", StringComparison.OrdinalIgnoreCase))
             activeScreenTab = "audit";
     }
 
-    private void SwitchMode(string mode)
+    private static string ModeGroup(string mode) => mode is TransferMode or IssueMode ? mode : "count";
+
+    /// <summary>Asks before throwing away unsaved lines. Saved vouchers and empty drafts need no confirmation.</summary>
+    private async Task<bool> ConfirmDiscardAsync()
+    {
+        if (savedAdjustment != null || lines.Count == 0) return true;
+        return await JS.InvokeAsync<bool>("hpm.confirm", I18n.T("Discard the unsaved lines of this entry?") + $" ({lines.Count})");
+    }
+
+    private async Task SwitchModeAsync(string mode)
+    {
+        // Coming back from the audit tab to the same kind of entry keeps the draft.
+        if (activeScreenTab == "audit" && savedAdjustment == null && ModeGroup(mode) == ModeGroup(adjustmentType))
+        {
+            activeScreenTab = "movement";
+            return;
+        }
+        if (activeScreenTab == "movement" && savedAdjustment == null && ModeGroup(mode) == ModeGroup(adjustmentType)) return;
+        if (!await ConfirmDiscardAsync()) return;
+        ApplyMode(mode);
+    }
+
+    private void ApplyMode(string mode)
     {
         activeScreenTab = "movement";
         savedAdjustment = null;
         adjustmentType = mode;
+        targetStoreId = 0;
+        departmentId = 0;
         SelectionContextChanged();
-        reason = mode == "Issue to Department" ? "Issued to Department / Ward"
-            : mode == "Inter-Store Transfer" ? "Inter-Store Stock Transfer"
+        reason = mode == IssueMode ? "Issued to Department / Ward"
+            : mode == TransferMode ? "Inter-Store Stock Transfer"
             : "";
     }
 
@@ -418,13 +461,44 @@ else
         if (d != null) reason = $"Issued to: {d.Name}";
     }
 
+    private void BatchSearchChanged()
+    {
+        // The typed text no longer names the picked batch.
+        stockId = 0;
+        selectedBalance = 0;
+        showBatchDropdown = true;
+        batchHighlight = -1;
+    }
+
+    private void BatchKeyDown(KeyboardEventArgs e)
+    {
+        var list = FilteredAvailableStocks.ToList();
+        switch (e.Key)
+        {
+            case "ArrowDown":
+                showBatchDropdown = true;
+                if (list.Count > 0) batchHighlight = Math.Min(batchHighlight + 1, list.Count - 1);
+                break;
+            case "ArrowUp":
+                if (list.Count > 0) batchHighlight = Math.Max(batchHighlight - 1, 0);
+                break;
+            case "Enter":
+                if (showBatchDropdown && batchHighlight >= 0 && batchHighlight < list.Count) SelectBatch(list[batchHighlight]);
+                break;
+            case "Escape":
+                showBatchDropdown = false;
+                break;
+        }
+    }
+
     private void SelectBatch(MedicineStoreBalance b)
     {
         stockId = b.ID;
         selectedBalance = b.Balance;
-        enteredQuantity = adjustmentType == "Count Correction" ? selectedBalance : 1;
+        enteredQuantity = adjustmentType == CountMode ? selectedBalance : 1;
         batchSearchQuery = $"{MedicineName(b.ServiceID)} ({b.BatchNo})";
         showBatchDropdown = false;
+        batchHighlight = -1;
     }
 
     private void SelectionContextChanged()
@@ -433,6 +507,7 @@ else
         batchSearchQuery = "";
         selectedBalance = 0;
         enteredQuantity = 1;
+        batchHighlight = -1;
         lines = [];
     }
 
@@ -459,188 +534,368 @@ else
 
     private void AddLine()
     {
-        var stock = stocks.FirstOrDefault(x => x.ID == stockId);
-        if (stock == null) { Fail("Select a medicine batch."); return; }
+        var stock = stocks.FirstOrDefault(x => x.ID == stockId && x.MedicineStoreID == storeId);
+        if (stock == null) { Fail("Select a medicine batch from the list."); return; }
         if (lines.Any(x => x.StockBalanceID == stock.ID)) { Fail("This batch is already added."); return; }
+        if (adjustmentType == CountMode)
+        {
+            if (enteredQuantity < 0) { Fail("Actual count cannot be negative."); return; }
+        }
+        else if (enteredQuantity <= 0) { Fail("Quantity must be greater than zero."); return; }
         var change = CalculatedChange;
         if (change == 0) { Fail("Quantity change cannot be zero."); return; }
         if (stock.Balance + change < 0) { Fail("Quantity exceeds available batch balance."); return; }
-        if (adjustmentType == "Expired Disposal" && stock.ExpireDate >= DateTime.Today) { Fail("Only an expired batch can use Expired Disposal."); return; }
+        if (adjustmentType == "Expired Disposal" && !IsExpired(stock.ExpireDate)) { Fail("Only an expired batch (with an expiry date in the past) can use Expired Disposal."); return; }
         var cost = stockUnitCosts.TryGetValue(stock.ID, out var unitCost) ? unitCost : 0;
         lines.Add(new AdjustmentLine(stock.ID, stock.ServiceID, stock.BatchNo, stock.ExpireDate, stock.Balance, change, stock.Balance + change, cost));
         stockId = 0;
         batchSearchQuery = "";
         selectedBalance = 0;
         enteredQuantity = 1;
+        batchHighlight = -1;
         message = "";
     }
 
+    /// <summary>A batch without an expiry date is never treated as expired.</summary>
+    private static bool IsExpired(DateTime? expireDate) => expireDate.HasValue && expireDate.Value.Date < DateTime.Today;
+
+    private static string Clip(string value, int max) => value.Length <= max ? value : value[..max];
+
     private async Task PostAsync(bool printAfterSave)
     {
-        if (storeId <= 0 || lines.Count == 0 || string.IsNullOrWhiteSpace(reason))
-        {
-            Fail("Store, batch items and reason are required.");
-            return;
-        }
-        if (adjustmentType == "Inter-Store Transfer" && (targetStoreId <= 0 || targetStoreId == storeId))
-        {
-            Fail("Select a valid destination store.");
-            return;
-        }
-
+        if (isSaving) return;
         isSaving = true;
         try
         {
-            var uid = await CurrentUserIdAsync();
-            var header = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
+            if (storeId <= 0 || lines.Count == 0 || string.IsNullOrWhiteSpace(reason))
             {
-                var finalReason = reason.Trim();
-                if (adjustmentType == "Inter-Store Transfer")
-                    finalReason += $" (To: {StoreName(targetStoreId)})";
+                Fail("Store, batch items and reason are required.");
+                return;
+            }
+            if (adjustmentType == TransferMode && (targetStoreId <= 0 || targetStoreId == storeId))
+            {
+                Fail("Select a valid destination store.");
+                return;
+            }
+            var department = departments.FirstOrDefault(x => x.ID == departmentId);
+            if (adjustmentType == IssueMode && department == null)
+            {
+                Fail("Select the receiving ward / department.");
+                return;
+            }
+            var isCount = adjustmentType == CountMode;
+            if (!isCount && lines.Any(x => x.ChangeQuantity >= 0))
+            {
+                Fail("Transfer, issue and disposal quantities must be greater than zero.");
+                return;
+            }
 
-                var adjustment = new MedicineStockAdjustment
+            var uid = await CurrentUserIdAsync();
+            var mode = adjustmentType;
+            var fromStore = storeId;
+            var toStore = targetStoreId;
+            var postLines = lines.ToList();
+            var finalReason = reason.Trim();
+            if (mode == TransferMode) finalReason += $" (To: {StoreName(toStore)})";
+            if (mode == IssueMode && department != null && !finalReason.Contains(department.Name, StringComparison.OrdinalIgnoreCase))
+                finalReason += $" (Dept: {department.Name})";
+            finalReason = Clip(finalReason, 500);
+            var transferInReason = Clip($"Transfer in from {StoreName(fromStore)}", 450);
+
+            (MedicineStockAdjustment Header, List<AdjustmentLine> Lines) result;
+            try
+            {
+                result = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
                 {
-                    StoreID = storeId,
-                    AdjustmentType = adjustmentType,
-                    Reason = finalReason,
-                    IsPosted = true,
-                    EnteredBy = uid,
-                    TransDate = DateTime.Now
-                };
-                db.MedicineStockAdjustments.Add(adjustment);
-                await db.SaveChangesAsync();
+                    var now = DateTime.Now;
+                    var postsGl = mode != TransferMode;
+                    if (postsGl) await FinancialControl.EnsurePostingAllowedAsync(db, now, uid);
 
-                foreach (var line in lines)
-                {
-                    var stock = await db.MedicineStoreBalances.SingleAsync(x => x.ID == line.StockBalanceID);
-                    if (stock.MedicineStoreID != storeId || stock.Balance != line.BeforeQuantity)
-                        throw new InvalidOperationException($"Stock changed for {MedicineName(line.ServiceID)}; reload before saving.");
-                    if (adjustmentType == "Expired Disposal" && stock.ExpireDate >= DateTime.Today)
-                        throw new InvalidOperationException("Selected batch is not expired.");
-
-                    stock.Balance = line.AfterQuantity;
-                    db.MedicineStockAdjustmentItems.Add(new MedicineStockAdjustmentItem
+                    var adjustment = new MedicineStockAdjustment
                     {
-                        AdjustmentID = adjustment.ID,
-                        StockBalanceID = stock.ID,
-                        ServiceID = line.ServiceID,
-                        BatchNo = line.BatchNo,
-                        ExpireDate = line.ExpireDate,
-                        BeforeQuantity = line.BeforeQuantity,
-                        ChangeQuantity = line.ChangeQuantity,
-                        AfterQuantity = line.AfterQuantity,
-                        UnitCost = line.UnitCost
-                    });
+                        StoreID = fromStore,
+                        AdjustmentType = mode,
+                        Reason = finalReason,
+                        IsPosted = true,
+                        EnteredBy = uid,
+                        TransDate = now
+                    };
+                    db.MedicineStockAdjustments.Add(adjustment);
+                    await db.SaveChangesAsync();
 
-                    if (adjustmentType == "Inter-Store Transfer" && targetStoreId > 0)
+                    // A transfer writes a matching "Transfer In" voucher for the destination store, so the stock
+                    // audit (which sums adjustments per store) sees the received quantity and shows no false variance.
+                    MedicineStockAdjustment? transferIn = null;
+                    if (mode == TransferMode)
                     {
-                        var transferQty = Math.Abs(line.ChangeQuantity);
-                        var targetBalance = await db.MedicineStoreBalances.FirstOrDefaultAsync(x =>
-                            x.MedicineStoreID == targetStoreId &&
-                            x.ServiceID == line.ServiceID &&
-                            x.BatchNo == line.BatchNo &&
-                            x.ExpireDate == line.ExpireDate);
-
-                        if (targetBalance != null) targetBalance.Balance += transferQty;
-                        else db.MedicineStoreBalances.Add(new MedicineStoreBalance
+                        transferIn = new MedicineStockAdjustment
                         {
-                            MedicineStoreID = targetStoreId,
+                            StoreID = toStore,
+                            AdjustmentType = TransferInType,
+                            Reason = Clip($"{transferInReason} (ADJ-{adjustment.ID})", 500),
+                            IsPosted = true,
+                            EnteredBy = uid,
+                            TransDate = now
+                        };
+                        db.MedicineStockAdjustments.Add(transferIn);
+                        await db.SaveChangesAsync();
+                    }
+
+                    var saved = new List<AdjustmentLine>();
+                    decimal signedValue = 0;
+                    foreach (var line in postLines)
+                    {
+                        var stock = await db.MedicineStoreBalances.SingleAsync(x => x.ID == line.StockBalanceID);
+                        if (stock.MedicineStoreID != fromStore || stock.Balance != line.BeforeQuantity)
+                            throw new InvalidOperationException($"Stock changed for {MedicineName(line.ServiceID)}; reload before saving.");
+                        if (mode != CountMode && line.ChangeQuantity >= 0)
+                            throw new InvalidOperationException($"Quantity for {MedicineName(line.ServiceID)} must be greater than zero.");
+                        if (line.ChangeQuantity == 0)
+                            throw new InvalidOperationException($"Quantity change for {MedicineName(line.ServiceID)} cannot be zero.");
+                        var after = stock.Balance + line.ChangeQuantity;
+                        if (after < 0)
+                            throw new InvalidOperationException($"Quantity exceeds the batch balance of {MedicineName(line.ServiceID)}.");
+                        if (mode == "Expired Disposal" && !IsExpired(stock.ExpireDate))
+                            throw new InvalidOperationException($"Batch {stock.BatchNo} of {MedicineName(line.ServiceID)} is not expired.");
+
+                        var unitCost = await BatchUnitCostAsync(db, stock);
+                        var before = stock.Balance;
+                        stock.Balance = after;
+                        db.MedicineStockAdjustmentItems.Add(new MedicineStockAdjustmentItem
+                        {
+                            AdjustmentID = adjustment.ID,
+                            StockBalanceID = stock.ID,
                             ServiceID = line.ServiceID,
                             BatchNo = line.BatchNo,
                             ExpireDate = line.ExpireDate,
-                            Balance = transferQty,
-                            MedicineReceivingChallanSubID = stock.MedicineReceivingChallanSubID
+                            BeforeQuantity = before,
+                            ChangeQuantity = line.ChangeQuantity,
+                            AfterQuantity = after,
+                            UnitCost = unitCost
                         });
+                        saved.Add(line with { BeforeQuantity = before, AfterQuantity = after, UnitCost = unitCost });
+                        signedValue += line.ChangeQuantity * unitCost;
+
+                        if (transferIn != null)
+                        {
+                            var transferQty = -line.ChangeQuantity;
+                            var targetBalance = await db.MedicineStoreBalances.FirstOrDefaultAsync(x =>
+                                x.MedicineStoreID == toStore &&
+                                x.ServiceID == line.ServiceID &&
+                                x.BatchNo == line.BatchNo &&
+                                x.ExpireDate == line.ExpireDate);
+
+                            decimal targetBefore = 0;
+                            if (targetBalance != null)
+                            {
+                                targetBefore = targetBalance.Balance;
+                                targetBalance.Balance += transferQty;
+                            }
+                            else
+                            {
+                                targetBalance = new MedicineStoreBalance
+                                {
+                                    MedicineStoreID = toStore,
+                                    ServiceID = line.ServiceID,
+                                    BatchNo = line.BatchNo,
+                                    ExpireDate = line.ExpireDate,
+                                    Balance = transferQty,
+                                    MedicineReceivingChallanSubID = stock.MedicineReceivingChallanSubID
+                                };
+                                db.MedicineStoreBalances.Add(targetBalance);
+                                await db.SaveChangesAsync();
+                            }
+
+                            db.MedicineStockAdjustmentItems.Add(new MedicineStockAdjustmentItem
+                            {
+                                AdjustmentID = transferIn.ID,
+                                StockBalanceID = targetBalance.ID,
+                                ServiceID = line.ServiceID,
+                                BatchNo = line.BatchNo,
+                                ExpireDate = line.ExpireDate,
+                                BeforeQuantity = targetBefore,
+                                ChangeQuantity = transferQty,
+                                AfterQuantity = targetBefore + transferQty,
+                                UnitCost = unitCost
+                            });
+                        }
                     }
-                }
+                    await db.SaveChangesAsync();
 
-                await db.SaveChangesAsync();
-                return adjustment;
-            }, IsolationLevel.Serializable);
+                    // General ledger. A transfer only moves stock between stores: no voucher.
+                    var amount = Math.Round(Math.Abs(signedValue), 2);
+                    if (postsGl && amount > 0)
+                    {
+                        var inventory = await AccountingSetup.IdAsync(db, AccountCodes.MedicineInventory);
+                        var reference = $"PHARMACY-STOCK-ADJ:{adjustment.ID}";
+                        if (mode == IssueMode)
+                        {
+                            var consumption = await AccountingSetup.IdAsync(db, AccountCodes.StorePurchase);
+                            AccountingPosting.AddPostedVoucher(db, "Journal", now, Clip($"Medicine issued to {department?.Name ?? "department"} (ADJ-{adjustment.ID})", 500), reference, uid,
+                                (consumption, amount, 0), (inventory, 0, amount));
+                        }
+                        else if (mode == CountMode)
+                        {
+                            var variance = await AccountingSetup.IdAsync(db, AccountCodes.Misc);
+                            if (signedValue < 0)
+                                AccountingPosting.AddPostedVoucher(db, "Journal", now, $"Pharmacy stock count shortage (ADJ-{adjustment.ID})", reference, uid,
+                                    (variance, amount, 0), (inventory, 0, amount));
+                            else
+                                AccountingPosting.AddPostedVoucher(db, "Journal", now, $"Pharmacy stock count surplus (ADJ-{adjustment.ID})", reference, uid,
+                                    (inventory, amount, 0), (variance, 0, amount));
+                        }
+                        else
+                        {
+                            var writeOff = await AccountingSetup.IdAsync(db, AccountCodes.Misc);
+                            AccountingPosting.AddPostedVoucher(db, "Journal", now, $"Pharmacy stock write-off: {mode} (ADJ-{adjustment.ID})", reference, uid,
+                                (writeOff, amount, 0), (inventory, 0, amount));
+                        }
+                        await db.SaveChangesAsync();
+                    }
 
-            savedAdjustment = header;
-            Success($"Voucher #ADJ-{header.ID} saved.");
-            await LoadAsync();
-
-            if (printAfterSave)
-            {
-                StateHasChanged();
-                await Task.Yield();
-                await PrintAdjustmentAsync();
+                    return (adjustment, saved);
+                }, IsolationLevel.Serializable);
             }
-        }
-        catch (Exception ex)
-        {
-            Fail($"Failed: {ex.Message}");
+            catch (Exception ex)
+            {
+                Fail($"Failed: {ex.GetBaseException().Message}");
+                return;
+            }
+
+            savedAdjustment = result.Header;
+            lines = result.Lines;
+            Success($"Voucher #ADJ-{result.Header.ID} saved.");
+
+            // The voucher is committed; a refresh or print problem must not look like a failed save.
+            try
+            {
+                await LoadAsync();
+                if (printAfterSave)
+                {
+                    StateHasChanged();
+                    await Task.Yield();
+                    await PrintAdjustmentAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                messageClass = "info";
+                message = $"Voucher #ADJ-{result.Header.ID} saved, but refresh/print failed: {ex.GetBaseException().Message}";
+            }
         }
         finally { isSaving = false; }
     }
 
+    /// <summary>Batch cost from its receiving challan line (the cost the POS uses for COGS), else the medicine's buy rate.</summary>
+    private static async Task<decimal> BatchUnitCostAsync(HpmDbContext db, MedicineStoreBalance stock)
+    {
+        if (stock.MedicineReceivingChallanSubID.HasValue)
+        {
+            var cost = await db.MedicineReceivingChallanItems.AsNoTracking()
+                .Where(x => x.ID == stock.MedicineReceivingChallanSubID.Value)
+                .Select(x => (decimal?)x.BuyRate)
+                .FirstOrDefaultAsync();
+            if (cost.HasValue) return cost.Value;
+        }
+        return await db.Services.AsNoTracking().Where(x => x.ID == stock.ServiceID).Select(x => x.BuyRate).FirstOrDefaultAsync() ?? 0;
+    }
+
     private async Task OpenAdjustment(long id)
     {
+        if (!await ConfirmDiscardAsync()) return;
         await using var db = await DbFactory.CreateDbContextAsync();
         savedAdjustment = await db.MedicineStockAdjustments.AsNoTracking().Include(x => x.Items).SingleAsync(x => x.ID == id);
         storeId = savedAdjustment.StoreID;
         adjustmentType = savedAdjustment.AdjustmentType;
         reason = savedAdjustment.Reason;
         lines = savedAdjustment.Items.Select(x => new AdjustmentLine(x.StockBalanceID, x.ServiceID, x.BatchNo, x.ExpireDate, x.BeforeQuantity, x.ChangeQuantity, x.AfterQuantity, x.UnitCost)).ToList();
+        message = "";
         activeScreenTab = "movement";
     }
 
     private async Task LoadAuditAsync(HpmDbContext db)
     {
+        // Movements are summed per store + medicine in SQL; only the totals come back.
         var openings = await db.MedicineStockOpenings.AsNoTracking().ToListAsync();
-        var purchaseHeaders = await db.MedicineReceivingChallans.AsNoTracking().ToListAsync();
-        var purchaseItems = await db.MedicineReceivingChallanItems.AsNoTracking().ToListAsync();
-        var saleHeaders = await db.PharmacyCashMemos.AsNoTracking().ToListAsync();
-        var saleItems = await db.PharmacyCashMemoItems.AsNoTracking().ToListAsync();
-        var supplierHeaders = await db.MedicineReturns.AsNoTracking().ToListAsync();
-        var supplierItems = await db.MedicineReturnItems.AsNoTracking().ToListAsync();
-        var customerHeaders = await db.PharmacySalesReturns.AsNoTracking().Where(x => x.IsPosted).ToListAsync();
-        var customerItems = await db.PharmacySalesReturnItems.AsNoTracking().Where(x => x.IsRestocked).ToListAsync();
-        var adjustmentHeaders = await db.MedicineStockAdjustments.AsNoTracking().Where(x => x.IsPosted).ToListAsync();
-        var adjustmentItems = await db.MedicineStockAdjustmentItems.AsNoTracking().ToListAsync();
+
+        var received = await SumFlowAsync(db,
+            from i in db.MedicineReceivingChallanItems
+            join h in db.MedicineReceivingChallans on i.ChallanNo equals h.ID
+            where h.IsPosted && h.StoreID != null
+            select new StockFlow { Store = h.StoreID!.Value, Service = i.ServiceID, At = h.TransDate, Qty = i.Quantity });
+        var sold = await SumFlowAsync(db,
+            from i in db.PharmacyCashMemoItems
+            join h in db.PharmacyCashMemos on i.BillNo equals h.ID
+            where h.BufferStore != null && i.ServiceID != null
+            select new StockFlow { Store = h.BufferStore!.Value, Service = i.ServiceID!.Value, At = h.TransDate, Qty = i.Quantity ?? 0 });
+        var supplierReturns = await SumFlowAsync(db,
+            from i in db.MedicineReturnItems
+            join h in db.MedicineReturns on i.MedicineReturnID equals h.ID
+            where h.IsPosted
+            select new StockFlow { Store = h.StoreID, Service = i.ServiceID, At = h.TransDate, Qty = i.Quantity });
+        var customerRestocks = await SumFlowAsync(db,
+            from i in db.PharmacySalesReturnItems
+            join h in db.PharmacySalesReturns on i.SalesReturnID equals h.ID
+            where h.IsPosted && i.IsRestocked
+            select new StockFlow { Store = h.StoreID, Service = i.ServiceID, At = h.TransDate, Qty = i.Quantity });
+        var adjustmentSums = await SumFlowAsync(db,
+            from i in db.MedicineStockAdjustmentItems
+            join h in db.MedicineStockAdjustments on i.AdjustmentID equals h.ID
+            where h.IsPosted
+            select new StockFlow { Store = h.StoreID, Service = i.ServiceID, At = h.TransDate, Qty = i.ChangeQuantity });
+
+        var actuals = stocks.GroupBy(x => (x.MedicineStoreID, x.ServiceID)).ToDictionary(g => g.Key, g => g.Sum(x => x.Balance));
         var keys = stocks.Select(x => (x.MedicineStoreID, x.ServiceID)).Concat(openings.Select(x => (x.StoreID, x.ServiceID))).Distinct().ToList();
         audit = [];
         foreach (var key in keys)
         {
             var opening = openings.FirstOrDefault(x => x.StoreID == key.Item1 && x.ServiceID == key.Item2);
             var captured = opening?.CapturedAt ?? DateTime.MinValue;
-            var purchaseIds = purchaseHeaders.Where(x => x.StoreID == key.Item1 && x.IsPosted && x.TransDate >= captured).Select(x => x.ID).ToHashSet();
-            var received = purchaseItems.Where(x => x.ServiceID == key.Item2 && purchaseIds.Contains(x.ChallanNo)).Sum(x => x.Quantity);
-            var saleIds = saleHeaders.Where(x => x.BufferStore == key.Item1 && x.TransDate >= captured).Select(x => x.ID).ToHashSet();
-            var sold = saleItems.Where(x => x.ServiceID == key.Item2 && saleIds.Contains(x.BillNo)).Sum(x => x.Quantity ?? 0);
-            var supplierIds = supplierHeaders.Where(x => x.StoreID == key.Item1 && x.IsPosted && x.TransDate >= captured).Select(x => x.ID).ToHashSet();
-            var supplierReturn = supplierItems.Where(x => x.ServiceID == key.Item2 && supplierIds.Contains(x.MedicineReturnID)).Sum(x => x.Quantity);
-            var customerIds = customerHeaders.Where(x => x.StoreID == key.Item1 && x.TransDate >= captured).Select(x => x.ID).ToHashSet();
-            var customerRestock = customerItems.Where(x => x.ServiceID == key.Item2 && customerIds.Contains(x.SalesReturnID)).Sum(x => x.Quantity);
-            var adjustmentIds = adjustmentHeaders.Where(x => x.StoreID == key.Item1 && x.TransDate >= captured).Select(x => x.ID).ToHashSet();
-            var adjustments = adjustmentItems.Where(x => x.ServiceID == key.Item2 && adjustmentIds.Contains(x.AdjustmentID)).Sum(x => x.ChangeQuantity);
-            var actual = stocks.Where(x => x.MedicineStoreID == key.Item1 && x.ServiceID == key.Item2).Sum(x => x.Balance);
-            var expected = (opening?.OpeningBalance ?? 0) + received - sold - supplierReturn + customerRestock + adjustments;
-            audit.Add(new AuditRow(MedicineName(key.Item2), StoreName(key.Item1), opening?.OpeningBalance ?? 0, received, sold, supplierReturn, customerRestock, adjustments, expected, actual, actual - expected, captured));
+            var bought = received.GetValueOrDefault(key);
+            var soldQty = sold.GetValueOrDefault(key);
+            var supplierReturn = supplierReturns.GetValueOrDefault(key);
+            var customerRestock = customerRestocks.GetValueOrDefault(key);
+            var adjustments = adjustmentSums.GetValueOrDefault(key);
+            var actual = actuals.GetValueOrDefault(key);
+            var expected = (opening?.OpeningBalance ?? 0) + bought - soldQty - supplierReturn + customerRestock + adjustments;
+            audit.Add(new AuditRow(MedicineName(key.Item2), StoreName(key.Item1), opening?.OpeningBalance ?? 0, bought, soldQty, supplierReturn, customerRestock, adjustments, expected, actual, actual - expected, captured));
         }
         audit = audit.OrderBy(x => x.MedicineName).ThenBy(x => x.StoreName).ToList();
+    }
+
+    /// <summary>Sums stock movements per (store, medicine) in SQL, counting only movements on/after that pair's opening capture.</summary>
+    private static async Task<Dictionary<(int, int), decimal>> SumFlowAsync(HpmDbContext db, IQueryable<StockFlow> flows)
+    {
+        var rows = await flows
+            .Where(f => !db.MedicineStockOpenings.Any(o => o.StoreID == f.Store && o.ServiceID == f.Service && o.CapturedAt > f.At))
+            .GroupBy(f => new { f.Store, f.Service })
+            .Select(g => new { g.Key.Store, g.Key.Service, Qty = g.Sum(f => f.Qty) })
+            .ToListAsync();
+        return rows.ToDictionary(x => (x.Store, x.Service), x => x.Qty);
     }
 
     private async Task<int> CurrentUserIdAsync()
     {
         var u = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
-        return int.TryParse(u.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 1;
+        return int.TryParse(u.FindFirstValue(ClaimTypes.NameIdentifier), out var id) && id > 0
+            ? id
+            : throw new InvalidOperationException("Your sign-in has no user id. Please sign out and sign in again.");
     }
 
     private async Task PrintAdjustmentAsync() => await JS.InvokeVoidAsync("hpm.printElement", "stock-adjustment-print", $"ADJ-{savedAdjustment?.ID}");
     private async Task PrintAuditAsync() => await JS.InvokeVoidAsync("hpm.printElement", "stock-audit-print", "Stock Audit");
 
+    private async Task NewEntryAsync()
+    {
+        if (!await ConfirmDiscardAsync()) return;
+        Reset();
+    }
+
     private void Reset()
     {
-        savedAdjustment = null;
         storeId = stores.FirstOrDefault(x => x.IsActive)?.ID ?? 1;
-        stockId = 0;
-        batchSearchQuery = "";
-        lines = [];
-        enteredQuantity = 1;
-        selectedBalance = 0;
+        ApplyMode(TransferMode); // clears saved voucher, lines, batch picker, target store, department and reason
+        showBatchDropdown = false;
         message = "";
     }
 
@@ -651,4 +906,12 @@ else
 
     private sealed record AdjustmentLine(int StockBalanceID, int ServiceID, string? BatchNo, DateTime? ExpireDate, decimal BeforeQuantity, decimal ChangeQuantity, decimal AfterQuantity, decimal UnitCost);
     private sealed record AuditRow(string MedicineName, string StoreName, decimal Opening, decimal Received, decimal Sold, decimal SupplierReturn, decimal CustomerRestock, decimal Adjustments, decimal Expected, decimal Actual, decimal Variance, DateTime CapturedAt);
+
+    private sealed class StockFlow
+    {
+        public int Store { get; set; }
+        public int Service { get; set; }
+        public DateTime At { get; set; }
+        public decimal Qty { get; set; }
+    }
 }

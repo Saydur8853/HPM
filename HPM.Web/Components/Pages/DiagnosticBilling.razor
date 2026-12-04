@@ -326,11 +326,14 @@
                                 </div>
                                 <label class="diag-input-rate">
                                     <span>@I18n.T("Rate")</span>
-                                    <InputNumber class="classic-input bold-number" @bind-Value="itemRate" @onkeydown="HandleRateQtyKeyDown" />
+                                    @* Bound on every keystroke (as text, so "1." is not reset) so Enter adds the value just typed. *@
+                                    <input type="text" inputmode="decimal" class="classic-input bold-number diag-rate-input" autocomplete="off"
+                                           @bind="itemRateText" @bind:event="oninput" @onkeydown="HandleRateQtyKeyDown" />
                                 </label>
                                 <label class="diag-input-qty">
                                     <span>@I18n.T("Qty")</span>
-                                    <InputNumber class="classic-input" @bind-Value="itemQty" @onkeydown="HandleRateQtyKeyDown" />
+                                    <input type="text" inputmode="numeric" class="classic-input diag-qty-input" autocomplete="off"
+                                           @bind="itemQtyText" @bind:event="oninput" @onkeydown="HandleRateQtyKeyDown" />
                                 </label>
                                 <button class="btn btn-secondary tickets-btn diag-add-test-btn" type="button" @onclick="AddItem" title="@I18n.T("Add Test to Bill")">
                                     + @I18n.T("Add")
@@ -578,6 +581,13 @@
 
                             <!-- Footer Actions within the preview card -->
                             <div class="diag-preview-footer-actions">
+                                @if (!string.IsNullOrWhiteSpace(message))
+                                {
+                                    <div class="tk-footer-msg tk-footer-msg-@(messageClass.Contains("danger") ? "danger" : "success")" role="status" aria-live="polite" style="margin-right: auto; min-width: 0;">
+                                        <span class="tk-footer-msg-icon">@(messageClass.Contains("danger") ? "⚠" : "✓")</span>
+                                        <span>@message</span>
+                                    </div>
+                                }
                                 <button class="btn btn-primary diag-submit-btn diag-btn-print" type="button" @onclick="() => SaveBillAsync(true)" disabled="@saving" title="@I18n.T("Save bill and immediately print invoice")">
                                     🖨 @(saving
                                         ? I18n.T("Saving & Printing…")
@@ -1371,8 +1381,36 @@
     private int highlightedTestIndex = 0;
     private string doctorSearchQuery = string.Empty;
     private bool showDoctorSuggestions = false;
-    private decimal itemRate = 0;
-    private int itemQty = 1;
+    // Rate / Qty boxes keep the typed text; the numbers are read from it when the line is added.
+    private string itemRateText = "0";
+    private string itemQtyText = "1";
+    private decimal itemRate
+    {
+        get => TryParseRate(itemRateText, out var v) ? v : 0;
+        set => itemRateText = value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+    }
+    private int itemQty
+    {
+        get => TryParseQty(itemQtyText, out var v) ? v : 0;
+        set => itemQtyText = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static bool TryParseRate(string? text, out decimal value)
+    {
+        var t = (text ?? "").Trim().Replace(",", "");
+        if (t.Length == 0) { value = 0; return false; }
+        return decimal.TryParse(t, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out value);
+    }
+
+    private static bool TryParseQty(string? text, out int value)
+    {
+        var t = (text ?? "").Trim();
+        if (t.Length == 0) { value = 0; return false; }
+        return int.TryParse(t, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value);
+    }
+
+    // What the form looked like when a saved bill was opened, to tell whether it has unsaved changes.
+    private string loadedBillSignature = "";
     private decimal grossTotal = 0;
     private decimal netPayable = 0;
     private bool paidManuallyEdited;
@@ -1735,21 +1773,52 @@
 
     private async Task SelectFromModalAsync(CashMemoDInvestigation m)
     {
+        if (!await ConfirmDiscardUnsavedAsync()) return;
         await SelectAsync(m);
         showRecentBillsModal = false;
     }
 
     private async Task LoadOrderFromModalAsync(long orderId)
     {
+        if (!await ConfirmDiscardUnsavedAsync()) return;
         await LoadOrderAsync(orderId);
         showRecentBillsModal = false;
     }
 
     private async Task DeleteMemoFromModalAsync(CashMemoDInvestigation m)
     {
+        if (!await ConfirmDiscardUnsavedAsync()) return;
         await SelectAsync(m);
         await DeleteAsync();
         await LoadModalMemosAsync();
+    }
+
+    /// <summary>Text of what is on the form, to tell whether an opened bill was changed.</summary>
+    private string BillSignature() => string.Join("|",
+        editor.ID, editor.PatientName, editor.Contact, editor.DoctorID, doctorSearchQuery.Trim(), editor.Remarks,
+        editor.Discount, editor.DiscountBy, editor.Paid, editor.PaymentMethod, editor.PaymentRef,
+        string.Join(";", editor.Items.Select(x => $"{x.TestID}x{x.Quantity}@{x.Rate}")));
+
+    /// <summary>A new bill with tests on it, or an opened bill that was changed and not saved.</summary>
+    private bool HasUnsavedBill() =>
+        editor.ID == 0 ? editor.Items.Count > 0 : BillSignature() != loadedBillSignature;
+
+    /// <summary>
+    /// The list's Load / Print / Delete put another bill on the form. Ask first when the form holds unsaved work.
+    /// </summary>
+    private async Task<bool> ConfirmDiscardUnsavedAsync()
+    {
+        if (!HasUnsavedBill()) return true;
+        string msg;
+        if (editor.ID == 0)
+            msg = I18n.IsBangla
+                ? $"ফর্মে {editor.Items.Count}টি টেস্টসহ একটি নতুন বিল সংরক্ষণ করা হয়নি। এটি বাদ দিয়ে এগোতে চান?"
+                : $"The new bill on the form ({editor.Items.Count} test(s)) is not saved. Discard it and continue?";
+        else
+            msg = I18n.IsBangla
+                ? $"বিল #B{editor.ID}-এর পরিবর্তন সংরক্ষণ করা হয়নি। পরিবর্তন বাদ দিয়ে এগোতে চান?"
+                : $"Changes to bill #B{editor.ID} are not saved. Discard them and continue?";
+        return await JS.InvokeAsync<bool>("hpm.confirm", msg);
     }
 
     private async Task HandleModalScanKeyDown(KeyboardEventArgs e)
@@ -2121,6 +2190,9 @@
         if (string.IsNullOrWhiteSpace(lookup)) return;
         lookup = lookup.Trim();
 
+        // A saved bill is loaded: look the patient up on a new memo instead of rewriting that bill's patient.
+        if (editor.ID > 0) Reset();
+
         await using var db = await DbFactory.CreateDbContextAsync();
 
         // 1. First check if there is an ACTIVE IPD admission by PatientID or RegNo
@@ -2449,27 +2521,52 @@
 
     private void AddItem()
     {
-        if (selectedTestId <= 0 && !string.IsNullOrWhiteSpace(testSearchQuery))
+        if (selectedTestId <= 0)
         {
-            var match = availableServices.FirstOrDefault(s => string.Equals(s.Name, testSearchQuery.Trim(), StringComparison.OrdinalIgnoreCase))
-                     ?? FilteredTests.FirstOrDefault();
-            if (match != null)
+            // Only an exact name / ID / code counts as a choice; a partial match could bill the wrong test.
+            var typed = testSearchQuery.Trim();
+            List<Service> exact = typed.Length == 0 ? new() : availableServices
+                .Where(s => string.Equals(s.Name?.Trim(), typed, StringComparison.OrdinalIgnoreCase)
+                         || s.ID.ToString() == typed
+                         || string.Equals(DiagnosticTestRouting.FormatCode(s, CategoryById(s.CategoryID)), typed, StringComparison.OrdinalIgnoreCase))
+                .Take(2).ToList();
+            if (exact.Count != 1)
             {
-                selectedTestId = match.ID;
-                if (itemRate <= 0) itemRate = DiagnosticTestRouting.GetEffectiveSaleRate(match);
+                Fail(I18n.IsBangla
+                    ? "তালিকা থেকে একটি টেস্ট বেছে নিন (↑↓ ও Enter, বা ক্লিক করুন)।"
+                    : "Pick a test from the list (use ↑↓ and Enter, or click it).");
+                showTestSuggestions = true;
+                return;
             }
+            var rateTyped = TryParseRate(itemRateText, out var typedRate) && typedRate > 0;
+            selectedTestId = exact[0].ID;
+            if (!rateTyped) itemRate = DiagnosticTestRouting.GetEffectiveSaleRate(exact[0]);
         }
 
-        if (selectedTestId <= 0 || itemRate < 0 || itemQty <= 0) return;
+        if (!TryParseRate(itemRateText, out var rate) || rate < 0)
+        {
+            Fail(I18n.IsBangla ? "সঠিক দর লিখুন।" : "Enter a valid rate (zero or more).");
+            return;
+        }
+        if (!TryParseQty(itemQtyText, out var qty) || qty <= 0)
+        {
+            Fail(I18n.IsBangla ? "পরিমাণ অন্তত ১ হতে হবে।" : "Quantity must be a whole number of at least 1.");
+            return;
+        }
         var s = availableServices.FirstOrDefault(x => x.ID == selectedTestId);
-        if (s == null) return;
+        if (s == null)
+        {
+            Fail(I18n.IsBangla ? "টেস্টটি পাওয়া যায়নি। আবার বেছে নিন।" : "The selected test was not found. Pick it again.");
+            selectedTestId = 0;
+            return;
+        }
 
         editor.Items.Add(new CashMemoSubDInvestigation
         {
             SLNo = editor.Items.Count + 1,
             TestID = s.ID,
-            Rate = itemRate,
-            Quantity = itemQty
+            Rate = rate,
+            Quantity = qty
         });
 
         selectedTestId = 0;
@@ -2543,14 +2640,59 @@
 
     private async Task<bool> SaveBillAsync(bool printAfterSave)
     {
-        var saved = await ExecuteSaveAsync();
-        if (saved && printAfterSave && editor.ID > 0)
+        // Block double submits (fast double click on Save & Print) before any await.
+        if (saving) return false;
+        saving = true;
+        try
         {
-            await InvokeAsync(StateHasChanged);
-            await Task.Delay(100);
-            await PrintAsync();
+            var wasNew = editor.ID == 0;
+            var saved = await ExecuteSaveAsync();
+            if (!saved) return false;
+
+            var billNo = editor.ID;
+            string? printError = null;
+            if (printAfterSave && billNo > 0)
+            {
+                try
+                {
+                    await InvokeAsync(StateHasChanged);
+                    await Task.Delay(100);
+                    await PrintAsync();
+                }
+                catch (Exception ex)
+                {
+                    printError = ex.GetBaseException().Message;
+                }
+            }
+
+            // A refresh failure after commit already shows its own "saved, but…" message; keep it.
+            var refreshFailed = messageClass.Contains("danger");
+            if (wasNew && billNo > 0)
+            {
+                // Print has copied the saved bill, so start a new one; staying on it let the next patient lookup rewrite it.
+                var keptMessage = message;
+                Reset();
+                if (refreshFailed)
+                {
+                    messageClass = "danger";
+                    message = keptMessage;
+                }
+                else
+                {
+                    Success(I18n.IsBangla ? $"বিল #B{billNo} সংরক্ষিত হয়েছে।" : $"Bill #B{billNo} saved.");
+                }
+            }
+
+            if (printError != null)
+            {
+                Fail(I18n.IsBangla ? $"বিল #B{billNo} সংরক্ষিত হয়েছে, কিন্তু প্রিন্ট করা যায়নি।" : $"Bill #B{billNo} was saved, but printing failed.", printError);
+            }
+            return true;
         }
-        return saved;
+        finally
+        {
+            saving = false;
+        }
     }
 
     private async Task SaveAsync() => await SaveBillAsync(false);
@@ -2565,6 +2707,16 @@
         if (isIpdMode && string.IsNullOrWhiteSpace(editor.RegNo))
         {
             Fail(I18n.IsBangla ? "একটি সক্রিয় আইপিডি ভর্তি লোড করুন।" : "Load an active IPD admission first.");
+            return false;
+        }
+        // A typed but not picked doctor used to be saved silently as "Self", losing the referral (and its commission).
+        if (!editor.DoctorID.HasValue && !string.IsNullOrWhiteSpace(doctorSearchQuery))
+        {
+            Fail(I18n.IsBangla
+                    ? $"রেফার করা ডাক্তার \"{doctorSearchQuery.Trim()}\" তালিকা থেকে বেছে নেওয়া হয়নি। তালিকা থেকে ডাক্তার বেছে নিন, অথবা \"Walk-in / None\" বেছে নিন (Self)।"
+                    : $"Referred doctor \"{doctorSearchQuery.Trim()}\" was typed but not picked. Pick the doctor from the list, or choose \"Walk-in / None\" to save as Self.",
+                null, I18n.IsBangla ? "ডাক্তার বেছে নিন" : "Pick the referring doctor");
+            showDoctorSuggestions = true;
             return false;
         }
         RecalculateTotals();
@@ -2587,7 +2739,9 @@
         var revenueAmount = calculatedTotal - editor.Discount;
         if (editor.Paid < 0 || editor.Paid > revenueAmount) { Fail(I18n.IsBangla ? "পরিশোধিত টাকা সর্বমোট বিলের মধ্যে হতে হবে।" : "Paid amount must be between zero and the net bill amount."); return false; }
 
-        saving = true;
+        // `saving` is set and cleared by SaveBillAsync, which also covers printing.
+        var wasNew = editor.ID == 0;
+        long savedMemoId = 0;
         try
         {
             var userId = await CurrentUserIdAsync();
@@ -2597,11 +2751,13 @@
             editor.DiscountBy = string.IsNullOrWhiteSpace(editor.DiscountBy) ? null : editor.DiscountBy.Trim();
             editor.ModuleID = 2; // Diagnostic Module
 
-            long savedMemoId = 0;
             await using var strategyDb = await DbFactory.CreateDbContextAsync();
             var strategy = strategyDb.Database.CreateExecutionStrategy();
             await strategy.ExecuteAsync(async () =>
             {
+                // A retry must insert again, not update the IDs a rolled-back attempt assigned.
+                if (wasNew) ClearUnsavedIds();
+                lastDueCollected = null;
                 await using var db = await DbFactory.CreateDbContextAsync();
                 await using var tx = await db.Database.BeginTransactionAsync();
 
@@ -2625,8 +2781,21 @@
                     editor.EncounterID = diagnosticOrder.EncounterID;
                 }
 
-                editor.PaymentMethod = CurrentPaymentMethod;
-                editor.PaymentRef = IsCashPayment || string.IsNullOrWhiteSpace(editor.PaymentRef) ? null : editor.PaymentRef.Trim();
+                var selectedMethod = CurrentPaymentMethod;
+                var selectedRef = AccountingSetup.IsCashMethod(selectedMethod) || string.IsNullOrWhiteSpace(editor.PaymentRef) ? null : editor.PaymentRef.Trim();
+                editor.PaymentMethod = selectedMethod;
+                editor.PaymentRef = selectedRef;
+
+                // The memo's Paid is everything received. Part of it was taken with the bill (posted in the
+                // DIAGNOSTIC:{id} voucher on the bill date); the rest came later as due receipts (DIAG-DUE:{id}:…, dated
+                // the day they were collected). A later collection must not re-post the bill on its old date.
+                var cashAccountId = await AccountingSetup.PaymentAccountIdAsync(db, PharmacyPaymentMethod.Cash);
+                var billMethod = selectedMethod;   // ledger of the money taken with the bill
+                var billRef = selectedRef;
+                var billPaid = editor.Paid;        // the part of Paid in the bill's own voucher
+                decimal dueIncrement = 0;          // collected now, posted as its own receipt
+                decimal dueCashBefore = 0;         // earlier due receipts taken in cash (already in the cash drawer)
+                var billChanged = true;            // false: the bill's voucher is already right, leave it (and its date) alone
 
                 if (editor.ID == 0)
                 {
@@ -2652,7 +2821,54 @@
                     if (existing == null) throw new InvalidOperationException("Memo not found.");
                     if (await db.DiagnosticCashMemoReturns.AnyAsync(x => x.MemoID == existing.ID))
                         throw new InvalidOperationException("A memo with posted returns cannot be edited.");
+
+                    var oldPaid = existing.Paid;
+                    var oldMethodRaw = existing.PaymentMethod;
+                    var oldMethod = string.IsNullOrWhiteSpace(oldMethodRaw) ? PharmacyPaymentMethod.Cash : oldMethodRaw!;
+                    var oldRef = existing.PaymentRef;
+                    var oldRevenue = existing.Total - existing.Discount;
+                    var oldLines = existing.Items.Select(x => (x.TestID, x.Rate, x.Quantity)).OrderBy(x => x.TestID).ThenBy(x => x.Rate).ThenBy(x => x.Quantity).ToList();
+                    var newLines = editor.Items.Select(x => (x.TestID, x.Rate, x.Quantity)).OrderBy(x => x.TestID).ThenBy(x => x.Rate).ThenBy(x => x.Quantity).ToList();
+                    var (dueCollected, dueCash) = await DueCollectionsAsync(db, existing.ID, cashAccountId);
+                    var oldBillPaid = oldPaid - dueCollected;
+                    dueCashBefore = dueCash;
+
+                    if (!isIpdMode && editor.Paid > oldPaid)
+                    {
+                        // Due collection: only the increase is new money, taken today by the selected method.
+                        dueIncrement = editor.Paid - oldPaid;
+                        billPaid = oldBillPaid;
+                        billMethod = oldMethod;
+                        billRef = oldRef;
+                    }
+                    else
+                    {
+                        billPaid = editor.Paid - dueCollected;
+                        if (billPaid < 0)
+                            throw new InvalidOperationException(I18n.IsBangla
+                                ? $"এই বিলে পরে {I18n.FormatCurrency(dueCollected)} বকেয়া আদায় হয়েছে; পরিশোধিত টাকা এর চেয়ে কম করা যাবে না।"
+                                : $"{dueCollected:N2} of this bill was collected later as due receipts; Paid cannot be set below that.");
+                    }
+
+                    var oldBillAccount = await AccountingSetup.PaymentAccountIdAsync(db, oldMethod);
+                    var newBillAccount = await AccountingSetup.PaymentAccountIdAsync(db, billMethod);
+                    var billReference = $"DIAGNOSTIC:{existing.ID}";
+                    var billVoucherMissing = revenueAmount > 0
+                        && !await db.AccountVouchers.AnyAsync(x => x.Reference == billReference && x.IsPosted && x.Status != "Cancelled");
+                    billChanged = billVoucherMissing
+                                  || oldRevenue != revenueAmount
+                                  || !oldLines.SequenceEqual(newLines)
+                                  || billPaid != oldBillPaid
+                                  || (billPaid > 0 && oldBillAccount != newBillAccount);
+
                     db.Entry(existing).CurrentValues.SetValues(editor);
+                    if (dueIncrement > 0)
+                    {
+                        // The memo keeps how the bill itself was paid (returns refund through it); the
+                        // due receipt's voucher records the method used today.
+                        existing.PaymentMethod = oldMethodRaw;
+                        existing.PaymentRef = oldRef;
+                    }
                     db.EmergencyMemoItems.RemoveRange(existing.Items);
                     foreach (var item in editor.Items)
                     {
@@ -2703,13 +2919,50 @@
                     }
                 }
 
-                await OperationalAccounting.SyncSplitRevenueAsync(db, $"DIAGNOSTIC:{editor.ID}", editor.ID,
-                    revenueAmount, editor.Paid, editor.TransDate, userId,
-                    $"Diagnostic memo #{editor.ID}{(IsCashPayment || editor.Paid <= 0 ? "" : $" via {CurrentPaymentMethod}{(editor.PaymentRef == null ? "" : $" (Ref: {editor.PaymentRef})")}")}",
-                    isIpdMode ? null : 12,
-                    await AccountingSetup.IdAsync(db, AccountCodes.DiagnosticIncome),
-                    await AccountingSetup.PaymentAccountIdAsync(db, CurrentPaymentMethod),
-                    revenueSplit: await DiagnosticSplitAsync(db, editor.Items.Select(x => (x.TestID, (decimal)x.Rate * (decimal)x.Quantity))));
+                if (billChanged)
+                {
+                    // New bill, or its tests / rates / discount / bill-time payment changed: (re)post the bill on its
+                    // own date, as before. Limitation: on a closed day or locked period this edit is refused.
+                    await OperationalAccounting.SyncSplitRevenueAsync(db, $"DIAGNOSTIC:{editor.ID}", editor.ID,
+                        revenueAmount, billPaid, editor.TransDate, userId,
+                        $"Diagnostic memo #{editor.ID}{(AccountingSetup.IsCashMethod(billMethod) || billPaid <= 0 ? "" : $" via {billMethod}{(billRef == null ? "" : $" (Ref: {billRef})")}")}",
+                        null, // cash drawer synced just below, so later due receipts are not counted twice
+                        await AccountingSetup.IdAsync(db, AccountCodes.DiagnosticIncome),
+                        await AccountingSetup.PaymentAccountIdAsync(db, billMethod),
+                        revenueSplit: await DiagnosticSplitAsync(db, editor.Items.Select(x => (x.TestID, (decimal)x.Rate * (decimal)x.Quantity))));
+                }
+
+                // Cash drawer (module 12): only cash. The bill-time part counts only when the bill itself was paid in
+                // cash (billMethod is the memo's stored PaymentMethod); bKash / card / bank money never enters the
+                // drawer. Earlier cash due receipts keep their own rows. Run on every OPD save (not only when the bill
+                // changed) so a drawer that was wrong before (e.g. a bKash bill counted as cash) is corrected by a delta row.
+                if (!isIpdMode)
+                    await SyncBillDrawerAsync(db, editor.ID,
+                        (AccountingSetup.IsCashMethod(billMethod) ? billPaid : 0) + dueCashBefore, editor.TransDate, userId);
+
+                if (dueIncrement > 0)
+                {
+                    // Due collected today: Dr Cash/Bank/MFS (selected method), Cr Patient Receivable, dated now.
+                    var collectedAt = DateTime.Now;
+                    await FinancialControl.EnsurePostingAllowedAsync(db, collectedAt, userId);
+                    var debitAccountId = await AccountingSetup.PaymentAccountIdAsync(db, selectedMethod);
+                    AccountingPosting.AddPostedVoucher(db, "Receipt", collectedAt,
+                        $"Due collected on diagnostic memo #{editor.ID} ({editor.PatientName}) via {selectedMethod}{(selectedRef == null ? "" : $" (Ref: {selectedRef})")}",
+                        $"{DueReferencePrefix(editor.ID)}{collectedAt:yyyyMMddHHmmss}", userId,
+                        (debitAccountId, dueIncrement, 0m), (AccountingPosting.PatientReceivable, 0m, dueIncrement));
+                    if (AccountingSetup.IsCashMethod(selectedMethod))
+                        db.CentralCashCollections.Add(new CentralCashCollection
+                        {
+                            Amount = dueIncrement,
+                            ModuleFlag = AccountingPosting.ModuleFlags.Diagnostic,
+                            HeadID = AccountingPosting.ModuleFlags.Diagnostic,
+                            EnteredBy = userId,
+                            TransDate = collectedAt,
+                            TransDateCL = collectedAt,
+                            ReferenceID = editor.ID
+                        });
+                    lastDueCollected = (dueIncrement, selectedMethod);
+                }
                 // Referring doctor's commission is the hospital's expense and the doctor's payable.
                 await AccountingSetup.SyncDiagnosticCommissionAsync(db, editor.ID, editor.DoctorID ?? 0, editor.TransDate,
                     editor.Items.Select(x => (x.TestID, (decimal)x.Rate, (decimal)x.Quantity)), userId, editor.PatientName ?? "");
@@ -2725,8 +2978,22 @@
                 await tx.CommitAsync();
                 savedMemoId = editor.ID;
             });
+        }
+        catch (Exception ex)
+        {
+            // The transaction rolled back, so a new bill must not keep its IDs (no phantom "#B…" number).
+            if (wasNew) ClearUnsavedIds();
+            var baseMsg = ex.GetBaseException().Message;
+            var friendlyMsg = I18n.IsBangla
+                ? "বিল সংরক্ষণ বা আপডেট করার সময় সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।"
+                : "Could not save or update diagnostic bill. Please check details and try again.";
+            Fail(friendlyMsg, baseMsg, I18n.IsBangla ? "বিল সংরক্ষণ ত্রুটি" : "Bill Save Error");
+            return false;
+        }
 
-            Success(I18n.IsBangla ? $"ডায়াগনস্টিক মেমো #{savedMemoId} সফলভাবে সংরক্ষিত হয়েছে।" : $"Diagnostic memo #{savedMemoId} saved successfully.");
+        // Committed. A refresh failure here must not say "Could not save".
+        try
+        {
             var enteredDiscountPercent = discountPercent;
             var enteredFixedDiscountAmount = fixedDiscountAmount;
             await LoadAsync();
@@ -2735,20 +3002,31 @@
             discountPercent = enteredDiscountPercent;
             fixedDiscountAmount = enteredFixedDiscountAmount;
             RecalculateTotals();
-            return true;
+            // SelectAsync clears the message, so set it afterwards.
+            if (lastDueCollected is { } due)
+                Success(I18n.IsBangla
+                    ? $"বিল #B{savedMemoId}: আজ {I18n.FormatCurrency(due.Amount)} বকেয়া আদায় হয়েছে ({due.Method})।"
+                    : $"Bill #B{savedMemoId}: due of {I18n.FormatCurrency(due.Amount)} collected today ({due.Method}).");
+            else
+                Success(I18n.IsBangla ? $"বিল #B{savedMemoId} সংরক্ষিত হয়েছে।" : $"Bill #B{savedMemoId} saved.");
         }
         catch (Exception ex)
         {
-            var baseMsg = ex.GetBaseException().Message;
-            var friendlyMsg = I18n.IsBangla
-                ? "বিল সংরক্ষণ বা আপডেট করার সময় সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।"
-                : "Could not save or update diagnostic bill. Please check details and try again.";
-            Fail(friendlyMsg, baseMsg, I18n.IsBangla ? "বিল সংরক্ষণ ত্রুটি" : "Bill Save Error");
-            return false;
+            Fail(I18n.IsBangla
+                    ? $"বিল #B{savedMemoId} সংরক্ষিত হয়েছে, কিন্তু স্ক্রিন রিফ্রেশ করা যায়নি। তালিকা থেকে বিলটি খুলুন।"
+                    : $"Bill #B{savedMemoId} was saved, but the screen could not be refreshed. Open it from Diagnostic Bills.",
+                ex.GetBaseException().Message);
         }
-        finally
+        return true;
+    }
+
+    private void ClearUnsavedIds()
+    {
+        editor.ID = 0;
+        foreach (var item in editor.Items)
         {
-            saving = false;
+            item.ID = 0;
+            item.MemoID = 0;
         }
     }
 
@@ -2799,12 +3077,14 @@
             discountPercent = 0;
             fixedDiscountAmount = Math.Max(0, full.Discount);
             RecalculateTotals();
+            loadedBillSignature = BillSignature();
             message = "";
         }
     }
 
     private async Task DeleteMemoAsync(CashMemoDInvestigation m)
     {
+        if (!await ConfirmDiscardUnsavedAsync()) return;
         await SelectAsync(m);
         await DeleteAsync();
     }
@@ -2814,7 +3094,12 @@
         var confirmMsg = I18n.IsBangla ? $"ডায়াগনস্টিক মেমো #{editor.ID} মুছে ফেলতে চান?" : $"Delete diagnostic memo #{editor.ID}?";
         if (!await JS.InvokeAsync<bool>("hpm.confirm", confirmMsg)) return;
         var reason = await JS.InvokeAsync<string?>("hpm.prompt", I18n.IsBangla ? "এই মেমোটি বাতিলের কারণ:" : "Reason for reversing this diagnostic memo:");
-        if (string.IsNullOrWhiteSpace(reason)) return;
+        if (reason is null) return; // prompt cancelled
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            Fail(I18n.IsBangla ? "কারণ লেখা আবশ্যক। মেমো মুছে ফেলা হয়নি।" : "Reason required. The memo was not deleted.");
+            return;
+        }
 
         try
         {
@@ -2835,6 +3120,15 @@
                         entity.PatientType == "2" ? AccountingPosting.PatientReceivable : AccountingPosting.Cash,
                         entity.PatientType == "2" ? null : 12);
                     await OperationalAccounting.ReverseReferenceAsync(db, $"DOCTOR-COMMISSION:DIAGNOSTIC:{entity.ID}", userId, reason);
+                    // Due receipts collected later carry their own vouchers; cancel them too. Their cash-drawer rows
+                    // (module 12, this memo) were already offset by ReverseRevenueAsync above.
+                    var duePrefix = DueReferencePrefix(entity.ID);
+                    var dueReceipts = await db.AccountVouchers
+                        .Where(x => x.Reference!.StartsWith(duePrefix) && x.IsPosted && x.Status != "Cancelled")
+                        .OrderBy(x => x.ID)
+                        .ToListAsync();
+                    foreach (var dueReceipt in dueReceipts)
+                        await AccountingPosting.ReversePostedVoucherAsync(db, dueReceipt, reason, userId, DateTime.Now);
                     if (entity.PatientType == "2" && !string.IsNullOrWhiteSpace(entity.RegNo))
                     {
                         var marker = $"[DIAGNOSTIC:{entity.ID}:";
@@ -2867,6 +3161,8 @@
 
     private async Task PrintSelectedMemo(CashMemoDInvestigation m)
     {
+        // Printing loads the bill onto the form (the print layout reads it), so unsaved work would be lost.
+        if (!await ConfirmDiscardUnsavedAsync()) return;
         await SelectAsync(m);
         await InvokeAsync(StateHasChanged);
         await Task.Delay(50);
@@ -2977,6 +3273,7 @@
 
     private void Reset()
     {
+        loadedBillSignature = "";
         showPatientIdSuggestions = false;
         PatientSelection.Clear();
         editor = NewMemo();
@@ -3143,6 +3440,63 @@
     {
         dotNetRef?.Dispose();
         I18n.OnLanguageChanged -= HandleLanguageChanged;
+    }
+
+    /// <summary>Set by a save that posted a due-collection receipt, for the success message.</summary>
+    private (decimal Amount, string Method)? lastDueCollected;
+
+    /// <summary>Reference prefix of the due receipts of a memo: "DIAG-DUE:{memoId}:" + yyyyMMddHHmmss. The trailing ':' keeps memo 12 apart from 123.</summary>
+    private static string DueReferencePrefix(long memoId) => $"DIAG-DUE:{memoId}:";
+
+    /// <summary>Active (not cancelled) due receipts of a memo: total received, and the part taken in cash.</summary>
+    private static async Task<(decimal Total, decimal Cash)> DueCollectionsAsync(HpmDbContext db, long memoId, int cashAccountId)
+    {
+        var prefix = DueReferencePrefix(memoId);
+        var lines = await db.AccountVoucherLines.AsNoTracking()
+            .Where(l => l.Voucher!.Reference!.StartsWith(prefix) && l.Voucher.IsPosted && l.Voucher.Status != "Cancelled")
+            .Select(l => new { l.AccountID, l.Debit, l.Credit })
+            .ToListAsync();
+        var total = lines.Where(x => x.AccountID == AccountingPosting.PatientReceivable).Sum(x => x.Credit - x.Debit);
+        var cash = lines.Where(x => x.AccountID == cashAccountId).Sum(x => x.Debit - x.Credit);
+        return (total, cash);
+    }
+
+    /// <summary>
+    /// Brings the cash-drawer rows of this memo (module 12) to <paramref name="expectedCash"/> = cash taken with the
+    /// bill (0 for bKash / card / bank bills) + earlier cash due receipts, with one delta row dated on the bill date.
+    /// Cash refunds of posted returns (rows written by DiagnosticCashMemoReturns: Amount = -RefundAmount, TransDate =
+    /// the return's TransDate, same module and ReferenceID) are subtracted from the target, so they are never
+    /// "corrected" away. A voided return's refund row is offset by its restore row, so it nets to 0 and is not subtracted.
+    /// </summary>
+    private static async Task SyncBillDrawerAsync(HpmDbContext db, long memoId, decimal expectedCash, DateTime billDate, int userId)
+    {
+        const int flag = AccountingPosting.ModuleFlags.Diagnostic;
+        var rows = await db.CentralCashCollections.AsNoTracking()
+            .Where(x => x.ModuleFlag == flag && x.ReferenceID == memoId)
+            .Select(x => new { x.Amount, x.TransDate })
+            .ToListAsync();
+        var collected = rows.Sum(x => x.Amount);
+        var postedRefunds = await db.DiagnosticCashMemoReturns.AsNoTracking()
+            .Where(x => x.MemoID == memoId && x.Status == "Posted" && x.RefundAmount > 0)
+            .Select(x => new { x.RefundAmount, x.TransDate })
+            .ToListAsync();
+        // only refunds that actually took cash out of the drawer (the returns page writes a row for cash refunds only);
+        // matched within a second, in case the two columns store time with different precision
+        var cashRefunded = postedRefunds
+            .Where(r => rows.Any(x => x.Amount == -r.RefundAmount && Math.Abs((x.TransDate - r.TransDate).TotalSeconds) < 1))
+            .Sum(r => r.RefundAmount);
+        var delta = expectedCash - cashRefunded - collected;
+        if (delta != 0)
+            db.CentralCashCollections.Add(new CentralCashCollection
+            {
+                Amount = delta,
+                ModuleFlag = flag,
+                HeadID = flag,
+                EnteredBy = userId,
+                TransDate = DateTime.Now,
+                TransDateCL = billDate,
+                ReferenceID = memoId
+            });
     }
 
     /// <summary>Gross of each department (Pathology, Imaging, Cardiology...) on this memo, used to split its income.</summary>

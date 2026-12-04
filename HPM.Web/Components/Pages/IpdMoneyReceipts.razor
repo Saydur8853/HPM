@@ -1000,6 +1000,12 @@
                                     ⚠ @I18n.T("Stale admission blocked:") @lengthOfStayDays @I18n.T("days active. Review and correct/discharge this admission before collecting payment.")
                                 </div>
                             }
+                            @if (selectedAdmission.IsAdmitted != true)
+                            {
+                                <div style="margin-top:4px; padding:5px 8px; border:1px solid #fcd34d; border-radius:5px; background:#fffbeb; color:#92400e; font-size:10.5px; font-weight:700;">
+                                    ⚠ @(I18n.IsBangla ? "এই ভর্তিটি ডিসচার্জ হয়ে গেছে। অগ্রিম জমা নেওয়া যাবে না; শুধু Final Bill / Due গ্রহণ করুন।" : "This admission is already discharged. Advance cannot be posted; collect only Final Bill / Due.")
+                                </div>
+                            }
                         }
                         else
                         {
@@ -1032,6 +1038,10 @@
                                                     <span style="font-weight: 800; color: #0284c7; min-width: 85px;">#@adm.RegNo</span>
                                                     <span style="font-weight: 700; color: #0f172a; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">@pName</span>
                                                     <span style="font-size: 11px; color: #64748b; flex-shrink: 0;">🛏️ @bName</span>
+                                                    @if (adm.IsAdmitted != true)
+                                                    {
+                                                        <span class="pill" style="font-size: 9.5px; background: #fef3c7; color: #92400e; padding: 1px 5px; flex-shrink: 0;">@I18n.T("Discharged")</span>
+                                                    }
                                                     <span class="pill" style="font-size: 9.5px; background: #e0f2fe; color: #0369a1; padding: 1px 5px; flex-shrink: 0;">@adm.PatientID</span>
                                                 </button>
                                             }
@@ -1439,6 +1449,10 @@
                 <div style="font-size: 11.5px; font-weight: 800; margin-top: 4px; background: #000; color: #fff; padding: 2px 6px; display: inline-block; border-radius: 2px;">
                     IPD MONEY RECEIPT
                 </div>
+                @if (printIsReversed)
+                {
+                    <div style="font-size: 13px; font-weight: 900; margin-top: 4px; border: 2px solid #000; padding: 2px 4px;">*** REVERSED / CANCELLED ***</div>
+                }
             </div>
 
             <!-- Receipt & Patient Demographics -->
@@ -1472,7 +1486,7 @@
                     <span>@paymentMode @(string.IsNullOrWhiteSpace(transactionRef) ? "" : $"({transactionRef})")</span>
                 </div>
                 <div style="display: flex; justify-content: space-between; font-size: 14px; font-weight: 900; margin-top: 4px;">
-                    <span>AMOUNT RECEIVED:</span>
+                    <span>@(printIsReversed ? "AMOUNT (REVERSED):" : "AMOUNT RECEIVED:")</span>
                     <span>৳ @printTargetReceipt.Amount.ToString("N2")</span>
                 </div>
             </div>
@@ -1628,7 +1642,16 @@
 
         <div class="a5-financial-split">
             <div class="a5-fin-left">
-                <div class="a5-stamp-box"><div class="a5-stamp a5-stamp-paid">RECEIVED</div></div>
+                <div class="a5-stamp-box">
+                    @if (printIsReversed)
+                    {
+                        <div class="a5-stamp" style="color:#b91c1c; border-color:#b91c1c;">REVERSED / CANCELLED</div>
+                    }
+                    else
+                    {
+                        <div class="a5-stamp a5-stamp-paid">RECEIVED</div>
+                    }
+                </div>
                 <div class="a5-in-word">In Word: @CurrencyWordsHelper.ToTakaWords(printTargetReceipt.Amount)</div>
                 <table class="a5-mini-pay-table">
                     <thead><tr><th>Type</th><th>Date</th><th>Mode</th><th style="text-align:right;">Amount</th></tr></thead>
@@ -1664,6 +1687,11 @@
                              DocNoLabel="Receipt #"
                              BarcodeCode="@($"MR-{printTargetReceipt.ID:D8}")"
                              QrPayload="@BarcodeQr.GenerateIpdQrPayload(printTargetReceipt.ID, printTargetAdmission.RegNo ?? "", pName, bName)" />
+
+        @if (printIsReversed)
+        {
+            <div style="text-align:center; font-size:18px; font-weight:900; color:#b91c1c; border:2px solid #b91c1c; padding:6px; margin:8px 0;">REVERSED / CANCELLED — NOT A VALID RECEIPT</div>
+        }
 
         <div class="print-grid">
             <div><span>@I18n.T("IPD Reg No:")</span> <b>@printTargetAdmission.RegNo</b></div>
@@ -1777,6 +1805,7 @@
     private IpdMoneyReceipt? printTargetReceipt;
     private PatientAdmission? printTargetAdmission;
     private Registration? printTargetPatient;
+    private bool printIsReversed => printTargetReceipt != null && reversedReceiptIds.Contains(printTargetReceipt.ID);
 
     // Computed Dashboard Metrics
     private List<IpdMoneyReceipt> todayReceipts => receipts.Where(r => r.TransDate.Date == DateTime.Today && !reversedReceiptIds.Contains(r.ID)).ToList();
@@ -1830,6 +1859,7 @@
     {
         if (string.IsNullOrWhiteSpace(QueryRegNo) || string.Equals(QueryRegNo, loadedQueryRegNo, StringComparison.OrdinalIgnoreCase)) return;
         loadedQueryRegNo = QueryRegNo;
+        Reset();
         patientSearchText = QueryRegNo.Trim();
         await SearchAdmissionAsync();
     }
@@ -1985,15 +2015,8 @@
         await SelectAdmissionAsync(adm);
     }
 
-    private void ClearSelectedPatient()
-    {
-        selectedAdmission = null;
-        selectedPatient = null;
-        patientSearchText = "";
-        patientName = "";
-        showPatientSuggestions = false;
-        ResetFinancials();
-    }
+    // Clears the previous receipt too, so a later print cannot mix two patients.
+    private void ClearSelectedPatient() => Reset();
 
     private void ResetFinancials()
     {
@@ -2087,27 +2110,66 @@
         // Try from active memory admissions first
         var adm = activeAdmissions.FirstOrDefault(a => string.Equals(a.RegNo, raw, StringComparison.OrdinalIgnoreCase) || string.Equals(a.PatientID, raw, StringComparison.OrdinalIgnoreCase));
 
-        if (adm == null)
+        if (adm != null)
         {
-            await using var db = await DbFactory.CreateDbContextAsync();
-            adm = await db.PatientAdmissions.AsNoTracking().FirstOrDefaultAsync(x => x.RegNo == raw || x.PatientID == raw);
-            if (adm == null)
-            {
-                var pat = await db.Registrations.AsNoTracking().FirstOrDefaultAsync(x => x.Contact == raw || x.Name.Contains(raw));
-                if (pat != null)
-                {
-                    adm = await db.PatientAdmissions.AsNoTracking().OrderByDescending(x => x.ID).FirstOrDefaultAsync(x => x.PatientID == pat.PatientID);
-                }
-            }
-        }
-
-        if (adm == null)
-        {
-            Fail(I18n.IsBangla ? "আইপিডি ভর্তি রেকর্ড পাওয়া যায়নি।" : "IPD admission record was not found.");
+            await SelectAdmissionAsync(adm);
             return;
         }
 
-        await SelectAdmissionAsync(adm);
+        // Currently admitted first, then newest; never auto-pick between several admissions.
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var candidates = await db.PatientAdmissions.AsNoTracking()
+            .Where(x => x.RegNo == raw || x.PatientID == raw)
+            .OrderByDescending(x => x.IsAdmitted == true).ThenByDescending(x => x.AdmissionDate).ThenByDescending(x => x.ID)
+            .Take(50).ToListAsync();
+        if (candidates.Count == 0)
+        {
+            var patientIds = await db.Registrations.AsNoTracking()
+                .Where(x => x.Contact == raw || x.Name.Contains(raw))
+                .Select(x => x.PatientID).Take(50).ToListAsync();
+            if (patientIds.Count > 0)
+            {
+                candidates = await db.PatientAdmissions.AsNoTracking()
+                    .Where(x => x.PatientID != null && patientIds.Contains(x.PatientID))
+                    .OrderByDescending(x => x.IsAdmitted == true).ThenByDescending(x => x.AdmissionDate).ThenByDescending(x => x.ID)
+                    .Take(50).ToListAsync();
+            }
+        }
+
+        // An exact Reg No / Patient ID may resolve to that patient's admission; a name/mobile match only when it is a single admission.
+        var exactMatch = candidates.Count > 0 && candidates.All(x => string.Equals(x.RegNo, raw, StringComparison.OrdinalIgnoreCase) || string.Equals(x.PatientID, raw, StringComparison.OrdinalIgnoreCase));
+        var admitted = candidates.Where(x => x.IsAdmitted == true).ToList();
+        if (admitted.Count == 1 && (exactMatch || candidates.Count == 1))
+        {
+            await SelectAdmissionAsync(admitted[0]);
+            return;
+        }
+
+        var singlePatient = candidates.Count > 0
+            && candidates.Select(x => x.PatientID ?? x.RegNo).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1;
+        if (admitted.Count == 0 && singlePatient && (exactMatch || candidates.Count == 1))
+        {
+            // Only discharged admission(s) of one patient: open the newest with a warning; Advance is blocked on save.
+            await SelectAdmissionAsync(candidates[0]);
+            Fail(I18n.IsBangla
+                ? $"রোগীর কোনো সক্রিয় ভর্তি নেই। ডিসচার্জ হওয়া ভর্তি {candidates[0].RegNo} খোলা হয়েছে — অগ্রিম জমা নেওয়া যাবে না।"
+                : $"No current admission found. Opened discharged admission {candidates[0].RegNo} — advance cannot be posted to it.");
+            return;
+        }
+
+        if (candidates.Count > 0)
+        {
+            // Several matches: let the user choose from the list.
+            var choices = (exactMatch && admitted.Count > 1 ? admitted : candidates).Take(PatientSuggestionBatchSize).ToList();
+            await CacheSuggestionPatientsAsync(db, choices);
+            suggestedAdmissions = choices;
+            hasMorePatientSuggestions = false;
+            showPatientSuggestions = true;
+            Fail(I18n.IsBangla ? $"{choices.Count}টি ভর্তি মিলেছে। তালিকা থেকে সঠিকটি নির্বাচন করুন।" : $"{choices.Count} admissions match. Select the correct one from the list.");
+            return;
+        }
+
+        Fail(I18n.IsBangla ? "আইপিডি ভর্তি রেকর্ড পাওয়া যায়নি।" : "IPD admission record was not found.");
     }
 
     private async Task SelectAdmissionAsync(PatientAdmission adm)
@@ -2221,17 +2283,37 @@
                 : $"Payment amount cannot exceed the current balance of ৳{currentBalanceDue:N2}.");
             return;
         }
+        if (string.Equals(against, "Advance", StringComparison.OrdinalIgnoreCase) && selectedAdmission.IsAdmitted != true)
+        {
+            Fail(I18n.IsBangla ? "ডিসচার্জ হওয়া ভর্তিতে অগ্রিম জমা নেওয়া যাবে না। Final Bill বা Due ব্যবহার করুন।" : "Advance cannot be posted to a discharged admission. Use Final Bill or Due.");
+            return;
+        }
+
+        // Busy flag is set before the confirm dialog so a second F9/click cannot pass while it is open.
+        isSaving = true;
         if (string.Equals(against, "Advance", StringComparison.OrdinalIgnoreCase)
             && amount > currentBalanceDue)
         {
-            var confirmed = await JS.InvokeAsync<bool>("hpm.confirm",
-                I18n.IsBangla
-                    ? $"অগ্রিম ৳{amount:N2} বর্তমান আনুমানিক বকেয়া ৳{currentBalanceDue:N2}-এর বেশি। ভবিষ্যৎ খরচের অগ্রিম হিসেবে চালিয়ে যাবেন?"
-                    : $"Advance ৳{amount:N2} exceeds the current estimated balance of ৳{currentBalanceDue:N2}. Continue as a deposit for future charges?");
-            if (!confirmed) return;
+            bool confirmed;
+            try
+            {
+                confirmed = await JS.InvokeAsync<bool>("hpm.confirm",
+                    I18n.IsBangla
+                        ? $"অগ্রিম ৳{amount:N2} বর্তমান আনুমানিক বকেয়া ৳{currentBalanceDue:N2}-এর বেশি। ভবিষ্যৎ খরচের অগ্রিম হিসেবে চালিয়ে যাবেন?"
+                        : $"Advance ৳{amount:N2} exceeds the current estimated balance of ৳{currentBalanceDue:N2}. Continue as a deposit for future charges?");
+            }
+            catch
+            {
+                isSaving = false;
+                throw;
+            }
+            if (!confirmed)
+            {
+                isSaving = false;
+                return;
+            }
         }
 
-        isSaving = true;
         try
         {
             await using var strategyDb = await DbFactory.CreateDbContextAsync();
@@ -2280,22 +2362,27 @@
                         TransDate = receipt.TransDate
                     });
 
-                    db.CentralCashCollections.Add(new CentralCashCollection
+                    // Only cash goes to the cash drawer; Card/Bank and MFS are debited to their own ledgers.
+                    if (AccountingSetup.IsCashMethod(paymentMode))
                     {
-                        Amount = receipt.Amount,
-                        ModuleFlag = 1,
-                        HeadID = 1,
-                        EnteredBy = userId,
-                        TransDate = receipt.TransDate,
-                        TransDateCL = receipt.TransDate,
-                        ReferenceID = receipt.ID
-                    });
+                        db.CentralCashCollections.Add(new CentralCashCollection
+                        {
+                            Amount = receipt.Amount,
+                            ModuleFlag = 1,
+                            HeadID = 1,
+                            EnteredBy = userId,
+                            TransDate = receipt.TransDate,
+                            TransDateCL = receipt.TransDate,
+                            ReferenceID = receipt.ID
+                        });
+                    }
 
+                    var debitAccount = await AccountingSetup.PaymentAccountIdAsync(db, paymentMode);
                     var creditAccount = receipt.Against == "Advance" ? AccountingPosting.PatientAdvance : AccountingPosting.PatientReceivable;
                     var voucherMemo = $"IPD {receipt.Against} receipt {receipt.RegNo} ({paymentMode}{(string.IsNullOrWhiteSpace(transactionRef) ? "" : " Trx:" + transactionRef)})";
                     AccountingPosting.AddPostedVoucher(db, "Receipt", receipt.TransDate,
                         voucherMemo, $"IPD-RECEIPT:{receipt.ID}", userId,
-                        (AccountingPosting.Cash, receipt.Amount, 0), (creditAccount, 0, receipt.Amount));
+                        (debitAccount, receipt.Amount, 0), (creditAccount, 0, receipt.Amount));
 
                     if (finalBill is not null && isHospitalReceipt)
                     {
@@ -2326,25 +2413,35 @@
                     throw;
                 }
             });
-
-            if (savedReceipt != null)
-            {
-                Success(I18n.IsBangla ? $"মানি রিসিট MR-{savedReceipt.ID:D8} সফলভাবে পোস্ট করা হয়েছে।" : $"Money receipt MR-{savedReceipt.ID:D8} successfully posted.");
-                await LoadAsync();
-                if (selectedAdmission != null)
-                {
-                    await SelectAdmissionAsync(selectedAdmission);
-                }
-                amount = 0;
-            }
         }
         catch (Exception ex)
         {
-            Fail(I18n.IsBangla ? $"রিসিট পোস্ট করা যায়নি: {ex.Message}" : $"Could not post receipt: {ex.Message}");
+            Fail(I18n.IsBangla ? $"রিসিট পোস্ট করা যায়নি: {ex.Message}" : $"Could not post receipt: {ex.Message}");
+            return;
         }
         finally
         {
             isSaving = false;
+        }
+
+        if (savedReceipt == null) return;
+
+        // The receipt is committed; a reload failure must not look like a failed post (the user would post again).
+        var postedText = I18n.IsBangla ? $"মানি রিসিট MR-{savedReceipt.ID:D8} সফলভাবে পোস্ট করা হয়েছে।" : $"Money receipt MR-{savedReceipt.ID:D8} successfully posted.";
+        amount = 0;
+        try
+        {
+            await LoadAsync();
+            if (selectedAdmission != null)
+            {
+                await SelectAdmissionAsync(selectedAdmission);
+            }
+            amount = 0;
+            Success(postedText);
+        }
+        catch (Exception ex)
+        {
+            Success(postedText + (I18n.IsBangla ? $" (সংরক্ষিত হয়েছে, কিন্তু রিফ্রেশ ব্যর্থ: {ex.Message})" : $" (Saved, but refresh failed: {ex.Message})"));
         }
     }
 
@@ -2396,16 +2493,20 @@
                         TransDate = DateTime.Now
                     });
 
-                    db.CentralCashCollections.Add(new CentralCashCollection
+                    // Undo the cash-drawer entry only if the receipt made one (Card/Bank/MFS receipts have none).
+                    if (await db.CentralCashCollections.AnyAsync(x => x.ModuleFlag == 1 && x.ReferenceID == item.ID && x.Amount > 0))
                     {
-                        Amount = -item.Amount,
-                        ModuleFlag = 1,
-                        HeadID = 1,
-                        EnteredBy = userId,
-                        TransDate = DateTime.Now,
-                        TransDateCL = DateTime.Now,
-                        ReferenceID = item.ID
-                    });
+                        db.CentralCashCollections.Add(new CentralCashCollection
+                        {
+                            Amount = -item.Amount,
+                            ModuleFlag = 1,
+                            HeadID = 1,
+                            EnteredBy = userId,
+                            TransDate = DateTime.Now,
+                            TransDateCL = DateTime.Now,
+                            ReferenceID = item.ID
+                        });
+                    }
 
                     db.FinancialReversals.Add(new FinancialReversal
                     {
@@ -2447,13 +2548,37 @@
         printTargetReceipt = item;
         patientSearchText = item.RegNo;
 
+        // Depositor/remarks are not stored; mode and Trx ID come from the voucher memo "(Mode Trx:Ref)".
+        depositorName = "";
+        depositorPhone = "";
+        remarks = "";
+        paymentMode = "Cash";
+        transactionRef = "";
+
         await using var db = await DbFactory.CreateDbContextAsync();
+        var memo = await db.AccountVouchers.AsNoTracking()
+            .Where(x => x.Reference == $"IPD-RECEIPT:{item.ID}")
+            .OrderBy(x => x.ID).Select(x => x.Narration).FirstOrDefaultAsync();
+        var open = memo?.LastIndexOf('(') ?? -1;
+        if (memo != null && open >= 0 && memo.EndsWith(')'))
+        {
+            var inner = memo[(open + 1)..^1];
+            var trx = inner.IndexOf(" Trx:", StringComparison.Ordinal);
+            paymentMode = (trx >= 0 ? inner[..trx] : inner).Trim();
+            transactionRef = trx >= 0 ? inner[(trx + 5)..].Trim() : "";
+            if (paymentMode.Length == 0) paymentMode = "Cash";
+        }
+
         var adm = await db.PatientAdmissions.AsNoTracking().FirstOrDefaultAsync(x => x.RegNo == item.RegNo);
         if (adm != null)
         {
             printTargetAdmission = adm;
             await SelectAdmissionAsync(adm);
             printTargetPatient = selectedPatient;
+        }
+        if (reversedReceiptIds.Contains(item.ID))
+        {
+            Fail(I18n.IsBangla ? $"MR-{item.ID:D8} রিভার্স / বাতিল করা হয়েছে। প্রিন্টে \"REVERSED / CANCELLED\" চিহ্ন থাকবে।" : $"MR-{item.ID:D8} is reversed / cancelled. The print will be marked REVERSED / CANCELLED.");
         }
         CloseQueueDrawer();
     }

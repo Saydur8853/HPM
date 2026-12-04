@@ -25,10 +25,6 @@
                 <span class="ipd-kpi-pill cleaning" title="@I18n.T("Awaiting cleaning")">@I18n.T("Cleaning"): <strong>@cleaningCount</strong></span>
                 <span class="ipd-kpi-pill rate" title="@I18n.T("Occupancy rate")">@(beds.Count == 0 ? "0%" : $"{Math.Round((double)occupiedCount / beds.Count * 100, 1)}%")</span>
             </div>
-            @if (!string.IsNullOrWhiteSpace(message))
-            {
-                <span class="appt-inline-alert @messageClass" title="@message">@message</span>
-            }
         </div>
 
         <div class="appt-top-actions">
@@ -40,6 +36,15 @@
             <NavLink href="ipd/admissions" class="btn btn-primary appt-btn appt-book-btn">+ @I18n.T("New admission")</NavLink>
         </div>
     </div>
+
+    @if (!string.IsNullOrWhiteSpace(message))
+    {
+        <div class="tk-footer-msg tk-footer-msg-@messageClass" role="@(messageClass == "danger" ? "alert" : "status")" style="max-width: none; margin: 6px 0;">
+            <span class="tk-footer-msg-icon">@(messageClass == "danger" ? "⚠" : "✓")</span>
+            <span style="flex: 1 1 auto;">@message</span>
+            <button type="button" class="btn btn-ghost appt-btn" style="min-height: 28px; padding: 0 8px;" @onclick="() => message = string.Empty" title="@I18n.T("Close")">✕</button>
+        </div>
+    }
 
     <!-- Main Classic Board Card -->
     <div class="ipd-bed-workspace">
@@ -223,7 +228,8 @@
 
                     <div class="appt-field-group">
                         <span class="appt-field-label">@I18n.T("Transfer date & time *")</span>
-                        <InputDate Type="InputDateType.DateTimeLocal" class="classic-input" @bind-Value="transferDate" />
+                        <InputDate Type="InputDateType.DateTimeLocal" class="classic-input" @bind-Value="transferDate" @bind-Value:after="MarkTransferDateEdited" />
+                        <small style="font-size: 11.5px; color: #64748b;">@(transferDateEdited ? I18n.T("Custom time will be used. It cannot be more than 5 minutes in the future.") : I18n.T("Leave unchanged to record the current time when you confirm."))</small>
                     </div>
 
                     <div class="appt-field-group">
@@ -232,9 +238,15 @@
                     </div>
                 </div>
 
-                <div class="appt-form-footer">
+                <div class="appt-form-footer" style="flex-wrap: wrap; gap: 8px;">
+                    @if (!string.IsNullOrWhiteSpace(transferError))
+                    {
+                        <div class="tk-footer-msg tk-footer-msg-danger" role="alert" style="flex: 1 1 100%; max-width: none;">
+                            <span class="tk-footer-msg-icon">⚠</span><span>@transferError</span>
+                        </div>
+                    }
                     <div class="appt-footer-right-actions">
-                        <button type="button" class="btn btn-ghost appt-btn" @onclick="CloseTransferModal">@I18n.T("Cancel")</button>
+                        <button type="button" class="btn btn-ghost appt-btn" @onclick="CloseTransferModal" disabled="@isSubmitting">@I18n.T("Cancel")</button>
                         <button type="button" class="btn btn-primary appt-btn appt-book-btn" @onclick="ExecuteTransferAsync" disabled="@(targetBedId <= 0 || isSubmitting)">
                             ✓ @(isSubmitting ? I18n.T("Saving…") : I18n.T("Confirm & Transfer Bed"))
                         </button>
@@ -259,7 +271,8 @@
             <div><span>@I18n.T("Patient Name")</span> <b>@lastTransfer.PatientName</b></div>
             <div><span>@I18n.T("From Bed:")</span> <b>@lastTransfer.FromBed</b></div>
             <div><span>@I18n.T("To Bed:")</span> <b>@lastTransfer.ToBed</b></div>
-            <div><span>@I18n.T("New Rate:")</span> <b>@I18n.FormatCurrency(lastTransfer.Rate) / day</b></div>
+            <div><span>@I18n.T("Transfer Date & Time:")</span> <b>@lastTransfer.TransferDate.ToString("dd MMM yyyy hh:mm tt")</b></div>
+            <div><span>@I18n.T("Bed Rate (Old → New):")</span> <b>@I18n.FormatCurrency(lastTransfer.FromRate) → @I18n.FormatCurrency(lastTransfer.Rate) / day</b></div>
             <div><span>@I18n.T("Reason:")</span> <b>@(string.IsNullOrWhiteSpace(lastTransfer.Remarks) ? "—" : lastTransfer.Remarks)</b></div>
         </div>
 
@@ -291,6 +304,8 @@
     private int targetBedId = 0;
     private string transferRemarks = "";
     private DateTime transferDate = DateTime.Now;
+    private bool transferDateEdited;
+    private string transferError = "";
     private List<BedCabin> availableBedsForTransfer = [];
     private TransferReceipt? lastTransfer;
 
@@ -415,141 +430,248 @@
         targetBedId = 0;
         transferRemarks = "";
         transferDate = DateTime.Now;
+        transferDateEdited = false;
+        transferError = "";
         availableBedsForTransfer = beds.Where(b => b.ID != bed.ID && !b.IsAllocated && b.Status == BedStatuses.Available && !activeOccupancies.ContainsKey(b.ID)).OrderBy(b => b.Name).ToList();
         transferModalOpen = true;
     }
 
     private void CloseTransferModal()
     {
+        if (isSubmitting) return; // never close mid-save (backdrop click / Cancel)
         transferModalOpen = false;
         activeTransferSource = null;
-        isSubmitting = false;
+        transferError = "";
     }
+
+    private void MarkTransferDateEdited() => transferDateEdited = true;
+
+    private string T(string bn, string en) => I18n.IsBangla ? bn : en;
 
     private async Task ExecuteTransferAsync()
     {
-        if (activeTransferSource == null || targetBedId <= 0) return;
+        if (isSubmitting) return;
+        if (activeTransferSource == null) return;
+        transferError = "";
+        if (targetBedId <= 0)
+        {
+            transferError = T("গন্তব্য বেড নির্বাচন করুন।", "Select a destination bed.");
+            return;
+        }
+
         isSubmitting = true;
 
+        // Snapshot UI state before any await: the modal fields can change while the save runs.
+        var sourceBedId = activeTransferSource.Bed.ID;
+        var admissionId = activeTransferSource.Occupancy.AdmissionID;
+        var patientName = activeTransferSource.Occupancy.PatientName;
+        var destBedId = targetBedId;
+        var submittedAt = DateTime.Now;
+        var when = transferDateEdited ? transferDate : submittedAt; // untouched field = "now" at submit
+        when = new DateTime(when.Year, when.Month, when.Day, when.Hour, when.Minute, when.Second, when.Kind);
+        var remarks = (transferRemarks ?? "").Trim();
+
+        if (when > submittedAt.AddMinutes(5))
+        {
+            transferError = T("স্থানান্তরের সময় ভবিষ্যতে (৫ মিনিটের বেশি) হতে পারে না।", "Transfer time cannot be more than 5 minutes in the future.");
+            isSubmitting = false;
+            return;
+        }
+
+        TransferReceipt receipt;
         try
         {
-            var receipt = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
-            {
-            var sourceBed = await db.BedCabins.FindAsync(activeTransferSource.Bed.ID);
-            var targetBed = await db.BedCabins.FindAsync(targetBedId);
-            var admission = await db.PatientAdmissions.FirstOrDefaultAsync(x => x.ID == activeTransferSource.Occupancy.AdmissionID);
-
-            if (sourceBed == null || targetBed == null || admission == null)
-                throw new InvalidOperationException(I18n.IsBangla ? "বেড স্থানান্তর ত্রুটি: রেকর্ড পাওয়া যায়নি।" : "Bed transfer error: Record not found.");
-
-            var targetHasActiveAdmission = await db.PatientAdmissions
-                .AnyAsync(x => x.IsAdmitted == true && x.BedCabinID == targetBed.ID && x.ID != admission.ID);
-            if (targetBed.IsAllocated || targetBed.Status != BedStatuses.Available || targetHasActiveAdmission)
-                throw new InvalidOperationException(I18n.IsBangla ? "নির্বাচিত গন্তব্য বেডটি ইতিমধ্যে অন্য রোগীর জন্য বরাদ্দকৃত।" : "Selected destination bed is already allocated.");
-
-            var activeMovement = await db.BedCabinTransactions
-                .Where(x => x.RegNo == admission.RegNo && x.EndDate == null)
-                .OrderByDescending(x => x.StartDate)
-                .FirstOrDefaultAsync();
-
-            if (transferDate < (admission.AdmissionDate ?? DateTime.MinValue)
-                || (activeMovement != null && transferDate <= activeMovement.StartDate))
-                throw new InvalidOperationException(I18n.IsBangla ? "স্থানান্তরের সময় অবশ্যই ভর্তি ও বর্তমান বেড বরাদ্দের পরের হতে হবে।" : "Transfer time must be after the admission and current bed-allocation time.");
-
-            var openTransactions = await db.BedCabinTransactions
-                .Where(x => x.RegNo == admission.RegNo && x.EndDate == null)
-                .ToListAsync();
-
-            foreach (var t in openTransactions)
-            {
-                t.EndDate = transferDate.AddMinutes(-1);
-            }
-
-            sourceBed.IsAllocated = false;
-            sourceBed.Status = BedStatuses.Cleaning;
-            targetBed.IsAllocated = true;
-            targetBed.Status = BedStatuses.Occupied;
-
-            db.BedTurnovers.Add(new BedTurnover
-            {
-                BedCabinID = sourceBed.ID,
-                AdmissionID = admission.ID,
-                RegNo = admission.RegNo,
-                Status = "Cleaning",
-                RequestedAt = DateTime.Now
-            });
-
-            admission.BedCabinID = targetBed.ID;
-            admission.BedAdmissionDate = transferDate;
-            if (!string.IsNullOrWhiteSpace(transferRemarks))
-            {
-                admission.Comments = string.IsNullOrWhiteSpace(admission.Comments)
-                    ? $"Transferred to {targetBed.Name}: {transferRemarks}"
-                    : $"{admission.Comments} | Transferred to {targetBed.Name}: {transferRemarks}";
-            }
-
-            var targetCategory = await db.BedCategories.FindAsync(targetBed.CategoryID);
             var userId = await CurrentUserIdAsync();
-            var targetRate = targetCategory?.Rate ?? 0;
-            long patientTransactionId;
-
-            if (admission.IsPackage == true)
+            receipt = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
             {
-                var charge = new PatientPackageTransaction
+                var sourceBed = await db.BedCabins.FindAsync(sourceBedId);
+                var targetBed = await db.BedCabins.FindAsync(destBedId);
+                var admission = await db.PatientAdmissions.FirstOrDefaultAsync(x => x.ID == admissionId);
+
+                if (sourceBed == null || targetBed == null || admission == null)
+                    throw new InvalidOperationException(T("বেড স্থানান্তর ত্রুটি: রেকর্ড পাওয়া যায়নি।", "Bed transfer error: Record not found."));
+
+                // Re-check everything inside the transaction: another user may have acted since the board was loaded.
+                if (admission.IsAdmitted != true)
+                    throw new InvalidOperationException(T("রোগী আর ভর্তি নেই (ডিসচার্জ হয়েছে)। বোর্ড রিফ্রেশ করুন।", "The patient is no longer admitted (already discharged). Refresh the board."));
+                if (admission.BedCabinID != sourceBed.ID)
+                    throw new InvalidOperationException(T("রোগীকে ইতিমধ্যে অন্য বেডে সরানো হয়েছে — বোর্ড রিফ্রেশ করুন।", "Patient was already moved to another bed — refresh the board and try again."));
+                if (await db.IpdFinalBills.AnyAsync(x => x.AdmissionID == admission.ID))
+                    throw new InvalidOperationException(T("এই ভর্তির চূড়ান্ত বিল তৈরি হয়েছে; এখন বেড স্থানান্তর করা যাবে না।", "A final bill already exists for this admission, so the bed can no longer be transferred."));
+                if (when > DateTime.Now.AddMinutes(5))
+                    throw new InvalidOperationException(T("স্থানান্তরের সময় ভবিষ্যতে হতে পারে না।", "Transfer time cannot be in the future."));
+
+                var targetHasActiveAdmission = await db.PatientAdmissions
+                    .AnyAsync(x => x.IsAdmitted == true && x.BedCabinID == targetBed.ID && x.ID != admission.ID);
+                if (targetBed.ID == sourceBed.ID || targetBed.IsAllocated || targetBed.Status != BedStatuses.Available || targetHasActiveAdmission)
+                    throw new InvalidOperationException(T("নির্বাচিত গন্তব্য বেডটি ইতিমধ্যে অন্য রোগীর জন্য বরাদ্দকৃত।", "Selected destination bed is already allocated."));
+
+                // Destination bed history must be free from the transfer time onwards (no open row, no row ending later).
+                var targetConflict = await db.BedCabinTransactions.AsNoTracking()
+                    .Where(x => x.BedCabinID == targetBed.ID && (x.EndDate == null || x.EndDate > when))
+                    .OrderByDescending(x => x.StartDate)
+                    .FirstOrDefaultAsync();
+                if (targetConflict != null)
+                    throw new InvalidOperationException(targetConflict.EndDate == null
+                        ? T($"{targetBed.Name} বেডে এখনো একটি খোলা বরাদ্দ রেকর্ড আছে (রেজি. {targetConflict.RegNo})। বেড ইতিহাস ঠিক না করা পর্যন্ত স্থানান্তর সম্ভব নয়।",
+                            $"Bed {targetBed.Name} still has an open occupancy record (Reg {targetConflict.RegNo}). Fix the bed history before transferring a patient into it.")
+                        : T($"{targetBed.Name} বেডের আগের রোগী (রেজি. {targetConflict.RegNo}) {targetConflict.EndDate:dd MMM yyyy hh:mm tt} পর্যন্ত ছিলেন। এর পরের সময় নির্বাচন করুন।",
+                            $"Bed {targetBed.Name} was occupied by Reg {targetConflict.RegNo} until {targetConflict.EndDate:dd MMM yyyy hh:mm tt}. Choose a transfer time after that."));
+
+                var patientRows = await db.BedCabinTransactions
+                    .Where(x => x.RegNo == admission.RegNo)
+                    .OrderBy(x => x.StartDate)
+                    .ToListAsync();
+                var openRows = patientRows.Where(x => x.EndDate == null).ToList();
+
+                var timeError = T("স্থানান্তরের সময় অবশ্যই ভর্তি ও বর্তমান বেড বরাদ্দের পরের হতে হবে।", "Transfer time must be after the admission and current bed-allocation time.");
+                if (when < (admission.AdmissionDate ?? DateTime.MinValue)) throw new InvalidOperationException(timeError);
+                if (patientRows.Count > 0 && when <= patientRows.Max(x => x.StartDate)) throw new InvalidOperationException(timeError);
+
+                var sourceCategory = await db.BedCategories.FindAsync(sourceBed.CategoryID);
+                var sourceRate = sourceCategory?.Rate ?? 0;
+
+                if (openRows.Count > 1)
+                    throw new InvalidOperationException(T("এই রোগীর একাধিক খোলা বেড রেকর্ড আছে। স্বয়ংক্রিয়ভাবে ঠিক করা নিরাপদ নয় — অ্যাডমিনকে বেড ইতিহাস ঠিক করতে বলুন।",
+                        "This patient has more than one open bed record. It is not safe to guess which one is correct — ask an administrator to fix the bed history first."));
+                if (openRows.Count == 1 && openRows[0].BedCabinID != sourceBed.ID)
+                    throw new InvalidOperationException(T("রোগীর খোলা বেড রেকর্ড বর্তমান বেডের সাথে মিলছে না। বোর্ড রিফ্রেশ করুন বা বেড ইতিহাস ঠিক করুন।",
+                        "The patient's open bed record does not match the current bed. Refresh the board or fix the bed history."));
+
+                if (openRows.Count == 1)
                 {
-                    RegNo = admission.RegNo,
-                    ServiceID = targetBed.ID,
-                    ServiceRate = targetRate,
-                    Quantity = 0,
-                    IpdDepartmentID = targetCategory?.IpdDepartmentID,
-                    EnteredBy = userId,
-                    TransDate = DateTime.Now
-                };
-                db.PatientPackageTransactions.Add(charge);
-                await db.SaveChangesAsync();
-                patientTransactionId = charge.ID;
-            }
-            else
-            {
-                var charge = new PatientTransaction
+                    openRows[0].EndDate = when.AddMinutes(-1);
+                }
+                else if (patientRows.Count > 0)
                 {
+                    // History exists but every row is closed: we cannot tell which period the current bed covers.
+                    throw new InvalidOperationException(T("এই রোগীর বেড ইতিহাসে কোনো খোলা রেকর্ড নেই, তাই বর্তমান বেডের সময়কাল নিশ্চিত নয়। বিল ভুল হওয়া এড়াতে স্থানান্তর বন্ধ রাখা হয়েছে — অ্যাডমিনকে বেড ইতিহাস ঠিক করতে বলুন।",
+                        "The patient's bed history has no open record, so the current bed period is unclear. To avoid a wrong bed bill the transfer was stopped — ask an administrator to fix the bed history."));
+                }
+                else
+                {
+                    // No bed rows at all (legacy admission): record the stay in the current bed so it is billed, then open the new one.
+                    var historicStart = admission.BedAdmissionDate ?? admission.AdmissionDate;
+                    if (historicStart == null || historicStart.Value >= when.AddMinutes(-1))
+                        throw new InvalidOperationException(T("বর্তমান বেডে ভর্তির সময় পাওয়া যায়নি বা স্থানান্তরের সময়ের পরে। বেড ইতিহাস ঠিক করুন।",
+                            "The current bed's start time is missing or not before the transfer time. Fix the admission's bed date first."));
+                    var historicEnd = when.AddMinutes(-1);
+                    var sourceOverlap = await db.BedCabinTransactions.AsNoTracking()
+                        .AnyAsync(x => x.BedCabinID == sourceBed.ID && x.RegNo != admission.RegNo
+                                       && x.StartDate < historicEnd && (x.EndDate == null || x.EndDate > historicStart.Value));
+                    if (sourceOverlap)
+                        throw new InvalidOperationException(T("বর্তমান বেডের ইতিহাসে অন্য রোগীর সময়কালের সাথে মিল পাওয়া গেছে। স্বয়ংক্রিয় রেকর্ড তৈরি নিরাপদ নয় — বেড ইতিহাস ঠিক করুন।",
+                            "The current bed's history overlaps another patient's stay, so its record cannot be created safely. Fix the bed history first."));
+                    db.BedCabinTransactions.Add(new BedCabinTransaction
+                    {
+                        BedCabinID = sourceBed.ID,
+                        RegNo = admission.RegNo,
+                        PatientID = admission.PatientID,
+                        Rate = sourceRate,
+                        StartDate = historicStart.Value,
+                        EndDate = historicEnd
+                    });
+                }
+
+                sourceBed.IsAllocated = false;
+                sourceBed.Status = BedStatuses.Cleaning;
+                targetBed.IsAllocated = true;
+                targetBed.Status = BedStatuses.Occupied;
+
+                db.BedTurnovers.Add(new BedTurnover
+                {
+                    BedCabinID = sourceBed.ID,
+                    AdmissionID = admission.ID,
                     RegNo = admission.RegNo,
-                    ServiceID = targetBed.ID,
-                    ServiceRate = targetRate,
-                    Quantity = 0,
-                    IpdDepartmentID = targetCategory?.IpdDepartmentID,
-                    EnteredBy = userId,
-                    TransDate = DateTime.Now
-                };
-                db.PatientTransactions.Add(charge);
+                    Status = "Cleaning",
+                    RequestedAt = DateTime.Now
+                });
+
+                admission.BedCabinID = targetBed.ID;
+                admission.BedAdmissionDate = when;
+                if (!string.IsNullOrWhiteSpace(remarks))
+                {
+                    var comments = string.IsNullOrWhiteSpace(admission.Comments)
+                        ? $"Transferred to {targetBed.Name}: {remarks}"
+                        : $"{admission.Comments} | Transferred to {targetBed.Name}: {remarks}";
+                    admission.Comments = comments.Length > 200 ? comments[..200] : comments; // column is 200 chars
+                }
+
+                var targetCategory = await db.BedCategories.FindAsync(targetBed.CategoryID);
+                var targetRate = targetCategory?.Rate ?? 0;
+                long patientTransactionId;
+
+                if (admission.IsPackage == true)
+                {
+                    var charge = new PatientPackageTransaction
+                    {
+                        RegNo = admission.RegNo,
+                        ServiceID = targetBed.ID,
+                        ServiceRate = targetRate,
+                        Quantity = 0,
+                        IpdDepartmentID = targetCategory?.IpdDepartmentID,
+                        EnteredBy = userId,
+                        TransDate = DateTime.Now
+                    };
+                    db.PatientPackageTransactions.Add(charge);
+                    await db.SaveChangesAsync();
+                    patientTransactionId = charge.ID;
+                }
+                else
+                {
+                    var charge = new PatientTransaction
+                    {
+                        RegNo = admission.RegNo,
+                        ServiceID = targetBed.ID,
+                        ServiceRate = targetRate,
+                        Quantity = 0,
+                        IpdDepartmentID = targetCategory?.IpdDepartmentID,
+                        EnteredBy = userId,
+                        TransDate = DateTime.Now
+                    };
+                    db.PatientTransactions.Add(charge);
+                    await db.SaveChangesAsync();
+                    patientTransactionId = charge.ID;
+                }
+
+                db.BedCabinTransactions.Add(new BedCabinTransaction
+                {
+                    BedCabinID = targetBed.ID,
+                    RegNo = admission.RegNo,
+                    PatientID = admission.PatientID,
+                    Rate = targetRate,
+                    PatientTransactionID = patientTransactionId,
+                    StartDate = when
+                });
+
                 await db.SaveChangesAsync();
-                patientTransactionId = charge.ID;
-            }
+                return new TransferReceipt(admission.RegNo, admission.PatientID, patientName,
+                    sourceBed.Name, targetBed.Name, sourceRate, targetRate, when, remarks);
+            }, System.Data.IsolationLevel.Serializable);
+        }
+        catch (Exception ex)
+        {
+            // keep the modal open so the user can correct the time / bed and retry
+            transferError = T($"স্থানান্তর ব্যর্থ হয়েছে: {ex.GetBaseException().Message}", $"Transfer failed: {ex.GetBaseException().Message}");
+            isSubmitting = false;
+            return;
+        }
 
-            db.BedCabinTransactions.Add(new BedCabinTransaction
-            {
-                BedCabinID = targetBed.ID,
-                RegNo = admission.RegNo,
-                PatientID = admission.PatientID,
-                Rate = targetRate,
-                PatientTransactionID = patientTransactionId,
-                StartDate = transferDate
-            });
+        lastTransfer = receipt;
+        isSubmitting = false;
+        CloseTransferModal();
+        Success(T($"রোগী {receipt.RegNo}-কে {receipt.FromBed} থেকে {receipt.ToBed}-এ সফলভাবে স্থানান্তর করা হয়েছে ({receipt.TransferDate:dd MMM yyyy hh:mm tt})। স্লিপ প্রিন্টের জন্য প্রস্তুত।",
+            $"Patient {receipt.RegNo} successfully transferred from {receipt.FromBed} to {receipt.ToBed} at {receipt.TransferDate:dd MMM yyyy hh:mm tt}. Transfer slip is ready to print."));
 
-            await db.SaveChangesAsync();
-            return new TransferReceipt(admission.RegNo, admission.PatientID, activeTransferSource.Occupancy.PatientName,
-                sourceBed.Name, targetBed.Name, targetRate, transferDate, transferRemarks);
-            });
-
-            lastTransfer = receipt;
-            Success(I18n.IsBangla ? $"রোগী {receipt.RegNo}-কে {receipt.FromBed} থেকে {receipt.ToBed}-এ সফলভাবে স্থানান্তর করা হয়েছে। স্লিপ প্রিন্টের জন্য প্রস্তুত।" : $"Patient {receipt.RegNo} successfully transferred from {receipt.FromBed} to {receipt.ToBed}. Transfer slip is ready to print.");
-            CloseTransferModal();
+        // Refresh outside the save try: a failed reload must not be reported as a failed transfer.
+        try
+        {
             await LoadAsync();
         }
         catch (Exception ex)
         {
-            Fail(I18n.IsBangla ? $"স্থানান্তর ব্যর্থ হয়েছে: {ex.Message}" : $"Transfer failed: {ex.Message}");
-            CloseTransferModal();
+            Fail(T($"স্থানান্তর সংরক্ষিত হয়েছে, কিন্তু বোর্ড রিফ্রেশ করা যায়নি: {ex.GetBaseException().Message}",
+                $"Transfer was saved, but the board could not be refreshed: {ex.GetBaseException().Message}. Press Refresh status."));
         }
     }
 
@@ -582,5 +704,5 @@
 
     private sealed record TransferSource(BedCabin Bed, OccupancyDetails Occupancy);
     private sealed record TransferReceipt(string RegNo, string? PatientID, string? PatientName, string FromBed,
-        string ToBed, decimal Rate, DateTime TransferDate, string Remarks);
+        string ToBed, decimal FromRate, decimal Rate, DateTime TransferDate, string Remarks);
 }
