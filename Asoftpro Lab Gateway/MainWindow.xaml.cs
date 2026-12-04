@@ -1,5 +1,6 @@
 using System.Data;
 using System.Diagnostics;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -9,23 +10,29 @@ namespace Asoftpro.LabGateway;
 
 public partial class MainWindow : Window
 {
-    private readonly GatewayConfig config;
+    private GatewayConfig config;
     private readonly GatewayStore store;
     private readonly Dictionary<string, DevicePanel> panels = [];
+    private DataTable? connectionTable;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly Forms.NotifyIcon tray;
     private readonly EventWaitHandle openSignal = new(false, EventResetMode.AutoReset, @"Local\AsoftproLabGateway.OpenPortal");
     private readonly RegisteredWaitHandle openRegistration;
     private readonly bool preview;
-    private bool refreshing, exiting, loaded;
+    private readonly CancellationTokenSource lifetime = new();
+    private bool refreshing, refreshPending, editingConnection, exiting, loaded;
 
     public MainWindow(GatewayConfig config, bool startInTray = false, bool preview = false)
     {
         InitializeComponent(); Theme.Apply(this); this.config = config; store = new(config); this.preview = preview;
+        var version = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
+            ?? typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+        VersionText.Text = $"Version {version}";
         foreach (var device in DeviceCatalog.All)
         {
             var panel = new DevicePanel(device);
             panel.ConnectionRequested += (_, _) => OpenConnectionSettings(device.Id);
+            panel.DataRequested += async (_, _) => { if (loaded) await RefreshAsync(); };
             panels.Add(device.Id, panel);
             DeviceTabs.Items.Add(new TabItem { Header = device.TabName, Content = panel, Tag = device.Id });
         }
@@ -41,16 +48,18 @@ public partial class MainWindow : Window
         menu.Items.Add("Open", null, (_, _) => Dispatcher.Invoke(OpenPortal));
         menu.Items.Add("Exit portal", null, (_, _) => Dispatcher.Invoke(() => { exiting = true; Close(); }));
         tray.ContextMenuStrip = menu; tray.DoubleClick += (_, _) => Dispatcher.Invoke(OpenPortal);
-        timer.Tick += async (_, _) => await RefreshAsync();
+        timer.Tick += async (_, _) => await RefreshAsync(automatic: true);
         Loaded += async (_, _) =>
         {
             loaded = true;
             if (preview) { ShowPreview(); return; }
+            try { await store.InitializeAsync(lifetime.Token); }
+            catch (Exception error) { ErrorText.Text = SafeError.Describe(error); }
             if (startInTray) Hide();
             await RefreshAsync(); timer.Start();
         };
         Closing += (_, e) => { if (!exiting && !preview) { e.Cancel = true; Hide(); } };
-        Closed += (_, _) => { timer.Stop(); tray.Dispose(); openRegistration.Unregister(null); openSignal.Dispose(); };
+        Closed += (_, _) => { lifetime.Cancel(); timer.Stop(); tray.Dispose(); openRegistration.Unregister(null); openSignal.Dispose(); };
     }
 
     public void SelectDevice(string id)
@@ -59,11 +68,27 @@ public partial class MainWindow : Window
             if (Equals(tab.Tag, id)) { DeviceTabs.SelectedItem = tab; return; }
     }
     private void OpenPortal() { Show(); WindowState = WindowState.Normal; Activate(); }
-    private async Task RefreshAsync()
+    private async Task RefreshAsync(bool automatic = false)
     {
-        if (refreshing || preview) return;
+        if (preview || exiting) return;
+        if (refreshing) { if (!automatic) refreshPending = true; return; }
         refreshing = true;
+        try
+        {
+            do
+            {
+                refreshPending = false;
+                await RefreshOnceAsync(automatic);
+                automatic = false;
+            } while (refreshPending && !exiting && !lifetime.IsCancellationRequested);
+        }
+        finally { refreshing = false; }
+    }
+    private async Task RefreshOnceAsync(bool automatic)
+    {
         var databaseReached = false;
+        DevicePanel? loadingPanel = null;
+        string? historyError = null;
         try
         {
             var devices = await store.QueryAsync("""
@@ -71,31 +96,45 @@ public partial class MainWindow : Window
                 WHEN heartbeat_at IS NULL OR heartbeat_at < now()-interval '20 seconds' THEN 'Receiver offline'
                 ELSE connection_status END AS "Status",last_received_at AS "Last message",last_saved_at AS "Last result",detail AS "Detail"
                 FROM devices ORDER BY name
-                """);
+                """, ct: lifetime.Token);
             databaseReached = true;
+            if (DeviceTabs.SelectedItem is TabItem { Header: "HPM Sync" })
+            {
+                var sync = await store.QueryAsync("""
+                    SELECT (SELECT count(*) FROM results WHERE hpm_sent_at IS NULL AND NOT sync_blocked) AS pending,
+                      (SELECT count(*) FROM results WHERE hpm_sent_at IS NOT NULL) AS sent,
+                      (SELECT count(*) FROM results WHERE sync_blocked) AS blocked,
+                      (SELECT detail FROM hpm_sync_state WHERE id=1) AS detail,
+                      (SELECT updated_at FROM hpm_sync_state WHERE id=1) AS updated
+                    """, ct: lifetime.Token);
+                var row = sync.Rows[0];
+                SyncStatusText.Text = (config.HpmSync.Enabled ? "Enabled: " + config.HpmSync.BaseUrl : "Sync disabled. Configure HPM Sync to send results.")
+                    + $"\nPending: {row["pending"]} · Sent to inbox: {row["sent"]} · Needs review: {row["blocked"]}\n{row["detail"]}\nLast worker update (UTC): {row["updated"]}";
+                SyncReviewGrid.ItemsSource = (await store.QueryAsync("SELECT sample_id AS sample,test_code AS test,sync_detail AS detail FROM results WHERE sync_blocked ORDER BY id DESC LIMIT 50", ct: lifetime.Token)).DefaultView;
+            }
             ConnectionStatusTable.ApplyConfiguration(devices, config);
             foreach (DataRow row in devices.Rows)
             {
                 var id = row["ID"].ToString()!;
                 if (panels.TryGetValue(id, out var panel)) panel.SetStatus(row["Status"].ToString()!, row["Detail"].ToString());
             }
-            ConnectionsGrid.ItemsSource = devices.DefaultView;
-            if (DeviceTabs.SelectedItem is TabItem { Content: DevicePanel selected })
+            connectionTable = HistoryTable.Update(connectionTable, devices);
+            if (!ReferenceEquals(ConnectionsGrid.ItemsSource, connectionTable.DefaultView)) ConnectionsGrid.ItemsSource = connectionTable.DefaultView;
+            if (DeviceTabs.SelectedItem is TabItem { Content: DevicePanel selected } && (!automatic || selected.BrowseState.Live))
             {
-                var results = await store.QueryAsync("""
-                    SELECT sample_id AS "Sample",test_code AS "Test code",test_name AS "Test",source_status AS "Device status",result_value AS "Result",unit AS "Unit",reference_range AS "Reference range",
-                    flag AS "Flag",completed_at_raw AS "Analyzer time",status AS "Status",received_at AS "Received"
-                    FROM results WHERE device_id=@device ORDER BY id DESC LIMIT 500
-                    """, selected.Device.Id);
-                var messages = await store.QueryAsync("""
-                    SELECT id AS "ID",received_at AS "Received",parse_status AS "Status",detail AS "Detail",payload
-                    FROM raw_messages WHERE device_id=@device ORDER BY id DESC LIMIT 200
-                    """, selected.Device.Id);
-                selected.SetData(results, messages);
+                loadingPanel = selected;
+                var kind = selected.Kind;
+                var state = selected.BrowseState;
+                var revision = state.Revision;
+                var request = state.Capture(automatic);
+                selected.SetLoading(true);
+                var page = await store.ReadHistoryAsync(selected.Device.Id, kind, request, lifetime.Token);
+                selected.Accept(kind, page, revision);
             }
             DatabaseState.Text = "Database: connected"; DatabaseState.Foreground = Theme.Brush("#087F8C");
             FooterText.Text = $"Updated {DateTime.Now:HH:mm:ss}"; ErrorText.Text = "";
         }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception error)
         {
             var databaseFailure = !databaseReached || error is Npgsql.NpgsqlException;
@@ -104,23 +143,56 @@ public partial class MainWindow : Window
             ConnectionsGrid.ItemsSource = null;
             foreach (var panel in panels.Values)
             {
-                panel.ClearData();
+                panel.SetLoading(false, "Refresh failed • previous rows may be outdated");
                 panel.SetStatus(panel.Device.DriverAvailable ? (config.GetDevice(panel.Device.Id).Enabled ? "Unknown" : "Not configured") : "Driver not configured");
             }
             ErrorText.Text = SafeError.Describe(error); FooterText.Text = "";
+            historyError = "Refresh failed • previous rows may be outdated";
         }
-        finally { refreshing = false; }
+        finally { loadingPanel?.SetLoading(false, historyError); }
     }
     private async void Refresh_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
-    private void OpenConnectionSettings(string deviceId)
+    private async void SyncSettings_Click(object sender, RoutedEventArgs e)
     {
-        if (preview) return;
+        if (preview || editingConnection) return;
+        editingConnection = true;
         try
         {
-            Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--connections " + deviceId) { UseShellExecute = true, Verb = "runas" });
-            exiting = true; Close();
+            using var editor = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--hpm-sync --portal-open") { UseShellExecute = true, Verb = "runas" })
+                ?? throw new InvalidOperationException("HPM Sync settings could not be opened.");
+            await editor.WaitForExitAsync(lifetime.Token);
+            if (exiting) return;
+            config = GatewayConfig.Load(); OpenPortal(); await RefreshAsync();
         }
-        catch { ErrorText.Text = "Administrator permission is required to change the connection."; }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223) { ErrorText.Text = "HPM Sync settings were cancelled."; }
+        catch (Exception error) { ErrorText.Text = SafeError.Describe(error); }
+        finally { editingConnection = false; }
+    }
+    private async void OpenConnectionSettings(string deviceId)
+    {
+        if (preview || editingConnection) return;
+        editingConnection = true;
+        foreach (var panel in panels.Values) panel.SetConnectionEditorOpen(true);
+        try
+        {
+            using var editor = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--connections " + deviceId + " --portal-open") { UseShellExecute = true, Verb = "runas" })
+                ?? throw new InvalidOperationException("The connection window could not be opened.");
+            await editor.WaitForExitAsync(lifetime.Token);
+            if (exiting) return;
+            config = GatewayConfig.Load();
+            OpenPortal();
+            await RefreshAsync();
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223)
+        { ErrorText.Text = "Connection setup was cancelled. The gateway is still open."; }
+        catch (Exception error) { ErrorText.Text = SafeError.Describe(error); }
+        finally
+        {
+            editingConnection = false;
+            foreach (var panel in panels.Values) panel.SetConnectionEditorOpen(false);
+        }
     }
     private void ShowPreview()
     {

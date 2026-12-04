@@ -1,0 +1,114 @@
+@page "/diagnostic/gateway-results"
+@attribute [Authorize(Roles = RoleNames.Administrator + "," + RoleNames.LabTechnician + "," + RoleNames.Doctor)]
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject LabGatewayService Gateway
+@inject AuthenticationStateProvider Authentication
+@using System.Security.Claims
+
+<PageTitle>Analyzer Incoming Results | @Branding.HospitalName</PageTitle>
+<div class="lab-gateway">
+    <h1>Analyzer Incoming Results</h1>
+    <p>Match by the HPM tube barcode, review the values, then import. Imported values remain unverified in <a href="/diagnostic/pathology-results">Pathology Results</a>.</p>
+    <AuthorizeView Roles="@RoleNames.Administrator"><a href="/diagnostic/gateway-setup">Gateway setup and test mapping</a></AuthorizeView>
+    @if (!string.IsNullOrEmpty(message)) { <div class="alert alert-info mt-2" role="status">@message</div> }
+    <fieldset disabled="@busy" class="mt-3">
+        <div class="row g-2 align-items-end">
+            <label class="col-md-5">Sample barcode / patient ID / analyzer test code<input class="form-control" @bind="search" maxlength="100" /></label>
+            <label class="col-md-3">Status<select class="form-select" @bind="status"><option value="Pending">Waiting for review</option><option value="Imported">Imported</option><option value="Rejected">Rejected</option><option value="All">All</option></select></label>
+            <div class="col-md-4"><button class="btn btn-primary" @onclick="SearchAsync">Search / Refresh</button></div>
+        </div>
+        @if (rows.Any(x => x.Status is not ("Imported" or "Rejected")))
+        {
+            <button class="btn btn-outline-primary mt-2" @onclick="ImportDisplayedAsync">Import displayed results as unverified</button>
+            <small class="d-block">Each result is checked separately. Unmatched, conflicting or non-final results stay here for attention.</small>
+        }
+        <div class="table-responsive mt-3"><table class="table table-striped"><thead><tr><th>Received (UTC)</th><th>Sample / patient</th><th>Analyzer / code</th><th>Result</th><th>Source</th><th>Status / detail</th><th>Review</th></tr></thead><tbody>
+        @foreach (var row in rows)
+        {
+            <tr @key="row.ID">
+                <td>@row.ReceivedAt.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                <td><code>@row.SampleID</code><br />@Patient(row.SampleID)</td>
+                <td>@row.DeviceID<br /><strong>@row.TestCode</strong></td>
+                <td><strong style="white-space:pre-wrap">@row.Value</strong> @row.Unit<br />Flag: @row.Flag<br />Analyzer range: @row.ReferenceRange</td>
+                <td>@row.SourceStatus<br />@row.CompletedAtRaw</td>
+                <td>@row.Status<br /><small>@row.Detail</small></td>
+                <td>
+                    @if (row.Status is not ("Imported" or "Rejected"))
+                    {
+                        <button class="btn btn-sm btn-primary mb-2" @onclick="() => ImportAsync(row.ID)">Import unverified</button>
+                        <button class="btn btn-sm btn-outline-danger" @onclick="() => rejectId = row.ID">Reject…</button>
+                    }
+                    @if (row.Status == "Imported") { <a href="/diagnostic/pathology-results">Open reports</a> }
+                    @if (rejectId == row.ID)
+                    {
+                        <label>Reason<input class="form-control" @bind="reason" maxlength="250" /></label>
+                        <button class="btn btn-sm btn-danger" @onclick="() => RejectAsync(row.ID)">Confirm rejection</button>
+                        <button class="btn btn-sm btn-secondary" @onclick="() => rejectId = null">Cancel</button>
+                    }
+                </td>
+            </tr>
+        }
+        </tbody></table></div>
+        @if (rows.Count == 0) { <p>No matching results.</p> }
+        <div class="d-flex gap-2 align-items-center">
+            <button class="btn btn-secondary" disabled="@(page == 0)" @onclick="PreviousAsync">Previous</button>
+            <span>Page @(page + 1) · @total results</span>
+            <button class="btn btn-secondary" disabled="@((page + 1) * PageSize >= total)" @onclick="NextAsync">Next</button>
+        </div>
+    </fieldset>
+</div>
+
+@code {
+    private const int PageSize = 50;
+    private List<LabGatewayIncomingResult> rows = [];
+    private Dictionary<long, string> patients = [];
+    private string search = "", status = "Pending", message = "", reason = "";
+    private long? rejectId;
+    private int page, total;
+    private bool busy;
+    protected override Task OnInitializedAsync() => RunAsync(LoadAsync);
+    private string Patient(string sample) => Hpm.LabIntegration.LabSampleCode.TryParse(sample, out var memo, out _) ? patients.GetValueOrDefault(memo, "Bill not found") : "Sample format needs review";
+    private async Task LoadAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var query = db.LabGatewayIncomingResults.AsNoTracking();
+        if (status == "Pending") query = query.Where(x => x.Status != "Imported" && x.Status != "Rejected");
+        else if (status != "All") query = query.Where(x => x.Status == status);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            // Patient ID is resolved through the bill; the analyzer is not trusted to identify a patient.
+            query = query.Where(x => x.SampleID.Contains(term) || x.TestCode.Contains(term)
+                || db.EmergencyMemos.Any(m => m.PatientID == term && x.SampleID.StartsWith("SMP-" + m.ID + "-")));
+        }
+        total = await query.CountAsync(); page = Math.Min(page, Math.Max(0, (total - 1) / PageSize));
+        rows = await query.OrderByDescending(x => x.ID).Skip(page * PageSize).Take(PageSize).ToListAsync();
+        var ids = rows.Select(x => Hpm.LabIntegration.LabSampleCode.TryParse(x.SampleID, out var memo, out _) ? memo : 0).Distinct().ToArray();
+        patients = await db.EmergencyMemos.AsNoTracking().Where(x => ids.Contains(x.ID)).ToDictionaryAsync(x => x.ID, x => (x.PatientID ?? "Walk-in") + " · " + x.PatientName);
+    }
+    private async Task RunAsync(Func<Task> work)
+    {
+        if (busy) return; busy = true;
+        try { await work(); }
+        catch (ArgumentException e) { message = e.Message; }
+        catch (Exception) { message = "The operation could not be completed. Refresh and retry; contact your administrator if it continues."; }
+        finally { busy = false; }
+    }
+    private async Task<int> ReviewerAsync() => int.Parse((await Authentication.GetAuthenticationStateAsync()).User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+    private Task ImportAsync(long id) => RunAsync(async () => { message = await Gateway.ImportAsync(id, await ReviewerAsync()); await LoadAsync(); });
+    private Task ImportDisplayedAsync() => RunAsync(async () =>
+    {
+        var reviewer = await ReviewerAsync(); var imported = 0; var attention = 0;
+        foreach (var row in rows.Where(x => x.Status is not ("Imported" or "Rejected")))
+        {
+            var detail = await Gateway.ImportAsync(row.ID, reviewer);
+            if (detail.StartsWith("Imported as unverified", StringComparison.Ordinal)) imported++; else attention++;
+        }
+        message = $"Imported: {imported}. Needs attention or already reviewed: {attention}. Verify reports in Pathology Results after checking completeness.";
+        await LoadAsync();
+    });
+    private Task RejectAsync(long id) => RunAsync(async () => { await Gateway.RejectAsync(id, await ReviewerAsync(), reason); rejectId = null; reason = ""; message = "Result rejected; original analyzer data retained."; await LoadAsync(); });
+    private Task SearchAsync() => RunAsync(async () => { page = 0; await LoadAsync(); });
+    private Task PreviousAsync() => RunAsync(async () => { page = Math.Max(0, page - 1); await LoadAsync(); });
+    private Task NextAsync() => RunAsync(async () => { page++; await LoadAsync(); });
+}

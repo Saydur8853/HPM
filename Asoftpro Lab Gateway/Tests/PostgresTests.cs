@@ -17,6 +17,42 @@ public sealed class PostgresFactAttribute : FactAttribute
 
 public class PostgresTests
 {
+    [PostgresFact] public async Task HistoryFiltersAndSnapshotPagingKeepOlderResultsAccessibleAndDeviceScoped()
+    {
+        await using var cluster = await TestCluster.StartAsync();
+        var store = new GatewayStore(cluster.Config); await store.InitializeAsync();
+        await store.QueryAsync("""
+            INSERT INTO raw_messages(device_id,fingerprint,payload,parse_status,detail,received_at)
+            SELECT 'MAGLUMI800','history-'||i,'payload sample-'||i,'Parsed','Example','2026-01-01 12:00:00+00'::timestamptz FROM generate_series(1,205) i;
+            INSERT INTO results(message_id,device_id,sample_id,test_code,result_value,unit,reference_range,flag,completed_at_raw,record_index,received_at)
+            SELECT id,device_id,'SAMPLE-'||id,'WBC','5','unit','','','',1,received_at FROM raw_messages;
+            INSERT INTO raw_messages(device_id,fingerprint,payload,parse_status,detail) VALUES('BS240','other','other','Parsed','Example');
+            INSERT INTO results(message_id,device_id,sample_id,test_code,result_value,unit,reference_range,flag,completed_at_raw,record_index)
+            SELECT id,device_id,'SAMPLE-205','WBC','999','','','','',1 FROM raw_messages WHERE device_id='BS240';
+            """);
+        var first = await store.ReadHistoryAsync("MAGLUMI800", HistoryKind.Results, new(new()));
+        Assert.Equal(205, first.Total); Assert.Equal(100, first.Rows.Rows.Count);
+        await store.QueryAsync("""
+            INSERT INTO raw_messages(device_id,fingerprint,payload,parse_status,detail) VALUES('MAGLUMI800','late','late','Parsed','Example');
+            INSERT INTO results(message_id,device_id,sample_id,test_code,result_value,unit,reference_range,flag,completed_at_raw,record_index)
+            SELECT id,device_id,'LATE','WBC','5','','','','',1 FROM raw_messages WHERE fingerprint='late';
+            """);
+        var second = await store.ReadHistoryAsync("MAGLUMI800", HistoryKind.Results, new(new(), 1, first.Anchor));
+        var third = await store.ReadHistoryAsync("MAGLUMI800", HistoryKind.Results, new(new(), 2, first.Anchor));
+        Assert.Equal(205, second.Total); Assert.Equal(100, second.Rows.Rows.Count); Assert.Equal(5, third.Rows.Rows.Count);
+        var ids = first.Rows.Rows.Cast<System.Data.DataRow>().Concat(second.Rows.Rows.Cast<System.Data.DataRow>()).Concat(third.Rows.Rows.Cast<System.Data.DataRow>()).Select(r => (long)r["ID"]).ToList();
+        Assert.Equal(205, ids.Distinct().Count());
+        var filter = new HistoryFilter("sample-205", new(2026, 1, 1), new(2026, 1, 1));
+        var result = await store.ReadHistoryAsync("MAGLUMI800", HistoryKind.Results, new(filter));
+        Assert.Equal(1, result.Total); Assert.Equal("5", result.Rows.Rows[0]["Result"]);
+        Assert.Equal(new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc).ToLocalTime().TimeOfDay,
+            ((DateTime)result.Rows.Rows[0]["Received"]).TimeOfDay);
+        var message = await store.ReadHistoryAsync("MAGLUMI800", HistoryKind.Messages, new(filter));
+        Assert.Equal(1, message.Total); Assert.Equal("payload sample-205", message.Rows.Rows[0]["payload"]);
+        Assert.Equal(0, (await store.ReadHistoryAsync("MAGLUMI800", HistoryKind.Messages, new(new("%")))).Total);
+        Assert.Equal(206, (await store.ReadHistoryAsync("MAGLUMI800", HistoryKind.Results, new(new()))).Total);
+    }
+
     [PostgresFact] public async Task ThreeReceiversStoreResultsSeparatelyAndAcknowledgeOnlyAfterCommit()
     {
         await using var cluster = await TestCluster.StartAsync();
@@ -216,7 +252,7 @@ public class PostgresTests
         }
     }
 
-    private sealed class TestCluster : IAsyncDisposable
+    internal sealed class TestCluster : IAsyncDisposable
     {
         public GatewayConfig Config { get; } = new();
         private readonly string bin;

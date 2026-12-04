@@ -101,6 +101,9 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<DiagnosticOrderItem> DiagnosticOrderItems => Set<DiagnosticOrderItem>();
     public DbSet<LabSampleCollection> LabSampleCollections => Set<LabSampleCollection>();
     public DbSet<LabTestResult> LabTestResults => Set<LabTestResult>();
+    public DbSet<LabGatewayClient> LabGatewayClients => Set<LabGatewayClient>();
+    public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
+    public DbSet<LabGatewayIncomingResult> LabGatewayIncomingResults => Set<LabGatewayIncomingResult>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<HospitalProfile> HospitalProfiles => Set<HospitalProfile>();
     public DbSet<CanteenCategory> CanteenCategories => Set<CanteenCategory>();
@@ -172,6 +175,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         ConfigurePharmacy(modelBuilder);
         ConfigureAccounting(modelBuilder);
         ConfigureDiagnostic(modelBuilder);
+        ConfigureLabGateway(modelBuilder);
         ConfigureAudit(modelBuilder);
         ConfigureLegacyMigration(modelBuilder);
         ConfigureHospitalProfile(modelBuilder);
@@ -1788,6 +1792,23 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         result.Property(x => x.CancellationReason).HasColumnName("Cancellation_Reason").HasMaxLength(500);
         result.HasIndex(x => new { x.MemoID, x.ServiceID });
         result.HasQueryFilter(x => x.Status != "Cancelled");
+    }
+
+    private static void ConfigureLabGateway(ModelBuilder b)
+    {
+        var client = b.Entity<LabGatewayClient>();
+        client.ToTable("Lab_Gateway_Client"); client.HasKey(x => x.ID);
+        var mapping = b.Entity<LabGatewayMapping>();
+        mapping.ToTable("Lab_Gateway_Mapping"); mapping.HasKey(x => x.ID);
+        mapping.HasIndex(x => new { x.GatewayID, x.DeviceID, x.ServiceID, x.TestCode }).IsUnique();
+        mapping.HasOne<LabGatewayClient>().WithMany().HasForeignKey(x => x.GatewayID).OnDelete(DeleteBehavior.Restrict);
+        mapping.HasOne<LabTestParameter>().WithMany().HasForeignKey(x => x.ParameterID).OnDelete(DeleteBehavior.Restrict);
+        var incoming = b.Entity<LabGatewayIncomingResult>();
+        incoming.ToTable("Lab_Gateway_Incoming_Result"); incoming.HasKey(x => x.ID);
+        incoming.HasIndex(x => new { x.GatewayID, x.EventID }).IsUnique();
+        incoming.HasIndex(x => new { x.Status, x.ID });
+        incoming.HasIndex(x => x.SampleID);
+        incoming.HasOne<LabGatewayClient>().WithMany().HasForeignKey(x => x.GatewayID).OnDelete(DeleteBehavior.Restrict);
     }
 
     private static void ConfigureCanteen(ModelBuilder b)

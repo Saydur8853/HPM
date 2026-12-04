@@ -30,7 +30,8 @@ public sealed class ReceiverService : ServiceBase
                 var config = GatewayConfig.Load();
                 store = new GatewayStore(config);
                 await store.InitializeAsync(ct);
-                await Task.WhenAll(config.Connections.Select(c => RunDeviceLoopAsync(config, c.Id, c.Settings, ct)));
+                await Task.WhenAll(config.Connections.Select(c => RunDeviceLoopAsync(config, c.Id, c.Settings, ct))
+                    .Append(HpmSyncWorker.RunAsync(config, ct)));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception e)

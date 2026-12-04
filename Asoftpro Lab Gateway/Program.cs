@@ -18,7 +18,7 @@ internal static class Program
         var connectionIndex = Array.IndexOf(args, "--connections");
         var connectionDevice = connectionIndex >= 0 && connectionIndex + 1 < args.Length ? args[connectionIndex + 1] : "MAGLUMI800";
         if (!DeviceCatalog.All.Any(d => d.Id == connectionDevice && d.DriverAvailable)) return;
-        var setupMode = args.Contains("--setup") || args.Contains("--connections") || !File.Exists(GatewayConfig.ConfigFile);
+        var setupMode = args.Contains("--setup") || args.Contains("--connections") || args.Contains("--hpm-sync") || !File.Exists(GatewayConfig.ConfigFile);
         var first = true;
         using var mutex = setupMode ? null : new Mutex(true, @"Local\AsoftproLabGateway.Desktop", out first);
         if (!first)
@@ -32,15 +32,17 @@ internal static class Program
             System.Windows.MessageBox.Show("The operation could not be completed. " + SafeError.Describe(e.Exception), "Asoftpro Lab Gateway");
             e.Handled = true;
         };
-        if (args.Contains("--render-preview") || args.Contains("--render-setup") || args.Contains("--render-connection") || args.Contains("--render-device"))
+        if (args.Contains("--render-preview") || args.Contains("--render-setup") || args.Contains("--render-connection") || args.Contains("--render-device") || args.Contains("--render-sync"))
         {
             var isSetup = args.Contains("--render-setup");
             var isConnection = args.Contains("--render-connection");
             var isDevice = args.Contains("--render-device");
-            var index = Array.IndexOf(args, isSetup ? "--render-setup" : isConnection ? "--render-connection" : isDevice ? "--render-device" : "--render-preview");
+            var isSync = args.Contains("--render-sync");
+            var index = Array.IndexOf(args, isSetup ? "--render-setup" : isConnection ? "--render-connection" : isDevice ? "--render-device" : isSync ? "--render-sync" : "--render-preview");
             if (index + 1 >= args.Length) return;
-            System.Windows.Window window = isSetup ? new SetupWindow(preview: true) : isConnection ? new ConnectionWindow(preview: true, deviceId: index + 2 < args.Length ? args[index + 2] : "MAGLUMI800") : new MainWindow(new GatewayConfig(), preview: true);
+            System.Windows.Window window = isSetup ? new SetupWindow(preview: true) : isConnection ? new ConnectionWindow(preview: true, deviceId: index + 2 < args.Length ? args[index + 2] : "MAGLUMI800") : isSync ? new HpmSyncWindow(preview: true) : new MainWindow(new GatewayConfig(), preview: true);
             if (isDevice && window is MainWindow portal) portal.SelectDevice(index + 2 < args.Length ? args[index + 2] : GatewayStore.DeviceId);
+            if (args.Contains("--compact")) { window.Width = Math.Max(window.MinWidth, 700); window.Height = Math.Max(window.MinHeight, 520); }
             window.Show(); window.UpdateLayout();
             app.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)window.ActualWidth, (int)window.ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
@@ -50,15 +52,16 @@ internal static class Program
             using (var output = File.Create(args[index + 1])) encoder.Save(output);
             window.Close(); return;
         }
-        if (args.Contains("--setup") || args.Contains("--connections") || !File.Exists(GatewayConfig.ConfigFile))
+        if (setupMode)
         {
             if (!IsAdministrator())
             {
-                try { Process.Start(new ProcessStartInfo(Environment.ProcessPath!, args.Contains("--connections") ? "--connections " + connectionDevice : "--setup") { UseShellExecute = true, Verb = "runas" }); }
+                try { Process.Start(new ProcessStartInfo(Environment.ProcessPath!, args.Contains("--hpm-sync") ? "--hpm-sync" + (args.Contains("--portal-open") ? " --portal-open" : "") : args.Contains("--connections") ? "--connections " + connectionDevice + (args.Contains("--portal-open") ? " --portal-open" : "") : "--setup") { UseShellExecute = true, Verb = "runas" }); }
                 catch { System.Windows.MessageBox.Show("Setup requires Windows administrator permission to install PostgreSQL and the background service. Run the app again to retry."); }
                 return;
             }
-            if (args.Contains("--connections") && File.Exists(GatewayConfig.ConfigFile)) app.Run(new ConnectionWindow(deviceId: connectionDevice));
+            if (args.Contains("--hpm-sync") && File.Exists(GatewayConfig.ConfigFile)) app.Run(new HpmSyncWindow(portalAlreadyOpen: args.Contains("--portal-open")));
+            else if (args.Contains("--connections") && File.Exists(GatewayConfig.ConfigFile)) app.Run(new ConnectionWindow(deviceId: connectionDevice, portalAlreadyOpen: args.Contains("--portal-open")));
             else app.Run(new SetupWindow());
         }
         else

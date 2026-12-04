@@ -10,7 +10,7 @@ public partial class ConnectionWindow : Window
     private readonly bool preview;
     private bool saving;
     private readonly string deviceId;
-    public ConnectionWindow(bool preview = false, string deviceId = "MAGLUMI800")
+    public ConnectionWindow(bool preview = false, string deviceId = "MAGLUMI800", bool portalAlreadyOpen = false)
     {
         this.preview = preview;
         this.deviceId = deviceId;
@@ -29,6 +29,12 @@ public partial class ConnectionWindow : Window
             .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up)
             .SelectMany(n => n.GetIPProperties().UnicastAddresses.Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork).Select(a => $"{n.Name}: {a.Address}")));
         Closing += (_, e) => { if (saving) e.Cancel = true; };
+        Closed += (_, _) =>
+        {
+            if (preview || portalAlreadyOpen) return;
+            try { Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = true }); }
+            catch (Exception error) { System.Windows.MessageBox.Show("Open the Gateway desktop icon to return to the portal. " + SafeError.Describe(error), "Asoftpro Lab Gateway"); }
+        };
     }
     private void Enabled_Changed(object sender, RoutedEventArgs e)
     { if (ConnectionFields != null) ConnectionFields.IsEnabled = Enabled.IsChecked == true; }
@@ -45,17 +51,17 @@ public partial class ConnectionWindow : Window
                     FrameMode = deviceId == "BC760" || Framing.SelectedIndex == 1 ? "StandardChecksum" : "MaglumiLegacy" });
             }
             else config.SetDevice(deviceId, new DeviceConnection { Port = config.GetDevice(deviceId).Port });
-            config.Validate(); saving = true; SaveButton.IsEnabled = false; Enabled.IsEnabled = false; ConnectionFields.IsEnabled = false;
+            config.Validate(); saving = true; SaveButton.IsEnabled = false; CancelButton.IsEnabled = false; Enabled.IsEnabled = false; ConnectionFields.IsEnabled = false;
             ProgressText.Text = "Applying connection settings…";
             await Task.Run(() => WindowsInstaller.ConfigureDeviceAsync(config));
             saving = false;
-            Process.Start(new ProcessStartInfo(Path.Combine(GatewayConfig.InstallDirectory, "Asoftpro Lab Gateway.exe")) { UseShellExecute = true });
             Close();
         }
         catch (Exception error)
         {
-            saving = false; SaveButton.IsEnabled = true; Enabled.IsEnabled = true;
+            saving = false; SaveButton.IsEnabled = true; CancelButton.IsEnabled = true; Enabled.IsEnabled = true;
             ConnectionFields.IsEnabled = Enabled.IsChecked == true; ProgressText.Text = SafeError.Describe(error);
         }
     }
+    private void Cancel_Click(object sender, RoutedEventArgs e) => Close();
 }

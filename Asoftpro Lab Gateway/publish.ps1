@@ -4,7 +4,9 @@ $projectRoot = $PSScriptRoot
 $destination = Join-Path $projectRoot 'dist\win-x64'
 dotnet publish (Join-Path $projectRoot 'Asoftpro.LabGateway.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o $destination
 if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
-Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination (Join-Path $destination 'README.md') -Force
+$readme = [IO.File]::ReadAllText((Join-Path $projectRoot 'README.md')).Replace('../deployment/LAB_GATEWAY.md', 'HPM_INTEGRATION.md')
+[IO.File]::WriteAllText((Join-Path $destination 'README.md'), $readme)
+Copy-Item -LiteralPath (Join-Path $projectRoot '..\deployment\LAB_GATEWAY.md') -Destination (Join-Path $destination 'HPM_INTEGRATION.md') -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'START_HERE.txt') -Destination (Join-Path $destination 'START_HERE.txt') -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'VALIDATION.md') -Destination (Join-Path $destination 'VALIDATION.md') -Force
 if ($IncludePostgres) {

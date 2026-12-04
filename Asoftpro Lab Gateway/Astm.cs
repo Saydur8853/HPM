@@ -41,7 +41,8 @@ public static class AstmParser
                 return new([], "Rejected", "Result test code or value is missing.");
             if (sample.Length > 100 || code.Length > 100 || f[3].Length > 4000)
                 return new([], "Rejected", "Result exceeds configured field limits.");
-            results.Add(new(sample, code, f[3], Field(f, 4), Field(f, 5), Field(f, 6), Field(f, 12), index));
+            results.Add(new(sample, code, f[3], Field(f, 4), Field(f, 5), Field(f, 6), Field(f, 12), index)
+                { SourceStatus = Field(f, 8).Trim() });
         }
         if (query) return new([], "Query", "Order download is not implemented. Disable Automatic Downloading on MAGLUMI.");
         return results.Count > 0 ? new(results, "Received", "Pending sample matching and verification; not published.")

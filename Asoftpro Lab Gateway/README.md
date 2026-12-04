@@ -1,12 +1,26 @@
 # Asoftpro Lab Gateway
 
-Standalone Windows desktop gateway for the hospital mother PC. This project is independent of HPM.Web and does not change the cloud application or its database.
+Standalone Windows desktop gateway for the hospital mother PC. Local collection runs independently of HPM.Web. Version 0.2.0 adds optional authenticated REST delivery to the accompanying HPM integration.
 
 This release implements PostgreSQL setup, an automatic Windows receiver service, a tray/desktop portal, MAGLUMI 800 ASTM, BC-760 Mindray ASTM and BS-240 HL7/MLLP TCP receivers, local raw-message/result storage and duplicate suppression. All six device tabs can be opened; MAGLUMI, BS-240 and BC-760 have connection drivers.
 
-**Collected results remain pending matching. Patient/order mapping, clinical approval, cloud REST synchronization and report publication are future phases. This is a collection build requiring qualification with each actual analyzer before clinical use.**
+**Sync sends results to the HPM incoming-results inbox. Staff review and import mapped results as unverified, then use the existing report verification workflow. Actual analyzer/sample-barcode compatibility and result comparison still require qualification on the destination PC.**
+
+## Connect to HPM (0.2.0)
+
+1. Deploy the accompanying HPM changes and gateway-only EF migration. See [HPM integration and rollout](../deployment/LAB_GATEWAY.md).
+2. In HPM open `/diagnostic/gateway-setup` as Administrator, register the lab PC and copy its one-time token and Gateway ID.
+3. Update the installed Gateway using `--setup` as described below. Open **HPM Sync → HPM Sync settings**, enter the HTTPS HPM base URL, Gateway ID and API token, enable sync, then save. This restarts the receiver briefly; device settings and stored results are preserved. Credentials remain in the existing ACL-protected, DPAPI-encrypted configuration.
+4. Print the HPM tube barcode `SMP-{MemoID}-{ServiceID}` and use that complete code as the analyzer sample ID. Patient ID alone and bill receipt QR codes are not supported as sample identifiers. Record sample collection in HPM.
+5. Use incoming analyzer codes to configure HPM test/parameter mappings, including exact matching units. Review `/diagnostic/gateway-results`, import the selected results and check report completeness before verification.
+
+Sync is disabled by default. Enabling it also sends old unsent results; these remain subject to HPM review. The Windows service retains pending records across restarts and network failures. Event IDs remain stable through retries; HPM acknowledges only committed inbox records. **Sent to HPM inbox** is a delivery status, not clinical approval. Authentication, redirect, server and receipt failures preserve unsent records. Permanent HTTP 400/409/413 responses and oversized/invalid fields are retained for sync review; raw records are never deleted. The HPM Sync tab shows worker activity and pending/sent/review counts. When a field-limit/protocol issue causes a blocked record, correct the driver first and have an administrator reconcile/resubmit the original result with its existing event ID; the portal does not silently edit or resend blocked clinical data.
+
+The first acknowledged delivery binds the local database to the configured Gateway ID and API URL. Token replacement works without rebinding. Use a separate gateway database for another hospital; changing the destination cannot silently send an old hospital's backlog elsewhere. No order-download/query interface is added in this release.
 
 ## Run on the mother PC
+
+The portal shows its version in the bottom-right corner. Device and Results/Messages tabs highlight the current selection. Use **Search**, **From**, and **To** to find older records by received date, using the mother PC's local time; results and messages have independent pages of 100 rows. **Previous/Next** keep a fixed snapshot while browsing. Selecting a row or applying filters pauses live updates; **Latest** returns to page 1 and resumes updates. The header **Refresh** refreshes the current snapshot. Connection settings open separately while the portal stays open; **Back to Gateway** or closing the editor returns to the portal. Smaller windows provide scrolling for fields and grids.
 
 1. Copy `dist/win-x64` to the mother PC. Start `Asoftpro Lab Gateway.exe` from that folder. The release is self-contained; a separate .NET installation is not required.
 2. First setup requests Windows administrator permission. Use the same Windows account that will operate the portal. Service installation, PostgreSQL installation and firewall configuration require this permission; ordinary portal launches do not.
@@ -86,9 +100,9 @@ The peer allowlist checks the source IPv4, followed by device-specific protocol 
 
 Passwords are encrypted with machine-scoped Windows DPAPI and protected filesystem permissions. The application role is not a PostgreSQL superuser. Managed PostgreSQL listens on loopback only. Existing PostgreSQL installation settings are not changed. The managed PostgreSQL superuser recovery password is stored in `postgres-admin.dpapi`; treat the whole data directory as sensitive. DPAPI files are machine-bound and are not a portable backup.
 
-Database tables: `devices`, `raw_messages`, `results`, `frame_receipts`, `gateway_schema`. All devices share the common tables through `device_id`; future drivers do not require a separate result table for every device. Exact raw-message retransmissions are suppressed per device in a PostgreSQL transaction. A repeat with different wire content is preserved as a new result and must be reconciled in the future matching/verification workflow.
+Database tables: `devices`, `raw_messages`, `results`, `frame_receipts`, `gateway_schema`, `hpm_sync_binding`, `hpm_sync_state`. Schema version 4 adds stable per-result event IDs, durable sync scheduling, delivery acknowledgements and errors. All devices share the common tables through `device_id`. Exact raw-message retransmissions are suppressed per device in a PostgreSQL transaction. A repeat with different wire content is preserved as a new result; HPM imports never overwrite existing values or verified reports.
 
-Use PostgreSQL `pg_dump` in custom format for backups, storing backup files on a separate protected disk. Enter the chosen application database credentials interactively; do not put passwords in command arguments. Also maintain a UPS. Internet outages do not affect local capture, but mother-PC/network outages require analyzer retransmission. No cloud sync queue is active yet.
+Use PostgreSQL `pg_dump` in custom format for backups, storing backup files on a separate protected disk. Enter the chosen application database credentials interactively; do not put passwords in command arguments. Also maintain a UPS. Internet outages do not affect local capture; enabled HPM sync resumes automatically. Mother-PC/network outages still require analyzer retransmission.
 
 ## Build and checks
 

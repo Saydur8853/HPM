@@ -32,7 +32,7 @@ public static class MindrayAstmParser
             if (sample.Length == 0 || code.Length == 0 || Field(f, 3).Length == 0)
                 return new([], "Rejected", "Sample ID, test code or result is missing; no partial results saved.");
             results.Add(new(sample, code, Decode(Field(f, 3)), Decode(Field(f, 4)), Field(f, 5), Field(f, 6), time, index)
-                { TestName = name, SourceStatus = "F" });
+                { TestName = name, SourceStatus = Field(f, 8).Trim() });
         }
         return new(results, results.Count > 0 ? "Received" : "No results", "Mindray ASTM message retained; results await matching and verification.");
     }

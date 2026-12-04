@@ -87,14 +87,46 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task<DataTable> QueryAsync(string sql, string? deviceId = null)
+    public async Task<DataTable> QueryAsync(string sql, string? deviceId = null, CancellationToken ct = default)
     {
         await using var db = new NpgsqlConnection(config.ConnectionString);
-        await db.OpenAsync();
+        await db.OpenAsync(ct);
         await using var cmd = new NpgsqlCommand(sql, db);
         if (deviceId != null) cmd.Parameters.AddWithValue("device", deviceId);
-        await using var reader = await cmd.ExecuteReaderAsync();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
         var table = new DataTable(); table.Load(reader); return table;
+    }
+
+    public async Task<HistoryPage> ReadHistoryAsync(string device, HistoryKind kind, HistoryRequest request, CancellationToken ct = default)
+    {
+        await using var db = new NpgsqlConnection(config.ConnectionString);
+        await db.OpenAsync(ct);
+        await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        static NpgsqlCommand Command(HistorySql query, NpgsqlConnection db, NpgsqlTransaction tx)
+        {
+            var command = new NpgsqlCommand(query.Text, db, tx);
+            foreach (var parameter in query.Parameters) command.Parameters.AddWithValue(parameter.Key, parameter.Value);
+            return command;
+        }
+        long max, total;
+        await using (var count = Command(HistoryQuery.Build(kind, device, request, count: true), db, tx))
+        await using (var reader = await count.ExecuteReaderAsync(ct))
+        {
+            await reader.ReadAsync(ct); max = reader.GetInt64(0); total = reader.GetInt64(1);
+        }
+        var page = (int)Math.Min(request.Page, Math.Min(int.MaxValue, Math.Max(0, (total - 1) / HistoryRequest.PageSize)));
+        var anchor = request.Anchor ?? max;
+        await using var rows = Command(HistoryQuery.Build(kind, device, request with { Page = page, Anchor = anchor }, count: false), db, tx);
+        await using var results = await rows.ExecuteReaderAsync(ct);
+        var table = new DataTable(); table.Load(results);
+        // Match the DatePicker's local-day boundaries to the clock shown in the grid.
+        table.Columns["Received"]!.ReadOnly = false;
+        foreach (DataRow row in table.Rows)
+            if (row["Received"] is DateTime received)
+                row["Received"] = DateTime.SpecifyKind(received, DateTimeKind.Utc).ToLocalTime();
+        await results.DisposeAsync();
+        await tx.CommitAsync(ct);
+        return new(table, total, page, anchor);
     }
 
     private const string Schema = """
@@ -125,8 +157,25 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
           UNIQUE(message_id,record_index));
         ALTER TABLE results ADD COLUMN IF NOT EXISTS test_name text NOT NULL DEFAULT '';
         ALTER TABLE results ADD COLUMN IF NOT EXISTS source_status text NOT NULL DEFAULT '';
+        ALTER TABLE results ADD COLUMN IF NOT EXISTS sync_event_id uuid NOT NULL DEFAULT gen_random_uuid();
+        ALTER TABLE results ADD COLUMN IF NOT EXISTS hpm_sent_at timestamptz;
+        ALTER TABLE results ADD COLUMN IF NOT EXISTS sync_blocked boolean NOT NULL DEFAULT false;
+        ALTER TABLE results ADD COLUMN IF NOT EXISTS sync_attempts integer NOT NULL DEFAULT 0;
+        ALTER TABLE results ADD COLUMN IF NOT EXISTS sync_next_at timestamptz NOT NULL DEFAULT now();
+        ALTER TABLE results ADD COLUMN IF NOT EXISTS sync_detail text NOT NULL DEFAULT '';
+        CREATE UNIQUE INDEX IF NOT EXISTS results_sync_event_idx ON results(sync_event_id);
+        CREATE INDEX IF NOT EXISTS results_sync_pending_idx ON results(sync_next_at,id) WHERE hpm_sent_at IS NULL AND NOT sync_blocked;
+        CREATE TABLE IF NOT EXISTS hpm_sync_binding(id integer PRIMARY KEY CHECK(id=1),gateway_id uuid NOT NULL,endpoint text NOT NULL);
+        CREATE TABLE IF NOT EXISTS hpm_sync_state(id integer PRIMARY KEY CHECK(id=1),detail text NOT NULL,updated_at timestamptz NOT NULL);
+        -- Earlier collection builds assigned F to every BC-760 result without a transmitted status.
+        -- Remove that assumption when upgrading; raw messages remain available for review.
+        UPDATE results SET source_status='' WHERE device_id='BC760' AND NOT EXISTS(SELECT 1 FROM gateway_schema WHERE version=4);
+        INSERT INTO gateway_schema(version) VALUES(4) ON CONFLICT DO NOTHING;
         INSERT INTO gateway_schema(version) VALUES(2) ON CONFLICT DO NOTHING;
         CREATE INDEX IF NOT EXISTS results_sample_idx ON results(sample_id,device_id);
+        CREATE INDEX IF NOT EXISTS results_device_history_idx ON results(device_id,id DESC);
+        CREATE INDEX IF NOT EXISTS messages_device_history_idx ON raw_messages(device_id,id DESC);
+        INSERT INTO gateway_schema(version) VALUES(3) ON CONFLICT DO NOTHING;
         INSERT INTO gateway_schema(version) VALUES(1) ON CONFLICT DO NOTHING;
         """;
 }

@@ -1,0 +1,122 @@
+@page "/diagnostic/gateway-setup"
+@attribute [Authorize(Roles = RoleNames.Administrator)]
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@using System.Security.Cryptography
+
+<PageTitle>Lab Gateway Setup | @Branding.HospitalName</PageTitle>
+<div class="lab-gateway">
+    <h1>Lab Gateway Setup</h1>
+    <p>Connect the lab PC to this HPM installation. Results arrive in the inbox for review; importing does not verify a report.</p>
+    <p><a href="/diagnostic/gateway-results">Incoming results</a> · <a href="/diagnostic/lab-setup">Report parameters</a></p>
+    @if (!string.IsNullOrEmpty(message)) { <div class="alert alert-info" role="status">@message</div> }
+    @if (!string.IsNullOrEmpty(token))
+    {
+        <div class="alert alert-warning">
+            <strong>Copy this token now. It will not be shown again.</strong>
+            <label class="d-block">Gateway ID <input class="form-control" value="@issuedGateway" readonly /></label>
+            <label class="d-block">API token <input class="form-control" value="@token" readonly autocomplete="off" /></label>
+            <button class="btn btn-secondary mt-2" @onclick="() => token = null">Hide token</button>
+        </div>
+    }
+    <fieldset disabled="@busy" class="card p-3 mb-3">
+        <legend>1. Register lab PC</legend>
+        <label>Gateway name <input class="form-control" @bind="name" maxlength="100" /></label>
+        <button class="btn btn-primary mt-2" @onclick="RegisterAsync">Register gateway</button>
+        <div class="table-responsive mt-3"><table class="table"><thead><tr><th>Name</th><th>Gateway ID</th><th>Last received (UTC)</th><th>Access</th><th>Token</th></tr></thead><tbody>
+        @foreach (var gateway in gateways)
+        {
+            <tr><td>@gateway.Name</td><td><code>@gateway.ID</code></td><td>@gateway.LastSeenAt?.ToString("yyyy-MM-dd HH:mm")</td>
+                <td><button class="btn btn-sm btn-outline-secondary" @onclick="() => ToggleAsync(gateway.ID)">@(gateway.Enabled ? "Disable" : "Enable")</button></td>
+                <td><button class="btn btn-sm btn-outline-secondary" @onclick="() => RotateAsync(gateway.ID)">Replace token</button></td></tr>
+        }
+        </tbody></table></div>
+        <small>Replacing a token invalidates the previous token immediately. Each HPM installation has its own gateway credentials.</small>
+    </fieldset>
+    <fieldset disabled="@busy" class="card p-3">
+        <legend>2. Map analyzer test codes</legend>
+        <p>Use the exact code shown in Incoming results. The report parameter unit must match the analyzer unit; no unit conversion is performed.</p>
+        <div class="row g-2">
+            <label class="col-md-4">Gateway<select class="form-select" @bind="selectedGateway"><option value="@Guid.Empty">Select gateway</option>@foreach (var g in gateways) { <option value="@g.ID">@g.Name</option> }</select></label>
+            <label class="col-md-4">Analyzer<select class="form-select" @bind="device"><option>MAGLUMI800</option><option>BS240</option><option>BC760</option></select></label>
+            <label class="col-md-4">Analyzer test code<input class="form-control" @bind="testCode" maxlength="100" /></label>
+            <label class="col-md-12">HPM test / report parameter<select class="form-select" @bind="parameterId"><option value="0">Select parameter</option>@foreach (var p in parameters) { <option value="@p.ID">@ServiceName(p.ServiceID) — @p.ParameterName (@p.Unit)</option> }</select></label>
+        </div>
+        <button class="btn btn-primary mt-2" @onclick="SaveMappingAsync">Save mapping</button>
+        <div class="table-responsive mt-3"><table class="table"><thead><tr><th>Gateway</th><th>Analyzer / code</th><th>HPM parameter</th><th>Unit</th><th>Action</th></tr></thead><tbody>
+        @foreach (var m in mappings)
+        {
+            <tr><td>@gateways.FirstOrDefault(x => x.ID == m.GatewayID)?.Name</td><td>@m.DeviceID / @m.TestCode</td>
+                <td>@ServiceName(m.ServiceID) / @parameters.FirstOrDefault(x => x.ID == m.ParameterID)?.ParameterName</td><td>@m.ExpectedUnit</td>
+                <td><button class="btn btn-sm btn-outline-danger" @onclick="() => RemoveMappingAsync(m.ID)">Remove</button></td></tr>
+        }
+        </tbody></table></div>
+    </fieldset>
+</div>
+
+@code {
+    private List<LabGatewayClient> gateways = [];
+    private List<LabGatewayMapping> mappings = [];
+    private List<LabTestParameter> parameters = [];
+    private Dictionary<int, string> services = [];
+    private string name = "Lab PC", device = "MAGLUMI800", testCode = "", message = "";
+    private string? token;
+    private Guid selectedGateway;
+    private Guid issuedGateway;
+    private int parameterId;
+    private bool busy;
+    protected override Task OnInitializedAsync() => RunAsync(LoadAsync);
+    private string ServiceName(int id) => services.GetValueOrDefault(id, $"Test #{id}");
+    private async Task LoadAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        gateways = await db.LabGatewayClients.AsNoTracking().OrderBy(x => x.Name).ToListAsync();
+        mappings = await db.LabGatewayMappings.AsNoTracking().OrderBy(x => x.DeviceID).ThenBy(x => x.TestCode).ToListAsync();
+        parameters = await db.LabTestParameters.AsNoTracking().OrderBy(x => x.ServiceID).ThenBy(x => x.SortOrder).ToListAsync();
+        services = await db.Services.AsNoTracking().ToDictionaryAsync(x => x.ID, x => x.Name ?? $"Test #{x.ID}");
+    }
+    private async Task RunAsync(Func<Task> work)
+    {
+        if (busy) return;
+        busy = true;
+        try { await work(); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { message = e.Message; }
+        catch (Exception) { message = "Gateway setup could not be saved. Check the server logs or contact your administrator."; }
+        finally { busy = false; }
+    }
+    private Task RegisterAsync() => RunAsync(async () =>
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 100) throw new ArgumentException("Enter a gateway name (up to 100 characters).");
+        var newToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var client = new LabGatewayClient { ID = Guid.NewGuid(), Name = name.Trim(), TokenHash = LabGatewayService.HashToken(newToken) };
+        await using var db = await DbFactory.CreateDbContextAsync(); db.LabGatewayClients.Add(client); await db.SaveChangesAsync();
+        selectedGateway = issuedGateway = client.ID; token = newToken; message = "Gateway registered. Configure HPM Sync on the lab PC."; await LoadAsync();
+    });
+    private Task ToggleAsync(Guid id) => RunAsync(async () =>
+    {
+        await using var db = await DbFactory.CreateDbContextAsync(); var client = await db.LabGatewayClients.SingleAsync(x => x.ID == id);
+        client.Enabled = !client.Enabled; await db.SaveChangesAsync(); message = client.Enabled ? "Gateway enabled." : "Gateway disabled. Pending imports are also blocked."; await LoadAsync();
+    });
+    private Task RotateAsync(Guid id) => RunAsync(async () =>
+    {
+        var newToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        await using var db = await DbFactory.CreateDbContextAsync(); var client = await db.LabGatewayClients.SingleAsync(x => x.ID == id);
+        client.TokenHash = LabGatewayService.HashToken(newToken); await db.SaveChangesAsync(); selectedGateway = issuedGateway = id; token = newToken;
+        message = "Previous token invalidated. Update HPM Sync on the lab PC.";
+    });
+    private Task SaveMappingAsync() => RunAsync(async () =>
+    {
+        if (selectedGateway == Guid.Empty || string.IsNullOrWhiteSpace(testCode) || testCode.Trim().Length > 100) throw new ArgumentException("Select gateway and enter the analyzer test code.");
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var parameter = await db.LabTestParameters.SingleOrDefaultAsync(x => x.ID == parameterId) ?? throw new ArgumentException("Select a report parameter. Create it in Report Parameters first if it is missing.");
+        var code = testCode.Trim();
+        var map = await db.LabGatewayMappings.SingleOrDefaultAsync(x => x.GatewayID == selectedGateway && x.DeviceID == device && x.ServiceID == parameter.ServiceID && x.TestCode == code);
+        if (map == null) { map = new() { GatewayID = selectedGateway, DeviceID = device, TestCode = code, ServiceID = parameter.ServiceID }; db.LabGatewayMappings.Add(map); }
+        map.ParameterID = parameter.ID; map.ExpectedUnit = parameter.Unit?.Trim() ?? "";
+        await db.SaveChangesAsync(); message = "Mapping saved. Retry any waiting results from the inbox."; await LoadAsync();
+    });
+    private Task RemoveMappingAsync(int id) => RunAsync(async () =>
+    {
+        await using var db = await DbFactory.CreateDbContextAsync(); var row = await db.LabGatewayMappings.SingleAsync(x => x.ID == id);
+        db.LabGatewayMappings.Remove(row); await db.SaveChangesAsync(); message = "Mapping removed. Received results were preserved."; await LoadAsync();
+    });
+}

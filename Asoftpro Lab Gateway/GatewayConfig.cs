@@ -25,6 +25,7 @@ public sealed class GatewayConfig
     public string FrameMode { get; set; } = "MaglumiLegacy";
     public string? DatabaseService { get; set; }
     public string SetupUserSid { get; set; } = "";
+    public HpmSyncSettings HpmSync { get; set; } = new();
     public Dictionary<string, DeviceConnection> DeviceConnections { get; set; } = new();
 
     public DeviceConnection GetDevice(string id) => id == "MAGLUMI800"
@@ -55,6 +56,7 @@ public sealed class GatewayConfig
 
     public void Validate()
     {
+        HpmSync.Validate();
         if (!Regex.IsMatch(Database, "^[a-z][a-z0-9_]{0,62}$") || !Regex.IsMatch(Username, "^[a-z][a-z0-9_]{0,62}$"))
             throw new ArgumentException("Database and user names must start with a lowercase letter and contain only lowercase letters, numbers or underscores (maximum 63 characters).");
         if (Username == "postgres" || Username.StartsWith("pg_")) throw new ArgumentException("Choose a dedicated gateway database user, not postgres or a pg_ system role.");
