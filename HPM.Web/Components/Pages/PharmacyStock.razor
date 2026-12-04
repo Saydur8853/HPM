@@ -3,6 +3,8 @@
 @implements IDisposable
 @inject IDbContextFactory<HpmDbContext> DbFactory
 @inject IJSRuntime JS
+@inject AuthenticationStateProvider AuthStateProvider
+@using System.Security.Claims
 @using HPM.Web.Components.Common
 
 <PageTitle>@I18n.T("Stock & Expiry") | @Branding.HospitalName</PageTitle>
@@ -47,6 +49,23 @@
         </div>
     </section>
 
+    @if (!loading && noExpiryCount > 0)
+    {
+        <div class="stk-noexp-alert" role="alert">
+            <span class="stk-noexp-ico" aria-hidden="true">⚠️</span>
+            <div>
+                <b>@noExpiryCount.ToString("N0") @I18n.T("in-stock batches have no expiry date")</b>
+                <span>@I18n.T("Expiry alerts and first-expiry-first-out selling cannot work for them. Check the strip / box and set the date.")</span>
+            </div>
+            <button type="button" class="phx-btn sm" @onclick="ShowNoExpiryBatches">@I18n.T("Set expiry dates")</button>
+        </div>
+    }
+
+    @if (!string.IsNullOrEmpty(saveMessage))
+    {
+        <div class="stk-msg @saveMessageClass" role="status">@saveMessage</div>
+    }
+
     <nav class="phx-tabs" role="tablist">
         <button type="button" role="tab" aria-selected="@(viewTab == "summary")" class="phx-tab @(viewTab == "summary" ? "active" : "")" @onclick='() => SetTab("summary")'>
             @I18n.T("Medicine summary")
@@ -75,6 +94,9 @@
                 </button>
                 <button type="button" class="phx-chip @(stockFilter == "expired" ? "active" : "")" @onclick='() => SetFilter("expired")'>
                     @I18n.T("Expired") @if (!loading) { <em>@chipExpired.ToString("N0")</em> }
+                </button>
+                <button type="button" class="phx-chip @(stockFilter == "noexp" ? "active" : "")" @onclick='() => SetFilter("noexp")'>
+                    @I18n.T("No expiry date") @if (!loading) { <em>@chipNoExpiry.ToString("N0")</em> }
                 </button>
             </div>
 
@@ -193,7 +215,19 @@
                                 </td>
                                 <td>@StoreName(x.MedicineStoreID)</td>
                                 <td class="stk-batch">@(x.BatchNo ?? "—")</td>
-                                <td class="@(status == "EXPIRED" ? "stk-date-bad" : status == "EXPIRING" ? "stk-date-warn" : "")">@(x.ExpireDate?.ToString("dd MMM yyyy") ?? "—")</td>
+                                @if (x.ExpireDate == null)
+                                {
+                                    <td class="stk-setexp">
+                                        <input type="date" aria-label="@I18n.T("Expiry date")" value="@(pendingExpiry.TryGetValue(x.ID, out var pd) ? pd.ToString("yyyy-MM-dd") : "")"
+                                               @onchange="e => SetPendingExpiry(x.ID, e.Value?.ToString())" />
+                                        <button type="button" class="phx-btn sm primary" disabled="@(!pendingExpiry.ContainsKey(x.ID) || savingBatchId == x.ID)"
+                                                @onclick="() => SaveExpiryAsync(x)">@I18n.T("Save")</button>
+                                    </td>
+                                }
+                                else
+                                {
+                                    <td class="@(status == "EXPIRED" ? "stk-date-bad" : status == "EXPIRING" ? "stk-date-warn" : "")">@x.ExpireDate.Value.ToString("dd MMM yyyy")</td>
+                                }
                                 <td class="num strong">@x.Balance.ToString("N0")</td>
                                 <td><span class="phx-status @(BatchStatusClass(x))">@BatchStatusText(x)</span></td>
                             </tr>
@@ -314,6 +348,7 @@
         "low" => RowStatus(x) is "low" or "out",
         "expiring" => x.Balance > 0 && IsExpiringSoon(x.NearestExpiry),
         "expired" => RowStatus(x) == "exp",
+        "noexp" => x.MissingExpiry,
         _ => true
     };
 
@@ -321,8 +356,80 @@
     {
         "expiring" => x.ExpireDate <= Today.AddDays(90) && x.ExpireDate >= Today,
         "expired" => x.ExpireDate < Today,
+        "noexp" => x.ExpireDate == null,
         _ => true
     };
+
+    // ---- Setting a missing expiry date (legacy batches were imported without one) ----
+    private int noExpiryCount, chipNoExpiry;
+    private readonly Dictionary<long, DateTime> pendingExpiry = new();
+    private long savingBatchId;
+    private string saveMessage = "";
+    private string saveMessageClass = "ok";
+
+    private void ShowNoExpiryBatches()
+    {
+        viewTab = "batches";
+        stockFilter = "noexp";
+        ApplyFilters();
+    }
+
+    private void SetPendingExpiry(long batchId, string? value)
+    {
+        if (DateTime.TryParse(value, out var d) && d.Year >= 2000 && d.Year <= 2100) pendingExpiry[batchId] = d.Date;
+        else pendingExpiry.Remove(batchId);
+    }
+
+    private async Task SaveExpiryAsync(MedicineStoreBalance row)
+    {
+        if (!pendingExpiry.TryGetValue(row.ID, out var date)) return;
+        if (date < Today && !await JS.InvokeAsync<bool>("hpm.confirm", I18n.T("This date is already past. The batch will be marked Expired and can no longer be sold. Continue?")))
+            return;
+        savingBatchId = row.ID;
+        try
+        {
+            var user = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            int? uid = int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var batch = await db.MedicineStoreBalances.FirstOrDefaultAsync(x => x.ID == row.ID);
+            // Only a missing date can be filled here; an existing date is never overwritten from this page.
+            if (batch == null || batch.ExpireDate != null)
+            {
+                saveMessage = I18n.T("This batch already has an expiry date (someone else may have set it). The list was refreshed.");
+                saveMessageClass = "bad";
+                await LoadAsync();
+                return;
+            }
+            batch.ExpireDate = date;
+            db.AuditLogs.Add(new AuditLog
+            {
+                UserID = uid,
+                UserName = user.Identity?.Name ?? "system",
+                Action = "Set expiry date",
+                EntityName = "MedicineStoreBalance",
+                EntityID = batch.ID.ToString(),
+                ChangedFields = $"ExpireDate: (none) -> {date:yyyy-MM-dd}; Service {batch.ServiceID}; Store {batch.MedicineStoreID}; Batch {batch.BatchNo}",
+                EventTime = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+
+            row.ExpireDate = date; // keep the page position; the row leaves the "No expiry" list on recompute
+            pendingExpiry.Remove(row.ID);
+            noExpiryCount = batches.Count(x => x.Balance > 0 && x.ExpireDate == null);
+            saveMessage = $"{MedicineName(row.ServiceID)} · {row.BatchNo ?? "—"}: {I18n.T("expiry date saved")} ({date:dd MMM yyyy})";
+            saveMessageClass = "ok";
+            Recompute();
+        }
+        catch (Exception ex)
+        {
+            saveMessage = $"{I18n.T("Could not save the expiry date")}: {ex.GetBaseException().Message}";
+            saveMessageClass = "bad";
+        }
+        finally
+        {
+            savingBatchId = 0;
+        }
+    }
 
     private void ApplyFilters()
     {
@@ -377,6 +484,7 @@
             chipLow = storeRows.Count(x => MatchesRowFilter(x, "low"));
             chipExpiring = storeRows.Count(x => MatchesRowFilter(x, "expiring"));
             chipExpired = storeRows.Count(x => MatchesRowFilter(x, "expired"));
+            chipNoExpiry = storeRows.Count(x => MatchesRowFilter(x, "noexp"));
         }
         else
         {
@@ -384,6 +492,7 @@
             chipLow = 0;
             chipExpiring = storeBatches.Count(x => MatchesBatchFilter(x, "expiring"));
             chipExpired = storeBatches.Count(x => MatchesBatchFilter(x, "expired"));
+            chipNoExpiry = storeBatches.Count(x => MatchesBatchFilter(x, "noexp"));
         }
     }
 
@@ -433,7 +542,8 @@
                     (m?.BuyRate ?? 0) * bal)
                 {
                     ServiceID = g.Key.ServiceID,
-                    NameKind = NameKindOf(g.Key.ServiceID)
+                    NameKind = NameKindOf(g.Key.ServiceID),
+                    MissingExpiry = g.Any(x => x.Balance > 0 && x.ExpireDate == null)
                 };
             }).OrderBy(x => x.MedicineName).ToList();
 
@@ -442,6 +552,7 @@
             kpiExpired = rows.Count(x => RowStatus(x) == "exp");
             kpiValue = rows.Sum(x => x.StockValue);
             batchInStockCount = batches.Count(x => x.Balance > 0);
+            noExpiryCount = batches.Count(x => x.Balance > 0 && x.ExpireDate == null);
 
             Recompute();
         }
@@ -484,6 +595,7 @@
     {
         public int ServiceID { get; init; }
         public NameKind NameKind { get; init; }
+        public bool MissingExpiry { get; init; }
         public bool IsLow => Balance <= ReOrderLevel;
     }
 }

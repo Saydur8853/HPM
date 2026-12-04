@@ -2030,6 +2030,8 @@
             {
                 await using var db = await DbFactory.CreateDbContextAsync();
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+                // Same rule as Purchase / Stock Control: no sale into a locked month or a closed cashier day.
+                await FinancialControl.EnsurePostingAllowedAsync(db, now, uid);
 
                 PatientAdmission? admission = null;
                 if (curPatientType == "2")
@@ -2067,7 +2069,8 @@
                     var med = await db.Services.FindAsync(line.ServiceID);
                     var batches = await db.MedicineStoreBalances
                         .Where(x => x.MedicineStoreID == curStoreId && x.ServiceID == line.ServiceID && x.Balance > 0 && (x.ExpireDate == null || x.ExpireDate >= DateTime.Today))
-                        .OrderBy(x => x.ExpireDate).ThenBy(x => x.ID).ToListAsync();
+                        // FEFO: dated batches first (earliest expiry first); batches with no expiry on record go last, oldest first.
+                        .OrderBy(x => x.ExpireDate == null).ThenBy(x => x.ExpireDate).ThenBy(x => x.ID).ToListAsync();
                     var challanItemIds = batches.Where(x => x.MedicineReceivingChallanSubID.HasValue).Select(x => x.MedicineReceivingChallanSubID!.Value).Distinct().ToArray();
                     var batchCosts = challanItemIds.Length == 0 ? new Dictionary<long, decimal>() : await db.MedicineReceivingChallanItems
                         .Where(x => challanItemIds.Contains(x.ID)).ToDictionaryAsync(x => x.ID, x => x.BuyRate);

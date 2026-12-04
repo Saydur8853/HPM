@@ -46,7 +46,7 @@
                         <option value="0">@I18n.T("Select requisition...")</option>
                         @foreach (var r in approvedRequisitions)
                         {
-                            <option value="@r.ID">@r.RequisitionNo (@r.Items.Count items · @r.TransDate.ToString("dd MMM"))</option>
+                            <option value="@r.ID">@r.RequisitionNo (@r.Items.Count items · @r.TransDate.ToString("dd MMM"))@(r.Status == PartiallyReceived ? " · " + I18n.T("Partially Received") : "")</option>
                         }
                     </select>
                     <button type="button" class="phx-btn sm" @onclick="LoadSelectedRequisitionAsync">@I18n.T("Load Items")</button>
@@ -509,13 +509,57 @@
         if (stores.Count > 0 && !stores.Any(x => x.ID == storeId && x.IsActive))
             storeId = stores.FirstOrDefault(x => x.IsActive)?.ID ?? stores[0].ID;
         recent = await db.MedicineReceivingChallans.AsNoTracking().OrderByDescending(x => x.ID).Take(100).ToListAsync();
+        // A partly received requisition stays open: its remaining quantity can be received on a later challan.
         approvedRequisitions = await db.PurchaseRequisitions.AsNoTracking()
             .Include(x => x.Items)
-            .Where(x => x.Status == "Approved")
+            .Where(x => x.Status == "Approved" || x.Status == PartiallyReceived)
             .OrderByDescending(x => x.ID)
             .Take(25)
             .ToListAsync();
+        requisitionReceived.Clear();
+        foreach (var r in approvedRequisitions.Where(x => x.Status == PartiallyReceived))
+            requisitionReceived[r.ID] = await ReceivedSoFarAsync(db, r);
     }
+
+    private const string PartiallyReceived = "Partially Received";
+    // Quantity already received per medicine for each partly received requisition (from its earlier challans).
+    private readonly Dictionary<long, Dictionary<int, decimal>> requisitionReceived = new();
+
+    // The challan table has no requisition column; each receipt is recorded as "Received on PUR-<id>" in the review note.
+    private static List<long> ReceiptChallanIds(string? note) => string.IsNullOrEmpty(note)
+        ? []
+        : System.Text.RegularExpressions.Regex.Matches(note, @"Received on PUR-\d+(\s*,\s*PUR-\d+)*")
+            .SelectMany(seg => System.Text.RegularExpressions.Regex.Matches(seg.Value, @"PUR-(\d+)"))
+            .Select(m => long.Parse(m.Groups[1].Value)).Distinct().ToList();
+
+    private static async Task<Dictionary<int, decimal>> ReceivedSoFarAsync(HpmDbContext db, PurchaseRequisition r)
+    {
+        if (r.Status != PartiallyReceived) return new();
+        var ids = ReceiptChallanIds(r.ReviewNote);
+        if (ids.Count == 0) return new();
+        var wanted = r.Items.Select(i => i.ServiceID).Distinct().ToList();
+        return await db.MedicineReceivingChallanItems.AsNoTracking()
+            .Where(x => ids.Contains(x.ChallanNo) && wanted.Contains(x.ServiceID))
+            .GroupBy(x => x.ServiceID)
+            .Select(g => new { g.Key, Qty = g.Sum(x => x.Quantity) })
+            .ToDictionaryAsync(x => x.Key, x => x.Qty);
+    }
+
+    // Keeps every "PUR-<id>" receipt marker (they drive the remaining quantity); only the free text is shortened.
+    private static string AppendReceiptNote(string? note, long challanId)
+    {
+        var ids = ReceiptChallanIds(note);
+        ids.Add(challanId);
+        var receipts = "Received on " + string.Join(", ", ids.Distinct().Select(i => $"PUR-{i}"));
+        var text = System.Text.RegularExpressions.Regex.Replace(note ?? "", @"\s*\|?\s*Received on PUR-\d+(\s*,\s*PUR-\d+)*", "").Trim();
+        var room = 500 - receipts.Length - 3;
+        if (room <= 0) return receipts.Length > 500 ? receipts[..500] : receipts;
+        if (text.Length > room) text = text[..room];
+        return text.Length == 0 ? receipts : $"{text} | {receipts}";
+    }
+
+    private decimal RemainingQty(PurchaseRequisition req, int serviceId, decimal requested)
+        => Math.Max(0, requested - (requisitionReceived.TryGetValue(req.ID, out var got) ? got.GetValueOrDefault(serviceId) : 0));
 
     private void MedSearchChanged()
     {
@@ -578,20 +622,25 @@
         storeId = req.StoreID;
         loadedRequisitionId = req.ID;
         loadedRequisitionNo = req.RequisitionNo;
-        lines = req.Items.OrderBy(x => x.SLNO).Select(item =>
+        lines = req.Items.OrderBy(x => x.SLNO)
+            .Select(item => (item, remaining: RemainingQty(req, item.ServiceID, item.RequestedQty)))
+            .Where(x => x.remaining > 0)
+            .Select(x =>
         {
+            var item = x.item;
             var med = medicines.FirstOrDefault(m => m.ID == item.ServiceID);
             return new PurchaseLine
             {
                 ServiceID = item.ServiceID,
                 BatchNo = "",
                 ExpireDate = null, // must be typed from the supplier's batch; never guessed
-                Quantity = item.RequestedQty,
+                Quantity = x.remaining, // for a partly received requisition only what is still due
                 BuyRate = item.EstimatedRate ?? med?.BuyRate ?? 0,
                 SaleRate = med?.SaleRate ?? 0
             };
         }).ToList();
-        Info($"Loaded {lines.Count} items from {req.RequisitionNo}. Select the Supplier, then enter Batch No and Expiry Date for every row (expiry is left blank on purpose) and the Supplier Invoice No before saving.");
+        var partNote = req.Status == PartiallyReceived ? " (remaining quantity only)" : "";
+        Info($"Loaded {lines.Count} items from {req.RequisitionNo}{partNote}. Select the Supplier, then enter Batch No and Expiry Date for every row (expiry is left blank on purpose) and the Supplier Invoice No before saving.");
     }
 
     private void UnlinkRequisition()
@@ -765,9 +814,10 @@
                     {
                         requisition = await db.PurchaseRequisitions.Include(x => x.Items).FirstOrDefaultAsync(x => x.ID == reqId.Value)
                             ?? throw new InvalidOperationException("The loaded requisition no longer exists.");
-                        if (requisition.Status != "Approved")
+                        if (requisition.Status is not ("Approved" or PartiallyReceived))
                             throw new InvalidOperationException($"Requisition {requisition.RequisitionNo} is {requisition.Status}; it can no longer be received. Unlink it or reload the page.");
                     }
+                    var priorReceived = requisition != null ? await ReceivedSoFarAsync(db, requisition) : new Dictionary<int, decimal>();
 
                     var now = DateTime.Now;
                     var header = new MedicineReceivingChallan { Supplier = postSupplier, InvoiceNo = postInvoiceNo, InvoiceDate = postInvoiceDate, IsPosted = true, Total = postGross, Discount = postDiscount, VAT = postVat, StoreID = postStore, EnteredBy = uid, TransDate = now };
@@ -821,11 +871,9 @@
                     {
                         var receivedByMedicine = postLines.GroupBy(x => x.ServiceID).ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity + x.Bonus));
                         var complete = requisition.Items.GroupBy(x => x.ServiceID)
-                            .All(g => receivedByMedicine.GetValueOrDefault(g.Key) >= g.Sum(x => x.RequestedQty));
-                        requisition.Status = complete ? "Received" : "Partially Received";
-                        var receiptNote = $"Received on PUR-{header.ID}";
-                        requisition.ReviewNote = string.IsNullOrWhiteSpace(requisition.ReviewNote) ? receiptNote : $"{requisition.ReviewNote} | {receiptNote}";
-                        if (requisition.ReviewNote.Length > 500) requisition.ReviewNote = requisition.ReviewNote[..500];
+                            .All(g => priorReceived.GetValueOrDefault(g.Key) + receivedByMedicine.GetValueOrDefault(g.Key) >= g.Sum(x => x.RequestedQty));
+                        requisition.Status = complete ? "Received" : PartiallyReceived;
+                        requisition.ReviewNote = AppendReceiptNote(requisition.ReviewNote, header.ID);
                         requisitionStatus = $"{requisition.RequisitionNo}: {requisition.Status}";
                     }
 
