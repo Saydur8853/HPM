@@ -1633,6 +1633,6 @@ window.hpm = {
 // so Blazor's own close handler runs. Ignored while typing in a field inside an open dialog.
 document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
-    var backdrop = document.querySelector('.legacy-menu-backdrop, .header-backoffice-backdrop, .header-settings-backdrop, .user-dropdown-backdrop');
+    var backdrop = document.querySelector('.phx-scrim, .legacy-menu-backdrop, .header-backoffice-backdrop, .header-settings-backdrop, .user-dropdown-backdrop');
     if (backdrop) { backdrop.click(); e.preventDefault(); }
 });
