@@ -1544,7 +1544,18 @@ window.hpm = {
         window.hpm._pageHotkeyHandler = function (e) {
             var key = (e.key || '').toLowerCase();
             if (wanted.indexOf(key) < 0) return;
-            if (key.length > 1 && key[0] === 'f') e.preventDefault();
+            var isFKey = /^f\d{1,2}$/.test(key);
+            if (!isFKey && key !== 'escape') {
+                // Plain keys (arrows, + / -, Delete) never steal typing: skip them inside text fields,
+                // except an empty medicine-search box on the POS (so the cashier can drive the cart from there).
+                var t = e.target;
+                var editable = t && (t.isContentEditable || /^(input|textarea|select)$/i.test(t.tagName || ''));
+                var emptySearch = t && t.id === 'px-med-search' && !t.value;
+                if (editable && !emptySearch) return;
+                if (e.ctrlKey || e.altKey || e.metaKey) return;
+                e.preventDefault();
+            }
+            if (isFKey) e.preventDefault();
             dotNetRef.invokeMethodAsync('OnPageHotkey', e.key);
         };
         document.addEventListener('keydown', window.hpm._pageHotkeyHandler, true);
