@@ -154,7 +154,8 @@ window.hpm = {
         return window.confirm(message);
     },
     prompt: function (message) {
-        return window.prompt(message, 'Entry correction');
+        // No pre-filled text: a reason must actually be typed (audit trail).
+        return window.prompt(message, '');
     },
     clickElementById: function (id) {
         const el = document.getElementById(id);
@@ -1005,6 +1006,17 @@ window.hpm = {
             .print-dev-brand-footer.compact-thermal .print-dev-brand-left strong,
             .print-dev-brand-footer.compact-thermal .print-dev-brand-contact { color: #000000 !important; }
         `;
+    },
+
+    // Keyboard shortcut helper: blurring the focused input makes it send its value (Blazor binds on change)
+    // before the button's click event, so the save sees what the user just typed.
+    blurAndClick: function (selector) {
+        const active = document.activeElement;
+        if (active && typeof active.blur === 'function') active.blur();
+        setTimeout(() => {
+            const button = document.querySelector(selector);
+            if (button && !button.disabled) button.click();
+        }, 0);
     },
 
     printElement: function (elementId, title) {

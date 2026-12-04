@@ -68,7 +68,13 @@
                     <input style="font-weight:800; color:#b91c1c;" value="@I18n.FormatCurrency(paymentPayable)" disabled />
                 </label>
                 <label>
-                    <span>@I18n.T("Payment Amount") *</span>
+                    <span>
+                        @I18n.T("Payment Amount") *
+                        @if (savedPayment == null && paymentPayable > 0)
+                        {
+                            <button type="button" class="srp-link" @onclick="() => paymentAmount = paymentPayable">@I18n.T("Pay full due")</button>
+                        }
+                    </span>
                     <InputNumber @bind-Value="paymentAmount" disabled="@(savedPayment != null)" />
                 </label>
                 <label>
@@ -80,6 +86,13 @@
                         <option value="Cheque">@I18n.T("Cheque")</option>
                     </select>
                 </label>
+                @if (!AccountingSetup.IsCashMethod(paymentMode))
+                {
+                    <label>
+                        <span>@(paymentMode == "Cheque" ? I18n.T("Cheque No") : I18n.T("Transaction / Ref No")) *</span>
+                        <input type="text" @bind="paymentRef" @bind:event="oninput" maxlength="30" disabled="@(savedPayment != null)" placeholder="@(paymentMode == "Cheque" ? I18n.T("Cheque number") : I18n.T("Bank / bKash transaction no"))" />
+                    </label>
+                }
             </div>
             <div class="form-actions">
                 @if (savedPayment is null)
@@ -153,7 +166,7 @@ else if (activeTab == "returns")
             <div class="form-grid">
                 <label>
                     <span>@I18n.T("Supplier / Company") *</span>
-                    <select @bind="returnSupplierId" disabled="@(savedReturn != null)">
+                    <select @bind="returnSupplierId" disabled="@(savedReturn != null || returnLines.Count > 0)" title="@(returnLines.Count > 0 && savedReturn == null ? I18n.T("Remove the added items to change the supplier") : "")">
                         <option value="0">@I18n.T("Select Supplier")</option>
                         @foreach (var x in suppliers)
                         {
@@ -163,7 +176,7 @@ else if (activeTab == "returns")
                 </label>
                 <label>
                     <span>@I18n.T("From Store") *</span>
-                    <select @bind="returnStoreId" disabled="@(savedReturn != null)">
+                    <select @bind="returnStoreId" disabled="@(savedReturn != null || returnLines.Count > 0)" title="@(returnLines.Count > 0 && savedReturn == null ? I18n.T("Remove the added items to change the store") : "")">
                         @foreach (var x in stores.Where(x => x.IsActive))
                         {
                             <option value="@x.ID">@x.Name</option>
@@ -187,7 +200,7 @@ else if (activeTab == "returns")
                             <div class="pos-med-dropdown" style="z-index:130;">
                                 @foreach (var b in FilteredAvailableStocks)
                                 {
-                                    <div class="pos-med-item" @onmousedown:preventDefault @onclick="() => SelectReturnBatch(b)">
+                                    <div class="pos-med-item" @onmousedown:preventDefault @onclick="() => SelectReturnBatchAsync(b)">
                                         <div>
                                             <div class="pos-med-name">@MedicineName(b.ServiceID)</div>
                                             <div class="pos-med-sub">Batch: <b>@(b.BatchNo ?? "—")</b> &bull; Exp: @(b.ExpireDate?.ToString("dd MMM yyyy") ?? "—")</div>
@@ -199,7 +212,7 @@ else if (activeTab == "returns")
                         }
                     </div>
                     <label><span>@I18n.T("Qty") *</span><InputNumber @bind-Value="returnQuantity" /></label>
-                    <label><span>@I18n.T("Buy Rate") *</span><InputNumber @bind-Value="returnBuyRate" /></label>
+                    <label><span>@I18n.T("Buy Rate")</span><input value="@(returnBuyRate > 0 ? returnBuyRate.ToString("0.00") : "")" readonly title="@I18n.T("Purchase cost of this batch from its challan")" style="background:#f1f5f9;" /></label>
                     <div><button class="btn btn-secondary" type="button" @onclick="AddReturnLine">+ @I18n.T("Add")</button></div>
                 </div>
             }
@@ -418,7 +431,7 @@ else
             <div><span>@I18n.T("Paid To Supplier"):</span> <b>@SupplierName(savedPayment.SupplierID)</b></div>
             <div><span>@I18n.T("Payment Method"):</span> <b>@savedPayment.PaymentMode</b></div>
             <div><span>@I18n.T("Date & Time"):</span> <b>@savedPayment.TransDate.ToString("dd MMM yyyy hh:mm tt")</b></div>
-            <div><span>@I18n.T("Remaining Due"):</span> <b>@I18n.FormatCurrency(paymentPayable)</b></div>
+            <div><span>@I18n.T("Remaining Due"):</span> <b>@I18n.FormatCurrency(paymentVoucherRemaining ?? paymentPayable)</b></div>
         </div>
 
         <div class="print-total" style="margin-top:16px;">
@@ -431,6 +444,10 @@ else
         <PrintDocumentFooter Signatures='new string[] { I18n.T("Receiver Signature"), I18n.T("Cashier"), I18n.T("Authorized By") }' />
     </div>
 }
+
+<style>
+    .srp-link { margin-left: 8px; padding: 0; border: 0; background: none; color: #0369a1; font-size: 11px; font-weight: 700; text-decoration: underline; cursor: pointer; }
+</style>
 
 @code {
     [SupplyParameterFromQuery(Name = "view")]
@@ -452,7 +469,10 @@ else
     private string stockSearchQuery = "";
     private bool showStockDropdown;
     private decimal returnQuantity = 1, returnBuyRate, paymentAmount, paymentPayable;
-    private string paymentMode = "Cash", message = "", messageClass = "success";
+    private string paymentMode = "Cash", paymentRef = "", message = "", messageClass = "success";
+    private decimal? paymentVoucherRemaining;
+    private int? selectedBatchSupplierId;
+    private const string RefSeparator = " · Ref ";
     private DateTime fromDate = DateTime.Today.AddDays(-30), toDate = DateTime.Today;
     private bool isSaving;
 
@@ -496,22 +516,59 @@ else
         await LoadLedgerAsync();
     }
 
-    private void SelectReturnBatch(MedicineStoreBalance b)
+    /// <summary>
+    /// Purchase cost and supplier of a batch, taken from its challan line (the same cost the POS uses).
+    /// Legacy batches without a challan link fall back to the medicine's buy rate and default supplier.
+    /// </summary>
+    private static async Task<(decimal Rate, int? SupplierID, bool FromChallan)> BatchCostAsync(HpmDbContext db, MedicineStoreBalance stock)
     {
+        if (stock.MedicineReceivingChallanSubID.HasValue)
+        {
+            var c = await db.MedicineReceivingChallanItems.AsNoTracking()
+                .Where(x => x.ID == stock.MedicineReceivingChallanSubID.Value)
+                .Select(x => new { x.BuyRate, Supplier = (int?)x.Challan!.Supplier })
+                .FirstOrDefaultAsync();
+            if (c != null) return (c.BuyRate, c.Supplier > 0 ? c.Supplier : null, true);
+        }
+        var med = await db.Services.AsNoTracking().Where(x => x.ID == stock.ServiceID).Select(x => new { x.BuyRate, x.SupplierID }).FirstOrDefaultAsync();
+        return (med?.BuyRate ?? 0, med?.SupplierID > 0 ? med?.SupplierID : null, false);
+    }
+
+    private async Task SelectReturnBatchAsync(MedicineStoreBalance b)
+    {
+        showStockDropdown = false;
         selectedStockId = b.ID;
         stockSearchQuery = $"{MedicineName(b.ServiceID)} ({b.BatchNo})";
-        var med = medicines.FirstOrDefault(x => x.ID == b.ServiceID);
-        returnBuyRate = med?.BuyRate ?? 0;
-        if (returnSupplierId == 0 && med?.SupplierID > 0) returnSupplierId = med.SupplierID.Value;
-        showStockDropdown = false;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var cost = await BatchCostAsync(db, b);
+        returnBuyRate = cost.Rate;
+        selectedBatchSupplierId = cost.SupplierID;
+        if (returnSupplierId == 0 && returnLines.Count == 0 && cost.SupplierID > 0) returnSupplierId = cost.SupplierID.Value;
+
+        if (cost.Rate <= 0)
+            Fail(I18n.IsBangla ? "এই ব্যাচের ক্রয়মূল্য পাওয়া যায়নি, তাই ফেরত দেওয়া যাবে না।" : "This batch has no purchase cost on record, so it cannot be returned.");
+        else if (cost.SupplierID > 0 && returnSupplierId > 0 && cost.SupplierID != returnSupplierId)
+            Fail(I18n.IsBangla ? $"এই ব্যাচ {SupplierName(cost.SupplierID.Value)} থেকে কেনা, {SupplierName(returnSupplierId)} থেকে নয়।" : $"This batch was bought from {SupplierName(cost.SupplierID.Value)}, not from {SupplierName(returnSupplierId)}.");
+        else
+            message = "";
     }
 
     private void AddReturnLine()
     {
         var stock = stocks.FirstOrDefault(x => x.ID == selectedStockId);
-        if (stock is null || returnQuantity <= 0 || returnBuyRate < 0)
+        if (stock is null || returnQuantity <= 0)
         {
-            Fail("Select a batch and enter valid quantity/rate.");
+            Fail("Select a batch and enter a valid quantity.");
+            return;
+        }
+        if (returnBuyRate <= 0)
+        {
+            Fail("This batch has no purchase cost on record, so it cannot be returned.");
+            return;
+        }
+        if (selectedBatchSupplierId > 0 && returnSupplierId > 0 && selectedBatchSupplierId != returnSupplierId)
+        {
+            Fail($"This batch was bought from {SupplierName(selectedBatchSupplierId.Value)}, not from {SupplierName(returnSupplierId)}.");
             return;
         }
         if (returnLines.Any(x => x.StockID == stock.ID))
@@ -524,8 +581,10 @@ else
             Fail("Return quantity exceeds available batch stock.");
             return;
         }
+        if (returnSupplierId == 0 && selectedBatchSupplierId > 0) returnSupplierId = selectedBatchSupplierId.Value;
         returnLines.Add(new ReturnLine(stock.ID, stock.ServiceID, stock.BatchNo ?? "", returnQuantity, returnBuyRate));
         selectedStockId = 0;
+        selectedBatchSupplierId = null;
         stockSearchQuery = "";
         returnQuantity = 1;
         returnBuyRate = 0;
@@ -548,57 +607,101 @@ else
         savedPayment = p;
         paymentSupplierId = p.SupplierID;
         paymentAmount = p.Amount;
-        paymentMode = p.PaymentMode ?? "Cash";
+        var stored = p.PaymentMode ?? "Cash";
+        var cut = stored.IndexOf(RefSeparator, StringComparison.Ordinal);
+        paymentMode = cut >= 0 ? stored[..cut] : stored;
+        paymentRef = cut >= 0 ? stored[(cut + RefSeparator.Length)..] : "";
         await PaymentSupplierChanged();
+        // The voucher shows the due that remained right after THIS payment, not today's due.
+        await using var db = await DbFactory.CreateDbContextAsync();
+        paymentVoucherRemaining = await db.SupplierLedgers.AsNoTracking().Where(x => x.SupplierPaymentID == p.ID).OrderByDescending(x => x.ID).Select(x => (decimal?)x.Balance).FirstOrDefaultAsync();
         activeTab = "payments";
     }
 
     private async Task PostReturnAsync(bool printAfterSave)
     {
-        if (returnSupplierId <= 0 || returnStoreId <= 0 || returnLines.Count == 0)
-        {
-            Fail("Supplier, store and at least one return item are required.");
-            return;
-        }
+        // Guard first: a double click must never post two returns.
+        if (isSaving) return;
         isSaving = true;
         try
         {
-            var h = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
+            if (savedReturn != null) return;
+            if (returnSupplierId <= 0 || returnStoreId <= 0 || returnLines.Count == 0)
             {
-                var uid = await CurrentUserIdAsync();
+                Fail("Supplier, store and at least one return item are required.");
+                return;
+            }
+            var supplierId = returnSupplierId;
+            var storeId = returnStoreId;
+            var pending = returnLines.ToList();
+            var uid = await CurrentUserIdAsync();
+
+            // Warn when the return is worth more than what we still owe this supplier (balance would go negative).
+            decimal currentDue;
+            await using (var checkDb = await DbFactory.CreateDbContextAsync())
+                currentDue = await checkDb.SupplierLedgers.Where(x => x.SupplierID == supplierId).OrderByDescending(x => x.ID).Select(x => (decimal?)x.Balance).FirstOrDefaultAsync() ?? 0;
+            if (currentDue - ReturnTotal < 0)
+            {
+                var ok = await JS.InvokeAsync<bool>("hpm.confirm", I18n.IsBangla
+                    ? $"{SupplierName(supplierId)} এর বর্তমান বকেয়া {I18n.FormatCurrency(currentDue)}, কিন্তু ফেরতের মূল্য {I18n.FormatCurrency(ReturnTotal)}। সংরক্ষণ করলে সাপ্লায়ারের কাছে {I18n.FormatCurrency(ReturnTotal - currentDue)} পাওনা (অগ্রিম) হবে। চালিয়ে যাবেন?"
+                    : $"{SupplierName(supplierId)} is owed only {I18n.FormatCurrency(currentDue)}, but this return is worth {I18n.FormatCurrency(ReturnTotal)}. Saving will leave the supplier owing us {I18n.FormatCurrency(ReturnTotal - currentDue)} (negative balance). Continue?");
+                if (!ok) return;
+            }
+
+            var result = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
+            {
                 var now = DateTime.Now;
-                var h = new MedicineReturn { SupplierID = returnSupplierId, StoreID = returnStoreId, IsPosted = true, EnteredBy = uid, TransDate = now };
+                var h = new MedicineReturn { SupplierID = supplierId, StoreID = storeId, IsPosted = true, EnteredBy = uid, TransDate = now };
                 db.MedicineReturns.Add(h);
                 await db.SaveChangesAsync();
                 var sl = 1;
-                foreach (var line in returnLines)
+                decimal total = 0;
+                var posted = new List<ReturnLine>();
+                foreach (var line in pending)
                 {
-                    var stock = await db.MedicineStoreBalances.FirstOrDefaultAsync(x => x.ID == line.StockID && x.MedicineStoreID == returnStoreId);
+                    var stock = await db.MedicineStoreBalances.FirstOrDefaultAsync(x => x.ID == line.StockID && x.MedicineStoreID == storeId);
                     if (stock is null || stock.Balance < line.Quantity) throw new InvalidOperationException($"Insufficient stock for {MedicineName(line.ServiceID)}.");
+                    // Cost and supplier come from the batch's purchase challan, never from the screen.
+                    var cost = await BatchCostAsync(db, stock);
+                    if (cost.Rate <= 0) throw new InvalidOperationException($"Batch {stock.BatchNo} of {MedicineName(line.ServiceID)} has no purchase cost on record.");
+                    if (cost.SupplierID.HasValue && cost.SupplierID.Value != supplierId)
+                        throw new InvalidOperationException($"Batch {stock.BatchNo} of {MedicineName(line.ServiceID)} was bought from {SupplierName(cost.SupplierID.Value)}, not from {SupplierName(supplierId)}.");
                     stock.Balance -= line.Quantity;
-                    db.MedicineReturnItems.Add(new MedicineReturnItem { MedicineReturnID = h.ID, ServiceID = line.ServiceID, SLNO = sl++, Quantity = line.Quantity, BuyRate = line.BuyRate });
+                    db.MedicineReturnItems.Add(new MedicineReturnItem { MedicineReturnID = h.ID, ServiceID = line.ServiceID, SLNO = sl++, Quantity = line.Quantity, BuyRate = cost.Rate });
+                    var postedLine = line with { BuyRate = cost.Rate };
+                    total += postedLine.Total;
+                    posted.Add(postedLine);
                 }
-                var previous = await db.SupplierLedgers.Where(x => x.SupplierID == returnSupplierId).OrderByDescending(x => x.ID).Select(x => (decimal?)x.Balance).FirstOrDefaultAsync() ?? 0;
-                db.SupplierLedgers.Add(new SupplierLedger { SupplierID = returnSupplierId, ChallanNo = -h.ID, Debit = ReturnTotal, Credit = 0, Balance = previous - ReturnTotal, TransDate = now });
-                AccountingPosting.AddPostedVoucher(db, "Purchase Return", now, $"Medicine return to {SupplierName(returnSupplierId)}", $"PHARMACY-RETURN:{h.ID}", uid, (AccountingPosting.SupplierPayable, ReturnTotal, 0), (await AccountingSetup.IdAsync(db, AccountCodes.MedicineInventory), 0, ReturnTotal));
+                if (total <= 0) throw new InvalidOperationException("Return value must be greater than zero.");
+                var previous = await db.SupplierLedgers.Where(x => x.SupplierID == supplierId).OrderByDescending(x => x.ID).Select(x => (decimal?)x.Balance).FirstOrDefaultAsync() ?? 0;
+                db.SupplierLedgers.Add(new SupplierLedger { SupplierID = supplierId, ChallanNo = -h.ID, Debit = total, Credit = 0, Balance = previous - total, TransDate = now });
+                AccountingPosting.AddPostedVoucher(db, "Purchase Return", now, $"Medicine return to {SupplierName(supplierId)}", $"PHARMACY-RETURN:{h.ID}", uid, (AccountingPosting.SupplierPayable, total, 0), (await AccountingSetup.IdAsync(db, AccountCodes.MedicineInventory), 0, total));
                 await db.SaveChangesAsync();
-                return h;
+                return (Header: h, Lines: posted);
             }, IsolationLevel.Serializable);
 
-            savedReturn = h;
-            Success($"Supplier return #PRET-{h.ID} saved.");
-            await RefreshAfterPostAsync();
-
-            if (printAfterSave)
+            // Committed from here on: a refresh / print problem must not be reported as "not saved".
+            savedReturn = result.Header;
+            returnLines = result.Lines;
+            Success($"Supplier return #PRET-{result.Header.ID} saved. Value {I18n.FormatCurrency(ReturnTotal)}.");
+            try
             {
-                StateHasChanged();
-                await Task.Yield();
-                await PrintReturnAsync();
+                await RefreshAfterPostAsync();
+                if (printAfterSave)
+                {
+                    StateHasChanged();
+                    await Task.Yield();
+                    await PrintReturnAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                Fail($"Return #PRET-{result.Header.ID} was saved, but print/refresh failed: {ex.GetBaseException().Message}");
             }
         }
         catch (Exception ex)
         {
-            Fail($"Return failed: {ex.Message}");
+            Fail($"Return failed (nothing was saved): {ex.GetBaseException().Message}");
         }
         finally { isSaving = false; }
     }
@@ -607,50 +710,80 @@ else
     {
         await using var db = await DbFactory.CreateDbContextAsync();
         paymentPayable = paymentSupplierId <= 0 ? 0 : await db.SupplierLedgers.Where(x => x.SupplierID == paymentSupplierId).OrderByDescending(x => x.ID).Select(x => (decimal?)x.Balance).FirstOrDefaultAsync() ?? 0;
-        if (savedPayment == null && paymentPayable > 0 && paymentAmount == 0)
-            paymentAmount = paymentPayable;
+        // A new supplier starts with an empty amount: never carry over the previous supplier's amount or auto-fill the full due.
+        if (savedPayment == null) paymentAmount = 0;
     }
 
     private async Task PostPaymentAsync(bool printAfterSave)
     {
-        if (paymentSupplierId <= 0 || paymentAmount <= 0 || string.IsNullOrWhiteSpace(paymentMode))
-        {
-            Fail("Supplier, amount and payment method are required.");
-            return;
-        }
+        // Guard first: a double click must never post two payments.
+        if (isSaving) return;
         isSaving = true;
         try
         {
+            if (savedPayment != null) return;
+            if (paymentSupplierId <= 0 || paymentAmount <= 0 || string.IsNullOrWhiteSpace(paymentMode))
+            {
+                Fail("Supplier, amount and payment method are required.");
+                return;
+            }
+            var mode = paymentMode.Trim();
+            var isCash = AccountingSetup.IsCashMethod(mode);
+            var reference = isCash || string.IsNullOrWhiteSpace(paymentRef) ? null : paymentRef.Trim();
+            if (!isCash && reference == null)
+            {
+                Fail(mode == "Cheque" ? "Enter the cheque number." : $"Enter the {mode} transaction / reference number.");
+                return;
+            }
+            // No reference column: keep it with the method ("Cheque · Ref 123456"); the ledger account is chosen from the pure method.
+            var storedMode = reference == null ? mode : $"{mode}{RefSeparator}{reference}";
+            if (storedMode.Length > 50) storedMode = storedMode[..50];
+            var supplierId = paymentSupplierId;
+            var amount = paymentAmount;
+            var uid = await CurrentUserIdAsync();
+
             var result = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
             {
-                var payable = await db.SupplierLedgers.Where(x => x.SupplierID == paymentSupplierId).OrderByDescending(x => x.ID).Select(x => (decimal?)x.Balance).FirstOrDefaultAsync() ?? 0;
-                if (paymentAmount > payable) throw new InvalidOperationException($"Payment exceeds current due of ৳{payable:N2}.");
-                var uid = await CurrentUserIdAsync();
+                var payable = await db.SupplierLedgers.Where(x => x.SupplierID == supplierId).OrderByDescending(x => x.ID).Select(x => (decimal?)x.Balance).FirstOrDefaultAsync() ?? 0;
+                if (amount > payable) throw new InvalidOperationException($"Payment exceeds current due of ৳{payable:N2}.");
                 var now = DateTime.Now;
-                var p = new SupplierPayment { SupplierID = paymentSupplierId, Amount = paymentAmount, PaymentMode = paymentMode, EnteredBy = uid, TransDate = now };
+                var p = new SupplierPayment { SupplierID = supplierId, Amount = amount, PaymentMode = storedMode, EnteredBy = uid, TransDate = now };
                 db.SupplierPayments.Add(p);
                 await db.SaveChangesAsync();
-                db.SupplierLedgers.Add(new SupplierLedger { SupplierID = paymentSupplierId, SupplierPaymentID = p.ID, Debit = paymentAmount, Credit = 0, Balance = payable - paymentAmount, TransDate = now });
-                AccountingPosting.AddPostedVoucher(db, "Payment", now, $"Supplier payment to {SupplierName(paymentSupplierId)}", $"SUPPLIER-PAYMENT:{p.ID}", uid, (AccountingPosting.SupplierPayable, paymentAmount, 0), (AccountingPosting.Cash, 0, paymentAmount));
+                db.SupplierLedgers.Add(new SupplierLedger { SupplierID = supplierId, SupplierPaymentID = p.ID, Debit = amount, Credit = 0, Balance = payable - amount, TransDate = now });
+                // Cash -> Cash in hand, Bank / Cheque -> Bank, Mobile Banking -> MFS (Accounts Setup "PAYMENT_ACCOUNT:<method>" can override).
+                var paidFrom = await AccountingSetup.PaymentAccountIdAsync(db, mode);
+                var narration = reference == null
+                    ? $"Supplier payment to {SupplierName(supplierId)} ({mode})"
+                    : $"Supplier payment to {SupplierName(supplierId)} via {mode} (Ref: {reference})";
+                AccountingPosting.AddPostedVoucher(db, "Payment", now, narration, $"SUPPLIER-PAYMENT:{p.ID}", uid, (AccountingPosting.SupplierPayable, amount, 0), (paidFrom, 0, amount));
                 await db.SaveChangesAsync();
-                return (Payment: p, Remaining: payable - paymentAmount);
+                return (Payment: p, Remaining: payable - amount);
             }, IsolationLevel.Serializable);
 
+            // Committed from here on: a refresh / print problem must not be reported as "not saved".
             savedPayment = result.Payment;
             paymentPayable = result.Remaining;
+            paymentVoucherRemaining = result.Remaining;
             Success($"Payment voucher #PAY-{result.Payment.ID} saved.");
-            await RefreshAfterPostAsync();
-
-            if (printAfterSave)
+            try
             {
-                StateHasChanged();
-                await Task.Yield();
-                await PrintPaymentAsync();
+                await RefreshAfterPostAsync();
+                if (printAfterSave)
+                {
+                    StateHasChanged();
+                    await Task.Yield();
+                    await PrintPaymentAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                Fail($"Payment #PAY-{result.Payment.ID} was saved, but print/refresh failed: {ex.GetBaseException().Message}");
             }
         }
         catch (Exception ex)
         {
-            Fail($"Payment failed: {ex.Message}");
+            Fail($"Payment failed (nothing was saved): {ex.GetBaseException().Message}");
         }
         finally { isSaving = false; }
     }
@@ -678,7 +811,9 @@ else
     private async Task<int> CurrentUserIdAsync()
     {
         var u = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
-        return int.TryParse(u.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 1;
+        return int.TryParse(u.FindFirstValue(ClaimTypes.NameIdentifier), out var id) && id > 0
+            ? id
+            : throw new InvalidOperationException("Your login session has no user id. Please sign in again.");
     }
 
     private async Task PrintReturnAsync() => await JS.InvokeVoidAsync("hpm.printElement", "medicine-return-print", $"PRET-{savedReturn?.ID}");
@@ -692,12 +827,17 @@ else
         returnSupplierId = 0;
         returnStoreId = stores.FirstOrDefault(x => x.IsActive)?.ID ?? 1;
         selectedStockId = 0;
+        selectedBatchSupplierId = null;
         stockSearchQuery = "";
+        returnQuantity = 1;
+        returnBuyRate = 0;
         returnLines = [];
         paymentSupplierId = 0;
         paymentAmount = 0;
         paymentPayable = 0;
+        paymentVoucherRemaining = null;
         paymentMode = "Cash";
+        paymentRef = "";
         message = "";
     }
 
@@ -709,5 +849,5 @@ else
 
     public void Dispose() => I18n.OnLanguageChanged -= HandleLanguageChanged;
 
-    private sealed record ReturnLine(int StockID, int ServiceID, string BatchNo, decimal Quantity, decimal BuyRate) { public decimal Total => Quantity * BuyRate; }
+    private sealed record ReturnLine(int StockID, int ServiceID, string BatchNo, decimal Quantity, decimal BuyRate) { public decimal Total => Math.Round(Quantity * BuyRate, 2); }
 }

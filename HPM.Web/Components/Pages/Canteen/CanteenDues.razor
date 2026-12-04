@@ -73,12 +73,16 @@
                         <div class="px-panel px-form-grid two">
                             <label class="px-field">
                                 <span>@I18n.T("Amount received") <i>*</i></span>
-                                <input type="number" min="0" step="0.01" class="px-qty-input" style="width:100%" value="@(amount == 0 ? "" : amount.ToString("0.##"))"
-                                       @onchange="e => amount = decimal.TryParse(e.Value?.ToString(), out var a) && a > 0 ? Math.Min(Math.Round(a, 2), selected.Balance) : 0" />
+                                <input type="number" min="0" step="0.01" max="@selected.Balance" class="px-qty-input" style="width:100%; font-variant-numeric:tabular-nums;"
+                                       @bind="amountInput" @bind:event="oninput" aria-invalid="@(AmountOverDue ? "true" : "false")" />
+                                @if (AmountOverDue)
+                                {
+                                    <small class="bad-text" role="alert">@I18n.T("Max") @I18n.FormatCurrency(selected.Balance) — @I18n.T("amount is more than the due")</small>
+                                }
                             </label>
                             <div class="px-field">
                                 <span>&nbsp;</span>
-                                <button type="button" class="px-btn" @onclick="() => amount = selected.Balance">@I18n.T("Full due") (@I18n.FormatCurrency(selected.Balance))</button>
+                                <button type="button" class="px-btn" @onclick="() => amountInput = selected.Balance">@I18n.T("Full due") (@I18n.FormatCurrency(selected.Balance))</button>
                             </div>
                             <div class="px-field span-all">
                                 <span>@I18n.T("Received in")</span>
@@ -95,7 +99,7 @@
                                 <input @bind="note" maxlength="100" placeholder="@I18n.T("e.g. salary deduction November")" />
                             </label>
                             <div class="span-all">
-                                <button type="button" class="px-btn primary lg" style="width:100%" disabled="@(busy || amount <= 0)" @onclick="CollectAsync">
+                                <button type="button" class="px-btn primary lg" style="width:100%" disabled="@(busy || amount <= 0 || AmountOverDue)" @onclick="CollectAsync">
                                     @(busy ? I18n.T("Saving…") : $"{I18n.T("Collect")} {I18n.FormatCurrency(amount)}")
                                 </button>
                             </div>
@@ -112,7 +116,7 @@
                                 {
                                     <tr>
                                         <td>@l.TransDate.ToString("dd MMM yy, hh:mm tt")</td>
-                                        <td>@(l.BillNo > 0 ? $"{I18n.T("Canteen bill")} #{l.BillNo}" : I18n.T("Payment received"))</td>
+                                        <td>@(l.BillNo > 0 && l.Credit > 0 ? $"{I18n.T("Cancelled bill")} #{l.BillNo}" : l.BillNo > 0 ? $"{I18n.T("Canteen bill")} #{l.BillNo}" : I18n.T("Payment received"))</td>
                                         <td class="r">@(l.Debit == 0 ? "" : I18n.FormatCurrency(l.Debit))</td>
                                         <td class="r ok-text">@(l.Credit == 0 ? "" : I18n.FormatCurrency(l.Credit))</td>
                                         <td class="r strong">@I18n.FormatCurrency(l.Balance)</td>
@@ -135,7 +139,11 @@
     private List<CanteenDebtorLedger> ledger = [];
     private string search = "", method = "Cash", note = "", message = "", messageClass = "success";
     private bool onlyDue = true, busy;
-    private decimal amount, collectedToday;
+    private decimal collectedToday;
+    // Typed amount (live, oninput). Never clamped silently: over-due shows a "max" hint and blocks Collect.
+    private decimal? amountInput;
+    private decimal amount => Math.Round(amountInput ?? 0, 2);
+    private bool AmountOverDue => selected is not null && amount > selected.Balance;
 
     protected override async Task OnInitializedAsync() => await LoadAsync();
 
@@ -144,7 +152,7 @@
         await using var db = await DbFactory.CreateDbContextAsync();
         debtors = await db.CanteenDebtors.AsNoTracking().OrderByDescending(x => x.Balance).ThenBy(x => x.Name).ToListAsync();
         var today = DateTime.Today;
-        collectedToday = await db.CanteenDebtorLedgers.AsNoTracking().Where(x => x.TransDate >= today && x.Credit > 0).SumAsync(x => (decimal?)x.Credit) ?? 0;
+        collectedToday = await db.CanteenDebtorLedgers.AsNoTracking().Where(x => x.TransDate >= today && x.Credit > 0 && x.BillNo == 0).SumAsync(x => (decimal?)x.Credit) ?? 0;
         if (selected is not null) await SelectAsync(selected.ID);
     }
 
@@ -153,12 +161,19 @@
         await using var db = await DbFactory.CreateDbContextAsync();
         selected = await db.CanteenDebtors.AsNoTracking().FirstOrDefaultAsync(x => x.ID == id);
         ledger = await db.CanteenDebtorLedgers.AsNoTracking().Where(x => x.DebtorID == id).OrderByDescending(x => x.TransDate).ThenByDescending(x => x.ID).Take(200).ToListAsync();
-        amount = 0; note = "";
+        amountInput = null; note = "";
     }
 
     private async Task CollectAsync()
     {
+        if (busy) return; // double click / second tab click while the first collection is still saving
         if (selected is null || amount <= 0) return;
+        if (AmountOverDue)
+        {
+            messageClass = "danger";
+            message = $"{I18n.T("Max")} {I18n.FormatCurrency(selected.Balance)}.";
+            return;
+        }
         busy = true;
         try
         {
@@ -170,18 +185,27 @@
             var payNote = note.Trim();
             await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
             {
-                var d = await db.CanteenDebtors.SingleAsync(x => x.ID == debtorId);
-                if (pay > d.Balance) throw new InvalidOperationException($"Due is only {d.Balance:N2}.");
                 var now = DateTime.Now;
                 await FinancialControl.EnsurePostingAllowedAsync(db, now, userId);
-                d.Balance -= pay;
+                // Atomic: the row is only reduced if the due still covers the payment. A second click / another
+                // counter collecting the same due at the same moment gets 0 rows and is refused.
+                var affected = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE Canteen_Debtor SET Balance = Balance - {pay} WHERE ID = {debtorId} AND Balance >= {pay}");
+                if (affected != 1)
+                {
+                    var current = await db.CanteenDebtors.AsNoTracking().Where(x => x.ID == debtorId).Select(x => (decimal?)x.Balance).FirstOrDefaultAsync();
+                    throw new InvalidOperationException(current is null
+                        ? "This staff account no longer exists."
+                        : $"Due is only {current.Value:N2} now (it may have just been collected elsewhere). Nothing was collected.");
+                }
+                var d = await db.CanteenDebtors.AsNoTracking().SingleAsync(x => x.ID == debtorId);
                 var row = new CanteenDebtorLedger { DebtorID = d.ID, BillNo = 0, Debit = 0, Credit = pay, Balance = d.Balance, TransDate = now };
                 db.CanteenDebtorLedgers.Add(row);
                 await db.SaveChangesAsync();
                 AccountingPosting.AddPostedVoucher(db, "Receipt", now,
                     $"Canteen due collected from {d.Name} ({payMethod}){(payNote.Length == 0 ? "" : " — " + payNote)}",
                     $"CANTEEN-DUE:{row.ID}", userId,
-                    (await AccountingSetup.IdAsync(db, AccountingSetup.GuessPaymentCode(payMethod)), pay, 0),
+                    (await AccountingSetup.PaymentAccountIdAsync(db, payMethod), pay, 0),
                     (await AccountingSetup.IdAsync(db, AccountCodes.CanteenReceivable), 0, pay));
                 if (AccountingSetup.IsCashMethod(payMethod))
                     db.CentralCashCollections.Add(new CentralCashCollection

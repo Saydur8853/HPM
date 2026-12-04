@@ -18,14 +18,14 @@
             <h1 class="px-title">@I18n.T("Customer Medicine Return & Refund")</h1>
         </div>
         <div class="px-topbar-right">
-            <div class="px-metric"><span>@I18n.T("Today's Returns")</span><b>@TodayReturns.Count()</b></div>
-            <div class="px-metric"><span>@I18n.T("Today's Refund")</span><b class="bad">@I18n.FormatCurrency(TodayReturns.Sum(x => x.RefundAmount))</b></div>
+            <div class="px-metric"><span>@I18n.T("Today's Returns")</span><b>@todayReturnCount</b></div>
+            <div class="px-metric"><span>@I18n.T("Today's Refund")</span><b class="bad">@I18n.FormatCurrency(todayRefundTotal)</b></div>
             <NavLink class="px-btn ghost" href="/pharmacy/pos">← @I18n.T("Back to POS")</NavLink>
             <button type="button" class="px-btn" @onclick="Reset">+ @I18n.T("New Return")</button>
         </div>
     </div>
 
-    @if (!string.IsNullOrWhiteSpace(message))
+    @if (!string.IsNullOrWhiteSpace(message) && memo == null)
     {
         <div class="px-alert @messageClass">
             <span>@message</span>
@@ -216,6 +216,10 @@
                                                         @(d.Restock ? I18n.T("Yes") : I18n.T("Damaged"))
                                                     </label>
                                                 }
+                                                else if (d.HasExpiredBatch)
+                                                {
+                                                    <span class="px-tag gray" title="@I18n.T("Original batch is expired - will not go back to sellable stock")">@I18n.T("Expired batch")</span>
+                                                }
                                                 else
                                                 {
                                                     <span class="px-tag gray" title="@I18n.T("Original batch not found - will be recorded as damaged")">@I18n.T("No batch")</span>
@@ -272,6 +276,34 @@
                                     }
                                 </div>
                             }
+                            @if (!IsCreditMemo)
+                            {
+                                <div class="px-refund-mode">
+                                    <label class="px-field">
+                                        <span>@I18n.T("Refund Method") <i>*</i></span>
+                                        @if (savedReturn == null)
+                                        {
+                                            <select @bind="refundMethod">
+                                                @foreach (var m in RefundMethodOptions)
+                                                {
+                                                    <option value="@m">@(string.Equals(m, memo.PaymentMethod ?? PharmacyPaymentMethod.Cash, StringComparison.OrdinalIgnoreCase) ? $"{m} ({I18n.T("as paid")})" : m)</option>
+                                                }
+                                            </select>
+                                        }
+                                        else
+                                        {
+                                            <input type="text" value="@RefundModeText(savedReturn.Reason)" disabled />
+                                        }
+                                    </label>
+                                    @if (savedReturn == null && !AccountingSetup.IsCashMethod(refundMethod))
+                                    {
+                                        <label class="px-field">
+                                            <span>@I18n.T("Refund Ref / Trx No") <i>*</i></span>
+                                            <input type="text" @bind="refundRef" @bind:event="oninput" maxlength="60" placeholder="@I18n.T("bKash / bank transaction no")" />
+                                        </label>
+                                    }
+                                </div>
+                            }
                         </div>
                         <div class="px-totals">
                             <div><span>@I18n.T("Items")</span><b>@ReturnItemCount (@ReturnUnits.ToString("0.##") @I18n.T("units"))</b></div>
@@ -281,7 +313,7 @@
                                 <div><span>@I18n.T("Less bill discount share")</span><b>-@I18n.FormatCurrency(Math.Max(0, ReturnGross - (savedReturn?.RefundAmount ?? EstimatedRefund)))</b></div>
                             }
                             <div class="grand refund">
-                                <span>@(IsCreditMemo ? I18n.T("Bed Bill Credit") : I18n.T("Cash Refund"))</span>
+                                <span>@(IsCreditMemo ? I18n.T("Bed Bill Credit") : AccountingSetup.IsCashMethod(savedReturn != null ? RefundModeText(savedReturn.Reason) : refundMethod) ? I18n.T("Cash Refund") : I18n.T("Refund"))</span>
                                 <b>@I18n.FormatCurrency(savedReturn?.RefundAmount ?? EstimatedRefund)</b>
                             </div>
                         </div>
@@ -291,11 +323,18 @@
 
             @if (memo != null)
             {
+                @if (!string.IsNullOrWhiteSpace(message))
+                {
+                    <div class="px-alert @messageClass px-foot-alert">
+                        <span>@message</span>
+                        <button type="button" @onclick='() => message = ""'>✕</button>
+                    </div>
+                }
                 <footer class="px-card-foot">
                     <span class="px-print-fmt">
                         @if (savedReturn == null)
                         {
-                            @(ReturnItemCount == 0 ? I18n.T("Set a return quantity on at least one item.") : string.IsNullOrWhiteSpace(reason) ? I18n.T("Enter a return reason to continue.") : I18n.T("Ready to post."))
+                            @(ReturnItemCount == 0 ? I18n.T("Set a return quantity on at least one item.") : string.IsNullOrWhiteSpace(reason) ? I18n.T("Enter a return reason to continue.") : !CanPost && !isSaving ? I18n.T("Enter the refund transaction / reference no.") : I18n.T("Ready to post."))
                         }
                         else
                         {
@@ -307,7 +346,7 @@
                         {
                             <button type="button" class="px-btn" @onclick="Reset">@I18n.T("Cancel")</button>
                             <button type="button" class="px-btn" @onclick="() => PostAsync(false)" disabled="@(!CanPost)">@I18n.T("Confirm Return")</button>
-                            <button type="button" class="px-btn danger lg" @onclick="() => PostAsync(true)" disabled="@(!CanPost)">
+                            <button type="button" class="px-btn primary lg" @onclick="() => PostAsync(true)" disabled="@(!CanPost)">
                                 @(isSaving ? I18n.T("Saving…") : $"{I18n.T("Confirm & Print")} · {I18n.FormatCurrency(EstimatedRefund)}")
                             </button>
                         }
@@ -414,6 +453,7 @@
             <div><span>@I18n.T("Customer / Patient"):</span> <b>@memo.Name</b></div>
             <div><span>@I18n.T("Return Date"):</span> <b>@savedReturn.TransDate.ToString("dd MMM yyyy hh:mm tt")</b></div>
             <div><span>@I18n.T("Reason"):</span> <b>@savedReturn.Reason</b></div>
+            <div><span>@I18n.T("Refund Mode"):</span> <b>@(memo.IsCredit == true ? I18n.T("IPD Bed Bill Credit") : RefundModeText(savedReturn.Reason))</b></div>
         </div>
 
         <table class="data-table">
@@ -445,7 +485,7 @@
 
         <div class="print-total">
             <div class="grand">
-                <span>@(memo.IsCredit == true ? I18n.T("IPD Bed Bill Credit") : I18n.T("Total Cash Refund"))</span>
+                <span>@(memo.IsCredit == true ? I18n.T("IPD Bed Bill Credit") : AccountingSetup.IsCashMethod(RefundModeText(savedReturn.Reason)) ? I18n.T("Total Cash Refund") : $"{I18n.T("Total Refund")} ({RefundModeText(savedReturn.Reason)})")</span>
                 <b>@I18n.FormatCurrency(savedReturn.RefundAmount)</b>
             </div>
         </div>
@@ -488,10 +528,21 @@
                 <span>@I18n.T("Refund"):</span>
                 <span>@I18n.FormatCurrency(savedReturn.RefundAmount)</span>
             </div>
+            <div class="pos-thermal-row">
+                <span>@I18n.T("Mode"):</span>
+                <span>@(memo.IsCredit == true ? I18n.T("Bed Bill Credit") : RefundModeText(savedReturn.Reason))</span>
+            </div>
         </div>
         <PrintDeveloperFooter Compact="true" />
     </div>
 }
+
+<style>
+    .px-refund-mode { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
+    .px-refund-mode select, .px-refund-mode input { width: 100%; }
+    .px-foot-alert { margin: 0 12px 8px; }
+    .px-alert.warning { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+</style>
 
 @code {
     private ElementReference findInputRef;
@@ -511,6 +562,14 @@
     private decimal priorRefund;
     private string reason = "", message = "", messageClass = "success";
     private bool isSaving;
+    private int todayReturnCount;
+    private decimal todayRefundTotal;
+    private List<string> paymentMethods = [];
+    private string refundMethod = PharmacyPaymentMethod.Cash;
+    private string refundRef = "";
+    private bool findNavigated;
+    private string suggestionsFor = "";
+    private const string RefundTag = " [Refund via ";
 
     private string rightTab = "bills";
     private string rightSearch = "";
@@ -531,15 +590,39 @@
         ["Side Effect"] = "Adverse reaction / side effect",
     };
 
-    private IEnumerable<PharmacySalesReturn> TodayReturns => recent.Where(x => x.TransDate.Date == DateTime.Today);
     private bool IsCreditMemo => memo?.IsCredit == true;
+
+    /// <summary>Active payment methods, plus the method the original bill was paid with (even if it was later deactivated).</summary>
+    private IEnumerable<string> RefundMethodOptions
+    {
+        get
+        {
+            var list = paymentMethods.Count == 0 ? new List<string> { PharmacyPaymentMethod.Cash } : paymentMethods.ToList();
+            var paid = memo?.PaymentMethod;
+            if (!string.IsNullOrWhiteSpace(paid) && !list.Contains(paid, StringComparer.OrdinalIgnoreCase)) list.Insert(0, paid);
+            if (!list.Contains(refundMethod, StringComparer.OrdinalIgnoreCase)) list.Insert(0, refundMethod);
+            return list;
+        }
+    }
+
+    /// <summary>The refund method stored at the end of the return reason ("... [Refund via bKash · Ref: X]"); Cash for older returns.</summary>
+    private static string RefundModeText(string? storedReason)
+    {
+        if (string.IsNullOrEmpty(storedReason)) return PharmacyPaymentMethod.Cash;
+        var i = storedReason.LastIndexOf(RefundTag, StringComparison.Ordinal);
+        if (i < 0) return PharmacyPaymentMethod.Cash;
+        var rest = storedReason[(i + RefundTag.Length)..].TrimEnd(']');
+        var dot = rest.IndexOf(" · ", StringComparison.Ordinal);
+        return (dot >= 0 ? rest[..dot] : rest).Trim();
+    }
     private decimal OriginalGross => memo?.Items.Sum(x => (x.Rate ?? 0) * (x.Quantity ?? 0)) ?? 0;
     private decimal OriginalNet => Math.Max(0, (memo?.Total ?? OriginalGross) - (memo?.Discount ?? 0));
     private decimal ReturnGross => savedReturn != null ? lines.Sum(x => x.Gross) : drafts.Sum(d => d.Qty * (d.Item.Rate ?? 0));
     private int ReturnItemCount => savedReturn != null ? lines.Select(x => x.CashMemoSubID).Distinct().Count() : drafts.Count(d => d.Qty > 0);
     private decimal ReturnUnits => savedReturn != null ? lines.Sum(x => x.Quantity) : drafts.Sum(d => d.Qty);
     private decimal EstimatedRefund => OriginalGross <= 0 ? 0 : Math.Min(Math.Max(0, OriginalNet - priorRefund), Math.Round(OriginalNet * ReturnGross / OriginalGross, 2));
-    private bool CanPost => !isSaving && memo != null && savedReturn == null && ReturnItemCount > 0 && !string.IsNullOrWhiteSpace(reason);
+    private bool CanPost => !isSaving && memo != null && savedReturn == null && ReturnItemCount > 0 && !string.IsNullOrWhiteSpace(reason)
+        && (IsCreditMemo || AccountingSetup.IsCashMethod(refundMethod) || !string.IsNullOrWhiteSpace(refundRef));
 
     // ---------- Search helpers ----------
     private string[] rightTokens => Tokenize(rightSearch).Select(StripPrefix).Where(t => t.Length > 0).ToArray();
@@ -632,6 +715,7 @@
         I18n.OnLanguageChanged += HandleLanguageChanged;
         await using var db = await DbFactory.CreateDbContextAsync();
         medicineNames = await db.Services.AsNoTracking().Where(x => x.CategoryID == 3).ToDictionaryAsync(x => x.ID, x => x.Name ?? "—");
+        paymentMethods = await db.PharmacyPaymentMethods.AsNoTracking().Where(x => x.IsActive).OrderBy(x => x.SortOrder).ThenBy(x => x.Name).Select(x => x.Name).ToListAsync();
         await LoadSideListsAsync(db);
     }
 
@@ -657,6 +741,16 @@
                 memoNames[m.ID] = m.Name ?? "—";
         }
         returnedMemoIds = memoIds.ToHashSet();
+        // Header metrics come from the database, not from the latest-150 list.
+        var today = DateTime.Today;
+        var tomorrow = today.AddDays(1);
+        var todayAgg = await db.PharmacySalesReturns.AsNoTracking()
+            .Where(x => x.IsPosted && x.TransDate >= today && x.TransDate < tomorrow)
+            .GroupBy(x => 1)
+            .Select(g => new { Count = g.Count(), Total = g.Sum(x => x.RefundAmount) })
+            .FirstOrDefaultAsync();
+        todayReturnCount = todayAgg?.Count ?? 0;
+        todayRefundTotal = todayAgg?.Total ?? 0;
     }
 
     private void HandleLanguageChanged() => InvokeAsync(StateHasChanged);
@@ -666,6 +760,7 @@
     {
         findCts?.Cancel();
         highlightedFindIndex = 0;
+        findNavigated = false;
         showFindSuggestions = true;
         findTokens = Tokenize(findQuery).Select(StripPrefix).Where(t => t.Length > 0).ToArray();
         if (string.IsNullOrWhiteSpace(findQuery) || findQuery.StartsWith("HPM:", StringComparison.OrdinalIgnoreCase))
@@ -679,9 +774,11 @@
         try
         {
             await Task.Delay(220, cts.Token);
-            var results = await SearchMemosAsync(findQuery, cts.Token);
+            var searched = findQuery;
+            var results = await SearchMemosAsync(searched, cts.Token);
             if (cts.IsCancellationRequested) return;
             memoSuggestions = results;
+            suggestionsFor = searched.Trim();
         }
         catch (OperationCanceledException) { return; }
         finally
@@ -720,10 +817,12 @@
         {
             case "ArrowDown":
                 showFindSuggestions = true;
+                findNavigated = true;
                 if (highlightedFindIndex < memoSuggestions.Count - 1) highlightedFindIndex++;
                 await ScrollActiveAsync("#px-find-dd");
                 break;
             case "ArrowUp":
+                findNavigated = true;
                 if (highlightedFindIndex > 0) highlightedFindIndex--;
                 await ScrollActiveAsync("#px-find-dd");
                 break;
@@ -733,19 +832,32 @@
             case "Enter":
                 var raw = findQuery.Trim();
                 if (string.IsNullOrWhiteSpace(raw)) return;
-                // Scanner input / explicit bill number opens directly (no need to wait for the dropdown).
-                var id = Tokenize(raw).Length == 1 ? ParseBillId(raw) : 0;
-                var highlighted = highlightedFindIndex >= 0 && highlightedFindIndex < memoSuggestions.Count ? memoSuggestions[highlightedFindIndex] : null;
-                if (highlighted != null && (id == 0 || highlighted.ID == id)) await OpenMemoAsync(highlighted.ID);
-                else if (id > 0) await OpenMemoAsync(id);
-                else
+                // Stop the pending debounced search: from here on we work with the text as typed right now.
+                findCts?.Cancel();
+                // 1) QR payload or an explicit "PH-123" bill number opens that bill directly.
+                if (raw.StartsWith("HPM:", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("PH-", StringComparison.OrdinalIgnoreCase))
                 {
-                    findCts?.Cancel();
-                    memoSuggestions = await SearchMemosAsync(raw, CancellationToken.None);
+                    var id = ParseBillId(raw);
                     isSearching = false;
-                    if (memoSuggestions.Count == 1) await OpenMemoAsync(memoSuggestions[0].ID);
-                    else showFindSuggestions = true;
+                    if (id > 0) await OpenMemoAsync(id);
+                    else Fail(I18n.IsBangla ? "স্ক্যান করা কোড থেকে বিল নম্বর পড়া যায়নি।" : "Could not read a bill number from the scanned code.");
+                    return;
                 }
+                // 2) The user picked a row with the arrow keys from a list that belongs to this exact text.
+                var highlighted = highlightedFindIndex >= 0 && highlightedFindIndex < memoSuggestions.Count ? memoSuggestions[highlightedFindIndex] : null;
+                if (findNavigated && highlighted != null && string.Equals(suggestionsFor, raw, StringComparison.OrdinalIgnoreCase))
+                {
+                    await OpenMemoAsync(highlighted.ID);
+                    return;
+                }
+                // 3) Otherwise search the current text now; open only when exactly one bill matches.
+                memoSuggestions = await SearchMemosAsync(raw, CancellationToken.None);
+                suggestionsFor = raw;
+                highlightedFindIndex = 0;
+                findNavigated = false;
+                isSearching = false;
+                if (memoSuggestions.Count == 1) await OpenMemoAsync(memoSuggestions[0].ID);
+                else showFindSuggestions = true;
                 break;
         }
     }
@@ -763,6 +875,8 @@
         findQuery = "";
         findTokens = [];
         memoSuggestions = [];
+        suggestionsFor = "";
+        findNavigated = false;
         isSearching = false;
     }
 
@@ -782,6 +896,8 @@
         savedReturn = null;
         lines = [];
         reason = "";
+        refundMethod = string.IsNullOrWhiteSpace(memo.PaymentMethod) ? PharmacyPaymentMethod.Cash : memo.PaymentMethod.Trim();
+        refundRef = "";
         stocks = await db.MedicineStoreBalances.AsNoTracking().Where(x => x.MedicineStoreID == (memo.BufferStore ?? 0)).ToListAsync();
         var ids = memo.Items.Select(x => x.ID).ToArray();
         returnedByItem = ids.Length == 0 ? [] : await db.PharmacySalesReturnItems.AsNoTracking().Where(x => ids.Contains(x.CashMemoSubID)).GroupBy(x => x.CashMemoSubID).ToDictionaryAsync(x => x.Key, x => x.Sum(y => y.Quantity));
@@ -789,15 +905,29 @@
         returnedByBatch = batchReturns.GroupBy(x => (x.CashMemoSubID, x.StockId)).ToDictionary(x => x.Key, x => x.Sum(y => y.Quantity));
         priorRefund = await db.PharmacySalesReturns.Where(x => x.CashMemoID == memo.ID && x.IsPosted).SumAsync(x => (decimal?)x.RefundAmount) ?? 0;
 
-        var stockIds = stocks.Select(s => s.ID).ToHashSet();
+        var stockIds = SellableStockIds();
+        var expiredIds = stocks.Where(s => IsExpired(s.ExpireDate)).Select(s => s.ID).ToHashSet();
         drafts = memo.Items.OrderBy(x => x.SLNO).Select(item =>
         {
             var already = returnedByItem.GetValueOrDefault(item.ID);
             var max = Math.Max(0, (item.Quantity ?? 0) - already);
             var canRestock = item.BatchAllocations.Any(a => stockIds.Contains(a.StockBalanceID));
+            var hasExpired = item.BatchAllocations.Any(a => expiredIds.Contains(a.StockBalanceID));
             var batchText = string.Join(", ", item.BatchAllocations.Select(a => a.BatchNo).Where(b => !string.IsNullOrWhiteSpace(b)).Distinct());
-            return new ReturnDraft { Item = item, AlreadyReturned = already, Max = max, CanRestock = canRestock, Restock = canRestock, BatchText = batchText };
+            return new ReturnDraft { Item = item, AlreadyReturned = already, Max = max, CanRestock = canRestock, Restock = canRestock, HasExpiredBatch = hasExpired, BatchText = batchText };
         }).ToList();
+
+        if (memo.PatientType == "2" && memo.IsCredit == true && !string.IsNullOrWhiteSpace(memo.RegNo))
+        {
+            var adm = await db.PatientAdmissions.AsNoTracking().Where(x => x.RegNo == memo.RegNo).OrderByDescending(x => x.ID).FirstOrDefaultAsync();
+            if (adm == null || adm.IsAdmitted != true || await db.IpdFinalBills.AnyAsync(x => x.AdmissionID == adm.ID))
+            {
+                Fail(I18n.IsBangla
+                    ? $"রোগী ({memo.RegNo}) ডিসচার্জ / ফাইনাল বিল হয়ে গেছে। এই বেড-বিল বিক্রয়ের ফেরত এখানে নেওয়া যাবে না।"
+                    : $"Patient {memo.RegNo} is discharged or already has a final bill. This bed-bill sale cannot be returned here; use an authorized post-discharge adjustment.");
+                return;
+            }
+        }
 
         if (drafts.All(d => d.Max <= 0)) Fail(I18n.IsBangla ? "এই বিলের সব ঔষধ ইতিমধ্যে ফেরত হয়েছে।" : "All items from this bill have already been returned.");
         else if (memo.TransDate < DateTime.Today.AddDays(-30)) Fail(I18n.IsBangla ? "সতর্কতা: বিলটি ৩০ দিনের বেশি পুরনো।" : "Note: this bill is more than 30 days old.");
@@ -832,10 +962,11 @@
     }
 
     /// <summary>Turns the per-item draft quantities into return lines, restocking into the original sale batches (earliest expiry first).</summary>
-    private List<ReturnLine>? BuildLines()
+    private List<ReturnLine>? BuildLines(List<string> notices)
     {
         var result = new List<ReturnLine>();
-        var stockIds = stocks.Select(s => s.ID).ToHashSet();
+        var stockIds = SellableStockIds();
+        var expiredIds = stocks.Where(s => IsExpired(s.ExpireDate)).Select(s => s.ID).ToHashSet();
         foreach (var d in drafts.Where(d => d.Qty > 0))
         {
             var item = d.Item;
@@ -862,6 +993,20 @@
             }
             if (remaining > 0)
             {
+                // Units that came from a batch that has since expired never go back to sellable stock.
+                var expiredQty = Math.Min(remaining, item.BatchAllocations.Where(a => expiredIds.Contains(a.StockBalanceID)).Select(a => a.StockBalanceID).Distinct()
+                    .Sum(id => BatchReturnable(item.ID, id, result)));
+                if (expiredQty > 0)
+                {
+                    result.Add(new ReturnLine(item.ID, item.ServiceID.Value, 0, expiredQty, rate, item.BuyRate ?? 0));
+                    remaining -= expiredQty;
+                    notices.Add(I18n.IsBangla
+                        ? $"{MedicineName(item.ServiceID)}: {expiredQty:0.##} টি মেয়াদোত্তীর্ণ ব্যাচের, তাই স্টকে ফেরত যায়নি (Damaged)।"
+                        : $"{MedicineName(item.ServiceID)}: {expiredQty:0.##} unit(s) are from an expired batch and were NOT restocked (recorded as damaged).");
+                }
+            }
+            if (remaining > 0)
+            {
                 Fail(I18n.IsBangla
                     ? $"{MedicineName(item.ServiceID)}: মূল ব্যাচে {remaining:0.##} টি রিস্টক করা যাবে না। 'Damaged' নির্বাচন করুন বা পরিমাণ কমান।"
                     : $"{MedicineName(item.ServiceID)}: {remaining:0.##} unit(s) cannot be restocked into the original batch. Mark it as Damaged or reduce the quantity.");
@@ -873,29 +1018,70 @@
 
     private async Task PostAsync(bool printAfterSave)
     {
-        if (memo == null || savedReturn != null) return;
-        if (ReturnItemCount == 0 || string.IsNullOrWhiteSpace(reason))
-        {
-            Fail(I18n.IsBangla ? "ফেরতের ঔষধ ও কারণ লিখুন।" : "Select items to return and enter a return reason.");
-            return;
-        }
-        var built = BuildLines();
-        if (built == null || built.Count == 0) return;
-        lines = built;
+        // Guard first: a double click must never post two returns.
+        if (isSaving) return;
         isSaving = true;
         try
         {
+            if (memo == null || savedReturn != null) return;
+            if (ReturnItemCount == 0 || string.IsNullOrWhiteSpace(reason))
+            {
+                Fail(I18n.IsBangla ? "ফেরতের ঔষধ ও কারণ লিখুন।" : "Select items to return and enter a return reason.");
+                return;
+            }
+
+            // Refund method: defaults to how the bill was paid. Ignored for IPD bed-bill (credit) sales.
+            var chosenMethod = string.IsNullOrWhiteSpace(refundMethod) ? PharmacyPaymentMethod.Cash : refundMethod.Trim();
+            var chosenIsCash = AccountingSetup.IsCashMethod(chosenMethod);
+            var chosenRef = chosenIsCash || string.IsNullOrWhiteSpace(refundRef) ? null : refundRef.Trim()[..Math.Min(60, refundRef.Trim().Length)];
+            if (!IsCreditMemo && !chosenIsCash && chosenRef == null)
+            {
+                Fail(I18n.IsBangla ? $"{chosenMethod} রিফান্ডের ট্রানজেকশন / রেফারেন্স নম্বর লিখুন।" : $"Enter the {chosenMethod} transaction / reference number for this refund.");
+                return;
+            }
+
+            var notices = new List<string>();
+            var built = BuildLines(notices);
+            if (built == null || built.Count == 0) return;
+
+            var memoId = memo.ID;
+            var cleanReason = reason.Trim();
+            var uid = await CurrentUserIdAsync();
+
             var result = await ResilientTransaction.ExecuteAsync(DbFactory, async db =>
             {
-                var source = await db.PharmacyCashMemos.Include(x => x.Items).ThenInclude(x => x.BatchAllocations).SingleAsync(x => x.ID == memo.ID);
-                foreach (var group in lines.GroupBy(x => x.CashMemoSubID))
+                var source = await db.PharmacyCashMemos.Include(x => x.Items).ThenInclude(x => x.BatchAllocations).SingleAsync(x => x.ID == memoId);
+
+                // Bed-bill (credit) sale: trust the flag saved on the memo; guess from the cash row only for legacy memos without it.
+                var isIpdBedCredit = source.PatientType == "2" && (source.IsCredit.HasValue
+                    ? source.IsCredit.Value
+                    : !await db.CentralCashCollections.AnyAsync(c => c.ModuleFlag == 4 && c.ReferenceID == source.ID && c.Amount > 0));
+                var method = isIpdBedCredit ? null : chosenMethod;
+                var methodRef = isIpdBedCredit ? null : chosenRef;
+
+                PatientAdmission? admission = null;
+                if (isIpdBedCredit)
+                {
+                    if (string.IsNullOrWhiteSpace(source.RegNo)) throw new InvalidOperationException("This IPD bed-bill sale has no registration number.");
+                    admission = await db.PatientAdmissions.FirstOrDefaultAsync(x => x.RegNo == source.RegNo && x.IsAdmitted == true)
+                        ?? throw new InvalidOperationException($"Patient {source.RegNo} is no longer admitted. A bed-bill sale can be returned only while the patient is admitted.");
+                    if (await db.IpdFinalBills.AnyAsync(x => x.AdmissionID == admission.ID))
+                        throw new InvalidOperationException("This IPD admission already has a final bill. Use an authorized post-discharge adjustment instead.");
+                }
+
+                var originalReference = $"PHARMACY-SALE:{source.ID}";
+                var originalStatuses = await db.AccountVouchers.Where(x => x.Reference == originalReference).Select(x => x.Status).ToListAsync();
+                if (originalStatuses.Count > 0 && originalStatuses.All(s => s == "Cancelled"))
+                    throw new InvalidOperationException($"The accounting voucher of bill #PH-{source.ID} is cancelled. This bill cannot be returned.");
+
+                foreach (var group in built.GroupBy(x => x.CashMemoSubID))
                 {
                     var sold = source.Items.Single(x => x.ID == group.Key);
                     var already = await db.PharmacySalesReturnItems.Where(x => x.CashMemoSubID == sold.ID).SumAsync(x => (decimal?)x.Quantity) ?? 0;
                     if (group.Sum(x => x.Quantity) > (sold.Quantity ?? 0) - already)
                         throw new InvalidOperationException($"Return quantity exceeded for {MedicineName(sold.ServiceID)}.");
                 }
-                foreach (var group in lines.Where(x => x.StockBalanceID > 0).GroupBy(x => new { x.CashMemoSubID, x.StockBalanceID }))
+                foreach (var group in built.Where(x => x.StockBalanceID > 0).GroupBy(x => new { x.CashMemoSubID, x.StockBalanceID }))
                 {
                     var sold = source.Items.Single(x => x.ID == group.Key.CashMemoSubID);
                     var allocated = sold.BatchAllocations.Where(x => x.StockBalanceID == group.Key.StockBalanceID).Sum(x => x.Quantity);
@@ -905,21 +1091,29 @@
                         throw new InvalidOperationException("Return quantity exceeds the quantity sold from the selected batch.");
                 }
                 var priorReturns = await db.PharmacySalesReturns.Where(x => x.CashMemoID == source.ID && x.IsPosted).SumAsync(x => (decimal?)x.RefundAmount) ?? 0;
-                var currentGross = lines.Sum(x => x.Gross);
+                var currentGross = built.Sum(x => x.Gross);
                 var gross = source.Items.Sum(x => (x.Rate ?? 0) * (x.Quantity ?? 0));
                 var net = Math.Max(0, (source.Total ?? gross) - (source.Discount ?? 0));
                 var refund = gross <= 0 ? 0 : Math.Min(net - priorReturns, Math.Round(net * currentGross / gross, 2));
                 if (refund <= 0) throw new InvalidOperationException("No refundable amount remains.");
-                var uid = await CurrentUserIdAsync();
                 var now = DateTime.Now;
-                var header = new PharmacySalesReturn { CashMemoID = source.ID, StoreID = source.BufferStore ?? 1, RefundAmount = refund, Reason = reason.Trim(), IsPosted = true, EnteredBy = uid, TransDate = now };
+
+                // No refund-method column: the method / reference is kept at the end of the reason (and in the voucher narration).
+                var suffix = method == null || string.Equals(method, PharmacyPaymentMethod.Cash, StringComparison.OrdinalIgnoreCase)
+                    ? ""
+                    : $"{RefundTag}{method}{(methodRef == null ? "" : $" · Ref: {methodRef}")}]";
+                var storedReason = cleanReason[..Math.Min(cleanReason.Length, 500 - suffix.Length)] + suffix;
+
+                var header = new PharmacySalesReturn { CashMemoID = source.ID, StoreID = source.BufferStore ?? 1, RefundAmount = refund, Reason = storedReason, IsPosted = true, EnteredBy = uid, TransDate = now };
                 db.PharmacySalesReturns.Add(header);
                 await db.SaveChangesAsync();
 
-                var isIpdBedCredit = source.PatientType == "2" && (source.IsCredit == true || !await db.CentralCashCollections.AnyAsync(c => c.ModuleFlag == 4 && c.ReferenceID == source.ID && c.Amount > 0));
+                int? dept = null;
+                if (admission != null)
+                    dept = await (from b in db.BedCabins join c in db.BedCategories on b.CategoryID equals c.ID where b.ID == admission.BedCabinID select c.IpdDepartmentID).FirstOrDefaultAsync();
 
                 decimal restockCost = 0;
-                foreach (var line in lines)
+                foreach (var line in built)
                 {
                     var sold = source.Items.Single(x => x.ID == line.CashMemoSubID);
                     var buyRate = sold.BuyRate ?? 0;
@@ -929,54 +1123,101 @@
                         buyRate = allocation.BuyRate;
                         var stock = await db.MedicineStoreBalances.SingleAsync(x => x.ID == line.StockBalanceID);
                         if (stock.MedicineStoreID != header.StoreID || stock.ServiceID != line.ServiceID) throw new InvalidOperationException("Invalid restock batch.");
+                        if (IsExpired(stock.ExpireDate))
+                            throw new InvalidOperationException($"Batch {stock.BatchNo} of {MedicineName(line.ServiceID)} has expired and cannot be restocked. Re-open the bill and try again.");
                         stock.Balance += line.Quantity;
                     }
                     db.PharmacySalesReturnItems.Add(new PharmacySalesReturnItem { SalesReturnID = header.ID, CashMemoSubID = line.CashMemoSubID, ServiceID = line.ServiceID, StockBalanceID = line.StockBalanceID > 0 ? line.StockBalanceID : null, Quantity = line.Quantity, Rate = line.Rate, BuyRate = buyRate, IsRestocked = line.StockBalanceID > 0 });
                     if (line.StockBalanceID > 0) restockCost += buyRate * line.Quantity;
-                    if (isIpdBedCredit && !string.IsNullOrWhiteSpace(source.RegNo))
+                    if (admission != null)
                     {
-                        var admission = await db.PatientAdmissions.FirstOrDefaultAsync(x => x.RegNo == source.RegNo);
-                        var dept = admission == null ? 1 : await (from b in db.BedCabins join c in db.BedCategories on b.CategoryID equals c.ID where b.ID == admission.BedCabinID select c.IpdDepartmentID).FirstOrDefaultAsync();
-                        if (source.IsPackage) db.PatientPackageTransactions.Add(new PatientPackageTransaction { RegNo = source.RegNo, ServiceID = line.ServiceID, ServiceRate = line.Rate, Quantity = -line.Quantity, IpdDepartmentID = dept, EnteredBy = uid, TransDate = now });
-                        else db.PatientTransactions.Add(new PatientTransaction { RegNo = source.RegNo, ServiceID = line.ServiceID, ServiceRate = line.Rate, Quantity = -line.Quantity, IpdDepartmentID = dept, EnteredBy = uid, TransDate = now });
+                        if (source.IsPackage) db.PatientPackageTransactions.Add(new PatientPackageTransaction { RegNo = admission.RegNo, ServiceID = line.ServiceID, ServiceRate = line.Rate, Quantity = -line.Quantity, IpdDepartmentID = dept, EnteredBy = uid, TransDate = now });
+                        else db.PatientTransactions.Add(new PatientTransaction { RegNo = admission.RegNo, ServiceID = line.ServiceID, ServiceRate = line.Rate, Quantity = -line.Quantity, IpdDepartmentID = dept, EnteredBy = uid, TransDate = now });
                     }
                 }
-                var originalReference = $"PHARMACY-SALE:{source.ID}";
-                if (!await db.AccountVouchers.AnyAsync(x => x.Reference == originalReference))
+
+                // Bed bill: the lines above remove the full-rate value; this one row gives back the bill-discount share,
+                // so the bed bill drops by exactly the refund (mirror of the single discount row the POS writes).
+                var discountShare = Math.Round(currentGross - refund, 2);
+                if (admission != null && discountShare != 0)
                 {
-                    var originalNet = Math.Max(0, (source.Total ?? gross) - (source.Discount ?? 0));
-                    if (originalNet > 0) AccountingPosting.AddPostedVoucher(db, !isIpdBedCredit ? "Receipt" : "Journal", source.TransDate, $"Pharmacy sale to {source.Name}", originalReference, source.EnteredBy, (!isIpdBedCredit ? AccountingPosting.Cash : AccountingPosting.PatientReceivable, originalNet, 0), (AccountingPosting.PharmacySales, 0, originalNet));
+                    var discountServiceId = built[0].ServiceID;
+                    if (source.IsPackage) db.PatientPackageTransactions.Add(new PatientPackageTransaction { RegNo = admission.RegNo, ServiceID = discountServiceId, ServiceRate = -discountShare, Quantity = -1, IpdDepartmentID = dept, EnteredBy = uid, TransDate = now });
+                    else db.PatientTransactions.Add(new PatientTransaction { RegNo = admission.RegNo, ServiceID = discountServiceId, ServiceRate = -discountShare, Quantity = -1, IpdDepartmentID = dept, EnteredBy = uid, TransDate = now });
                 }
-                if (!isIpdBedCredit)
+
+                // Legacy bill without a sale voucher: post it first, the same way the POS does today (incl. cost of goods sold).
+                if (originalStatuses.Count == 0)
+                {
+                    var saleLines = new List<(int AccountID, decimal Debit, decimal Credit)>();
+                    if (net > 0)
+                    {
+                        saleLines.Add((isIpdBedCredit ? AccountingPosting.PatientReceivable : await AccountingSetup.PaymentAccountIdAsync(db, source.PaymentMethod), net, 0));
+                        saleLines.Add((AccountingPosting.PharmacySales, 0, net));
+                    }
+                    var saleCost = Math.Round(source.Items.Sum(i => i.BatchAllocations.Count > 0 ? i.BatchAllocations.Sum(a => a.BuyRate * a.Quantity) : (i.BuyRate ?? 0) * (i.Quantity ?? 0)), 2);
+                    if (saleCost > 0)
+                    {
+                        saleLines.Add((await AccountingSetup.IdAsync(db, AccountCodes.CostOfMedicineSold), saleCost, 0));
+                        saleLines.Add((await AccountingSetup.IdAsync(db, AccountCodes.MedicineInventory), 0, saleCost));
+                    }
+                    if (saleLines.Count > 0)
+                        AccountingPosting.AddPostedVoucher(db, net > 0 && !isIpdBedCredit ? "Receipt" : "Journal", source.TransDate,
+                            string.IsNullOrWhiteSpace(source.PaymentMethod) || AccountingSetup.IsCashMethod(source.PaymentMethod) ? $"Pharmacy sale to {source.Name}" : $"Pharmacy sale to {source.Name} via {source.PaymentMethod}",
+                            originalReference, source.EnteredBy, saleLines.ToArray());
+                }
+
+                // Cash drawer only for cash refunds. IPD cash-paid memos mirror the POS, which writes the drawer row for them whatever the method.
+                if (!isIpdBedCredit && (AccountingSetup.IsCashMethod(method) || source.PatientType == "2"))
                 {
                     db.CentralCashCollections.Add(new CentralCashCollection { Amount = -refund, ModuleFlag = 4, HeadID = 4, EnteredBy = uid, TransDate = now, TransDateCL = now, ReferenceID = header.ID });
                 }
-                AccountingPosting.AddPostedVoucher(db, "Sales Return", now, $"Pharmacy sales return for memo #{source.ID}", $"PHARMACY-SALES-RETURN:{header.ID}", uid, (AccountingPosting.PharmacySales, refund, 0), (!isIpdBedCredit ? AccountingPosting.Cash : AccountingPosting.PatientReceivable, 0, refund));
+                var refundAccount = isIpdBedCredit ? AccountingPosting.PatientReceivable : await AccountingSetup.PaymentAccountIdAsync(db, method);
+                var narration = isIpdBedCredit
+                    ? $"Pharmacy sales return for memo #{source.ID} (IPD bed bill {source.RegNo})"
+                    : $"Pharmacy sales return for memo #{source.ID}, refund via {method}{(methodRef == null ? "" : $" (Ref: {methodRef})")}";
+                AccountingPosting.AddPostedVoucher(db, "Sales Return", now, narration, $"PHARMACY-SALES-RETURN:{header.ID}", uid, (AccountingPosting.PharmacySales, refund, 0), (refundAccount, 0, refund));
                 if (Math.Round(restockCost, 2) > 0)
                     AccountingPosting.AddPostedVoucher(db, "Journal", now, $"Returned medicine back to stock, memo #{source.ID}", $"PHARMACY-RETURN-COST:{header.ID}", uid,
                         (await AccountingSetup.IdAsync(db, AccountCodes.MedicineInventory), Math.Round(restockCost, 2), 0),
                         (await AccountingSetup.IdAsync(db, AccountCodes.CostOfMedicineSold), 0, Math.Round(restockCost, 2)));
                 await db.SaveChangesAsync();
-                return (Header: header, Refund: refund);
+                return (Header: header, Refund: refund, IsBedCredit: isIpdBedCredit, Method: method);
             }, IsolationLevel.Serializable);
 
+            // Committed from here on: never clear the lines or report "failed" after this point.
+            lines = built;
             savedReturn = result.Header;
             priorRefund += result.Refund;
-            Success(I18n.IsBangla ? $"ফেরত ভাউচার #RET-{result.Header.ID} সংরক্ষিত হয়েছে।" : $"Return voucher #RET-{result.Header.ID} saved. Refund {I18n.FormatCurrency(result.Refund)}.");
-            await using var refreshDb = await DbFactory.CreateDbContextAsync();
-            await LoadSideListsAsync(refreshDb);
+            var how = result.IsBedCredit ? (I18n.IsBangla ? "বেড বিল থেকে বাদ" : "credited to bed bill") : (I18n.IsBangla ? $"{result.Method} এ ফেরত" : $"refunded via {result.Method}");
+            var notice = notices.Count == 0 ? "" : " " + string.Join(" ", notices);
+            Success(I18n.IsBangla
+                ? $"ফেরত ভাউচার #RET-{result.Header.ID} সংরক্ষিত হয়েছে। {I18n.FormatCurrency(result.Refund)} {how}।{notice}"
+                : $"Return voucher #RET-{result.Header.ID} saved. {I18n.FormatCurrency(result.Refund)} {how}.{notice}");
+            if (notices.Count > 0) messageClass = "warning";
 
-            if (printAfterSave)
+            try
             {
-                StateHasChanged();
-                await Task.Yield();
-                await PrintA4Async();
+                await using var refreshDb = await DbFactory.CreateDbContextAsync();
+                await LoadSideListsAsync(refreshDb);
+
+                if (printAfterSave)
+                {
+                    StateHasChanged();
+                    await Task.Yield();
+                    await PrintA4Async();
+                }
+            }
+            catch (Exception ex)
+            {
+                Fail(I18n.IsBangla
+                    ? $"ফেরত #RET-{result.Header.ID} সংরক্ষিত হয়েছে, কিন্তু প্রিন্ট/রিফ্রেশ করা যায়নি: {ex.GetBaseException().Message}"
+                    : $"Return #RET-{result.Header.ID} was saved, but print/refresh failed: {ex.GetBaseException().Message}");
             }
         }
         catch (Exception ex)
         {
-            lines = [];
-            Fail($"Return failed: {ex.Message}");
+            Fail(I18n.IsBangla ? $"ফেরত সংরক্ষণ হয়নি: {ex.GetBaseException().Message}" : $"Return failed (nothing was saved): {ex.GetBaseException().Message}");
         }
         finally { isSaving = false; }
     }
@@ -997,8 +1238,15 @@
     private async Task<int> CurrentUserIdAsync()
     {
         var u = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
-        return int.TryParse(u.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 1;
+        return int.TryParse(u.FindFirstValue(ClaimTypes.NameIdentifier), out var id) && id > 0
+            ? id
+            : throw new InvalidOperationException("Your login session has no user id. Please sign in again.");
     }
+
+    private static bool IsExpired(DateTime? expireDate) => expireDate.HasValue && expireDate.Value.Date < DateTime.Today;
+
+    /// <summary>Batches of the bill's store that can take stock back (not expired).</summary>
+    private HashSet<int> SellableStockIds() => stocks.Where(s => !IsExpired(s.ExpireDate)).Select(s => s.ID).ToHashSet();
 
     private async Task PrintA4Async() => await JS.InvokeVoidAsync("hpm.printElement", "sales-return-print", $"RET-{savedReturn?.ID}");
     private async Task PrintThermalAsync() => await JS.InvokeVoidAsync("hpm.printElement", "sales-return-thermal-print", $"RET-{savedReturn?.ID}");
@@ -1014,6 +1262,8 @@
         returnedByBatch = [];
         priorRefund = 0;
         reason = "";
+        refundMethod = PharmacyPaymentMethod.Cash;
+        refundRef = "";
         message = "";
         _ = FocusFindSoonAsync();
     }
@@ -1041,6 +1291,7 @@
         public decimal AlreadyReturned { get; init; }
         public decimal Max { get; init; }
         public bool CanRestock { get; init; }
+        public bool HasExpiredBatch { get; init; }
         public bool Restock { get; set; }
         public decimal Qty { get; set; }
         public string BatchText { get; init; } = "";
