@@ -23,7 +23,7 @@ public partial class ConnectionWindow : Window
         Framing.SelectedIndex = settings.FrameMode == "StandardChecksum" ? 1 : 0;
         FramingFields.Visibility = deviceId == "MAGLUMI800" ? Visibility.Visible : Visibility.Collapsed;
         Enabled.IsChecked = settings.Enabled;
-        if (deviceId == "BS240") DeviceInstructions.Text = "Device: TCP/IP, HL7, Unidirectional. Enter this mother PC IP and listener port (7118). Enable Auto Connect, Retry after Disconnect and Send Complete Samples. BS-430 manual profile; verify against a real BS-240 result before use.";
+        if (deviceId == "BS240") DeviceInstructions.Text = "Device: TCP/IP, ASTM 1394 or HL7, Unidirectional. Gateway detects the protocol automatically. Enter this mother PC IP and listener port (7118). Enable Auto Connect, Retry after Disconnect and Send Complete Samples. Resend a completed sample after reconnecting; verify sample IDs, test codes and values against the analyzer.";
         if (deviceId == "BC760") DeviceInstructions.Text = "Device: Network Connection, ASTM, labXpert 20.0. Leave labXpert as Server unchecked. Enter this mother PC IP and port (5001). Enable Sample Direct Communication; 2-Way LIS/HIS: Not enabled. Disable Auto transmit QC data; leave graphs and histograms off.";
         Adapters.Text = "Available adapters: " + string.Join(" • ", System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
             .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up)

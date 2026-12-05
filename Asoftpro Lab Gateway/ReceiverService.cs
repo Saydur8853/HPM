@@ -112,22 +112,22 @@ public sealed class ReceiverService : ServiceBase
                         receivedMessage = true;
                         state.Set("Connected", "ASTM message stored. Review received results and raw-message status.", true);
                     }, async (b, token) => await stream.WriteAsync(new byte[] { b }, token), store.StageFrameAsync, mindrayChecksum: deviceId == "BC760");
-                    var hl7 = deviceId == "BS240" ? new MllpSession(async (message, token) =>
+                    var chemistry = deviceId == "BS240" ? new Bs240Session(async (message, token) =>
                     {
                         await store.SaveMessageAsync(message, token); receivedMessage = true;
-                        state.Set("Connected", "HL7 message stored. Review results and raw-message status.", true);
-                    }, async (bytes, token) => await stream.WriteAsync(bytes, token)) : null;
+                        state.Set("Connected", "BS-240 message stored. Review results and raw-message status.", true);
+                    }, async (bytes, token) => await stream.WriteAsync(bytes, token), store.StageFrameAsync) : null;
                     var buffer = new byte[8192];
                     while (!ct.IsCancellationRequested)
                     {
                         using var readDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        if (hl7?.InTransmission ?? session.InTransmission) readDeadline.CancelAfter(TimeSpan.FromSeconds(30));
+                        if (chemistry?.InTransmission ?? session.InTransmission) readDeadline.CancelAfter(TimeSpan.FromSeconds(30));
                         var count = await stream.ReadAsync(buffer, readDeadline.Token);
                         if (count == 0) break;
                         state.Set("Receiving", "Processing result transmission.", true);
-                        if (hl7 != null) await hl7.FeedAsync(buffer.AsMemory(0, count), ct);
+                        if (chemistry != null) await chemistry.FeedAsync(buffer.AsMemory(0, count), ct);
                         else await session.FeedAsync(buffer.AsMemory(0, count), ct);
-                        if (!(hl7?.InTransmission ?? session.InTransmission))
+                        if (!(chemistry?.InTransmission ?? session.InTransmission))
                             state.Set(receivedMessage ? "Connected" : "TCP connected", receivedMessage
                                 ? "Transmission finished. Waiting for the next result."
                                 : "Expected PC connected; waiting for a complete result message.", true);

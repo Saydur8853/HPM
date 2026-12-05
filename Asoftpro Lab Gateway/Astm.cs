@@ -58,6 +58,7 @@ public sealed class AstmSession
     private const int Limit = 1024 * 1024;
     private readonly bool standard;
     private readonly bool mindray;
+    private readonly bool allowDirectStart;
     private readonly Func<string, CancellationToken, Task> persist;
     private readonly Func<byte, CancellationToken, Task> reply;
     private readonly Func<byte[], CancellationToken, Task> stageFrame;
@@ -71,11 +72,11 @@ public sealed class AstmSession
     private byte? lastNumber;
     private byte[]? lastFrame;
     private byte lastTerminator;
-    public bool InTransmission => active;
+    public bool InTransmission => active && !(allowDirectStart && legacyComplete);
 
     public AstmSession(bool standardChecksum, Func<string, CancellationToken, Task> persistMessage, Func<byte, CancellationToken, Task> sendReply,
-        Func<byte[], CancellationToken, Task>? persistFrame = null, bool mindrayChecksum = false)
-        => (standard, persist, reply, stageFrame, mindray) = (standardChecksum, persistMessage, sendReply, persistFrame ?? ((_, _) => Task.CompletedTask), mindrayChecksum);
+        Func<byte[], CancellationToken, Task>? persistFrame = null, bool mindrayChecksum = false, bool allowDirectStart = false)
+        => (standard, persist, reply, stageFrame, mindray, this.allowDirectStart) = (standardChecksum, persistMessage, sendReply, persistFrame ?? ((_, _) => Task.CompletedTask), mindrayChecksum, allowDirectStart);
 
     public async Task FeedAsync(ReadOnlyMemory<byte> chunk, CancellationToken ct = default)
     {
@@ -118,6 +119,7 @@ public sealed class AstmSession
             }
             else if (b == STX)
             {
+                if (!active && standard && allowDirectStart) active = true;
                 if (!active || (legacyComplete && !standard)) { await reply(NAK, ct); continue; }
                 frame.Clear(); inFrame = true;
                 if (!standard) await reply(ACK, ct); // Documented MAGLUMI legacy exchange.
@@ -142,17 +144,20 @@ public sealed class AstmSession
             !byte.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var expected) || expected != sum)
         { await reply(NAK, ct); return; }
         var number = bytes[0];
+        var content = Encoding.Latin1.GetString(bytes, 1, bytes.Length - 1);
         if (lastNumber == number)
         {
             // A lost ACK causes exact frame retransmission. Do not append it twice.
-            if (lastFrame != null && terminator == lastTerminator && bytes.SequenceEqual(lastFrame)) await reply(ACK, ct);
-            else await reply(NAK, ct);
-            return;
+            if (lastFrame != null && terminator == lastTerminator && bytes.SequenceEqual(lastFrame))
+            { await reply(ACK, ct); return; }
+            else if (!(allowDirectStart && legacyComplete && number == '1' && content.StartsWith("H|", StringComparison.Ordinal)))
+            { await reply(NAK, ct); return; }
         }
+        if (allowDirectStart && legacyComplete && number == '1' && content.StartsWith("H|", StringComparison.Ordinal))
+        { Reset(); active = true; }
         var expectedNumber = lastNumber == null ? (byte)'1' : (byte)('0' + ((lastNumber.Value - '0' + 1) % 8));
         if (number != expectedNumber) { await reply(NAK, ct); return; }
         if (legacyComplete) { await reply(NAK, ct); return; }
-        var content = Encoding.Latin1.GetString(bytes, 1, bytes.Length - 1);
         if (message.Length + content.Length > Limit) throw new InvalidDataException("ASTM message exceeds 1 MiB.");
         var combined = message + content;
         var lastRecord = combined.TrimEnd('\r', '\n').Split('\r', '\n').LastOrDefault();
