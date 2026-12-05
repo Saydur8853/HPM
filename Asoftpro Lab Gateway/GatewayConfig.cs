@@ -94,6 +94,7 @@ public sealed class GatewayConfig
         var temp = ConfigFile + ".new";
         File.WriteAllBytes(temp, encrypted);
         File.Move(temp, ConfigFile, true);
+        GatewayDiagnostics.Configure(this);
     }
 
     public static GatewayConfig Load()
@@ -101,6 +102,7 @@ public sealed class GatewayConfig
         var bytes = ProtectedData.Unprotect(File.ReadAllBytes(ConfigFile), null, DataProtectionScope.LocalMachine);
         var config = JsonSerializer.Deserialize<GatewayConfig>(bytes) ?? throw new InvalidDataException("Configuration is missing.");
         config.Validate();
+        GatewayDiagnostics.Configure(config);
         return config;
     }
 

@@ -1,10 +1,18 @@
 # Asoftpro Lab Gateway
 
-Standalone Windows desktop gateway for the hospital mother PC. Local collection runs independently of HPM.Web. Version 0.2.2 fixes the captured BS-240 direct-STX TCP profile and result fields; version 0.2.1 adds BS-240 ASTM 1394 protocol detection; version 0.2.0 adds optional authenticated REST delivery to the accompanying HPM integration.
+Standalone Windows desktop gateway for the hospital mother PC. Local collection runs independently of HPM.Web. Version 0.2.3 adds persistent local diagnostics and a Logs tab. Version 0.2.2 fixes the captured BS-240 direct-STX TCP profile and result fields; version 0.2.1 adds BS-240 ASTM 1394 protocol detection; version 0.2.0 adds optional authenticated REST delivery to the accompanying HPM integration.
 
 This release implements PostgreSQL setup, an automatic Windows receiver service, a tray/desktop portal, MAGLUMI 800 ASTM, BC-760 Mindray ASTM and BS-240 ASTM 1394 and HL7/MLLP TCP receivers, local raw-message/result storage and duplicate suppression. All six device tabs can be opened; MAGLUMI, BS-240 and BC-760 have connection drivers.
 
 **Sync sends results to the HPM incoming-results inbox. Staff review and import mapped results as unverified, then use the existing report verification workflow. Actual analyzer/sample-barcode compatibility and result comparison still require qualification on the destination PC.**
+
+## Logs and troubleshooting (0.2.3)
+
+Open **Logs** to inspect retained events by time, level, device, source and event code. Select a row for **What happened**, **Details** and **What to do**; **Copy details** copies the selected entry for support. Device/level/search filters apply when you click **Search / Refresh**. The tab refreshes every five seconds and shows the latest 500 matching entries. Compact windows scroll to keep all controls and details accessible.
+
+Logs are saved as JSON lines under `%ProgramData%\Asoftpro\Lab Gateway\Logs`, independently of PostgreSQL. Database outages do not prevent reading existing logs. The service and portal use separate append files; setup gives the operating account access only to this diagnostics subfolder. Files rotate at approximately 4 MB and are cleaned up after 30 days or when the retained total reaches approximately 64 MB. Identical events from the same source/device are limited to once per minute. Errors remain visible after reconnects, service restarts and closing/reopening the portal. Previous software versions did not retain these diagnostics, so earlier faults cannot be reconstructed automatically.
+
+Events cover service startup/shutdown, listener failures, rejected source IPs, TCP connections, disconnects without data, incomplete messages, protocol timeouts, rejected ASTM checksums/sequences, message parsing/review, setup/settings failures, portal refresh failures and HPM delivery errors. `TCP_CONNECTED` means only a socket was accepted. `NO_DATA` means that connection closed without transmitting application bytes. `FRAME_REJECTED` identifies checksum/sequence/framing trouble; `MESSAGE_REVIEW` points to the device Messages tab. `MESSAGE_SAVED` records capture status/count, not clinical approval. Raw result messages, patient/sample values, database passwords and API tokens are not written to this diagnostic log. Original analyzer payloads remain in the existing Messages view. Repeated uploads with changed analyzer identifiers remain subject to the existing result-matching workflow.
 
 ## Connect to HPM (0.2.0)
 

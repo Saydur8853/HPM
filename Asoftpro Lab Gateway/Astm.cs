@@ -59,6 +59,7 @@ public sealed class AstmSession
     private readonly bool standard;
     private readonly bool mindray;
     private readonly bool allowDirectStart;
+    private readonly Action<string>? reportFault;
     private readonly Func<string, CancellationToken, Task> persist;
     private readonly Func<byte, CancellationToken, Task> reply;
     private readonly Func<byte[], CancellationToken, Task> stageFrame;
@@ -75,8 +76,8 @@ public sealed class AstmSession
     public bool InTransmission => active && !(allowDirectStart && legacyComplete);
 
     public AstmSession(bool standardChecksum, Func<string, CancellationToken, Task> persistMessage, Func<byte, CancellationToken, Task> sendReply,
-        Func<byte[], CancellationToken, Task>? persistFrame = null, bool mindrayChecksum = false, bool allowDirectStart = false)
-        => (standard, persist, reply, stageFrame, mindray, this.allowDirectStart) = (standardChecksum, persistMessage, sendReply, persistFrame ?? ((_, _) => Task.CompletedTask), mindrayChecksum, allowDirectStart);
+        Func<byte[], CancellationToken, Task>? persistFrame = null, bool mindrayChecksum = false, bool allowDirectStart = false, Action<string>? reportFault = null)
+        => (standard, persist, reply, stageFrame, mindray, this.allowDirectStart, this.reportFault) = (standardChecksum, persistMessage, sendReply, persistFrame ?? ((_, _) => Task.CompletedTask), mindrayChecksum, allowDirectStart, reportFault);
 
     public async Task FeedAsync(ReadOnlyMemory<byte> chunk, CancellationToken ct = default)
     {
@@ -120,7 +121,7 @@ public sealed class AstmSession
             else if (b == STX)
             {
                 if (!active && standard && allowDirectStart) active = true;
-                if (!active || (legacyComplete && !standard)) { await reply(NAK, ct); continue; }
+                if (!active || (legacyComplete && !standard)) { await RejectAsync("Unexpected STX: missing ENQ or previous transmission not ended.", ct); continue; }
                 frame.Clear(); inFrame = true;
                 if (!standard) await reply(ACK, ct); // Documented MAGLUMI legacy exchange.
             }
@@ -129,7 +130,7 @@ public sealed class AstmSession
                 Reset();
                 if (!standard) await reply(ACK, ct);
             }
-            else if (b is not CR and not LF) await reply(NAK, ct);
+            else if (b is not CR and not LF) await RejectAsync("Unexpected control/data byte outside an ASTM frame. Check protocol and framing.", ct);
         }
     }
 
@@ -142,7 +143,7 @@ public sealed class AstmSession
         var hex = Encoding.ASCII.GetString(trailer, 0, 2);
         if (bytes.Length == 0 || bytes[0] < '0' || bytes[0] > '7' || trailer[2] != CR || trailer[3] != LF ||
             !byte.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var expected) || expected != sum)
-        { await reply(NAK, ct); return; }
+        { await RejectAsync("Invalid ASTM frame number, checksum or CR/LF trailer.", ct); return; }
         var number = bytes[0];
         var content = Encoding.Latin1.GetString(bytes, 1, bytes.Length - 1);
         if (lastNumber == number)
@@ -151,13 +152,13 @@ public sealed class AstmSession
             if (lastFrame != null && terminator == lastTerminator && bytes.SequenceEqual(lastFrame))
             { await reply(ACK, ct); return; }
             else if (!(allowDirectStart && legacyComplete && number == '1' && content.StartsWith("H|", StringComparison.Ordinal)))
-            { await reply(NAK, ct); return; }
+            { await RejectAsync("Retransmitted frame number has different content.", ct); return; }
         }
         if (allowDirectStart && legacyComplete && number == '1' && content.StartsWith("H|", StringComparison.Ordinal))
         { Reset(); active = true; }
         var expectedNumber = lastNumber == null ? (byte)'1' : (byte)('0' + ((lastNumber.Value - '0' + 1) % 8));
-        if (number != expectedNumber) { await reply(NAK, ct); return; }
-        if (legacyComplete) { await reply(NAK, ct); return; }
+        if (number != expectedNumber) { await RejectAsync("Out-of-sequence ASTM frame number.", ct); return; }
+        if (legacyComplete) { await RejectAsync("Unexpected frame after complete message; expected a new transmission.", ct); return; }
         if (message.Length + content.Length > Limit) throw new InvalidDataException("ASTM message exceeds 1 MiB.");
         var combined = message + content;
         var lastRecord = combined.TrimEnd('\r', '\n').Split('\r', '\n').LastOrDefault();
@@ -181,5 +182,11 @@ public sealed class AstmSession
     {
         active = inFrame = awaitingTrailer = legacyComplete = false;
         frame.Clear(); message.Clear(); lastNumber = null; lastFrame = null; trailerCount = 0;
+    }
+
+    private async Task RejectAsync(string detail, CancellationToken ct)
+    {
+        reportFault?.Invoke(detail);
+        await reply(NAK, ct);
     }
 }

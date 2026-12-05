@@ -21,7 +21,12 @@ public sealed class SetupLog(IProgress<string> sink, params string[] initialSecr
         text = Regex.Replace(text, @"(?i)\bPASSWORD\s+(?:'(?:''|[^'])*'|""[^""]*""|\S+)", "PASSWORD [hidden]");
         return text;
     }
-    public void Report(string value) => sink.Report(Sanitize(value));
+    public void Report(string value)
+    {
+        var safe = Sanitize(value);
+        sink.Report(safe);
+        GatewayDiagnostics.Write("Info", "Gateway", "Setup", "SETUP_OUTPUT", safe);
+    }
     private static IEnumerable<string> Expand(IEnumerable<string> values) => values.Where(s => !string.IsNullOrEmpty(s))
         .SelectMany(s => new[] { s, s.Replace("'", "''"), Uri.EscapeDataString(s) }
             .Concat(s.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))).Where(s => s.Length > 0);

@@ -41,10 +41,12 @@ public sealed class HpmSyncWorker(GatewayConfig config, HttpClient http)
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (InvalidOperationException error)
             {
+                GatewayDiagnostics.Error("Gateway", "HPM Sync", "SYNC_CONFIGURATION", error, "Check HPM Sync settings and the original destination binding. Pending results are retained.");
                 try { await worker.StateAsync(error.Message, ct); } catch { }
             }
-            catch (Exception)
+            catch (Exception error)
             {
+                GatewayDiagnostics.Error("Gateway", "HPM Sync", "SYNC_FAILED", error, "Check HPM URL, access token, network and PostgreSQL. Unsent results are retained for retry.");
                 // Do not put request bodies, API credentials, or remote HTML into logs/status.
                 try { await worker.StateAsync("HPM sync unavailable. Check network, server and database; unsent results are retained.", ct); } catch { }
             }
@@ -124,6 +126,10 @@ public sealed class HpmSyncWorker(GatewayConfig config, HttpClient http)
             update.Parameters.AddWithValue("delay", Math.Min(1800, 10 * (1 << Math.Min(item.Attempts, 7))));
             update.Parameters.AddWithValue("detail", detail); update.Parameters.AddWithValue("id", item.Id); await update.ExecuteNonQueryAsync(ct);
             await StateAsync(detail, ct);
+            if (!stored)
+                GatewayDiagnostics.Write(blocked ? "Error" : "Warning", item.Request.DeviceId, "HPM Sync", "DELIVERY_FAILED",
+                    blocked ? "HPM delivery needs review." : "HPM delivery pending retry.", detail,
+                    "Open HPM Sync for pending/review details. Check HPM credentials, response status and mapping; do not delete the pending result.");
             if (stored) sent++;
             if (!stored && !blocked) break; // Do not hammer the server on authentication/rate-limit/server failures.
         }
