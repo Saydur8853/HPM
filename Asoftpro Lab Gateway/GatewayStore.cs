@@ -18,7 +18,8 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
 
     public async Task SaveMessageAsync(string raw, CancellationToken ct)
     {
-        var parsed = deviceId == DeviceId ? AstmParser.Parse(raw) : deviceId == "BC760" ? MindrayAstmParser.Parse(raw) : Hl7Parser.Parse(raw, deviceId);
+        var parsed = deviceId == DeviceId ? AstmParser.Parse(raw) : deviceId == "BC760" ? MindrayAstmParser.Parse(raw)
+            : deviceId == "BS240" ? Bs240Session.Parse(raw) : Hl7Parser.Parse(raw, deviceId);
         var hash = Convert.ToHexString(SHA256.HashData((deviceId == DeviceId ? Encoding.Latin1 : Encoding.UTF8).GetBytes(raw)));
         await using var db = new NpgsqlConnection(config.ConnectionString);
         await db.OpenAsync(ct);

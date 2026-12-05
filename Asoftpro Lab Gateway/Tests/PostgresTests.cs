@@ -178,6 +178,65 @@ public class PostgresTests
         Assert.Equal("Stopped", (await store.QueryAsync("SELECT connection_status FROM devices WHERE id='MAGLUMI800'")).Rows[0][0]);
     }
 
+    [PostgresFact] public async Task Bs240AstmReceiverCommitsBeforeAckAndDeduplicatesReconnects()
+    {
+        await using var cluster = await TestCluster.StartAsync();
+        var store = new GatewayStore(cluster.Config, "BS240"); await store.InitializeAsync();
+        using var stop = new CancellationTokenSource();
+        // An old BS-240 configuration has the MAGLUMI default; it must still use standard ASTM.
+        var settings = new DeviceConnection { BindAddress = "127.0.0.1", DeviceAddress = "127.0.0.1", Port = cluster.Config.DevicePort };
+        var server = ReceiverService.RunDeviceListenerAsync(settings, store, "BS240", stop.Token);
+        try
+        {
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                using var client = new TcpClient(); await client.ConnectAsync(IPAddress.Loopback, settings.Port);
+                await using var stream = client.GetStream();
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await SendAndAck(stream, new byte[] { 5 }, deadline.Token);
+                var frame = AstmTests.Frame('1', Message, 3);
+                foreach (var chunk in frame[..^1].Chunk(7)) await stream.WriteAsync(chunk, deadline.Token);
+                await SendAndAck(stream, frame[^1..], deadline.Token);
+                var rows = await store.QueryAsync("SELECT sample_id,test_code,result_value FROM results WHERE device_id='BS240'");
+                Assert.Equal(1, rows.Rows.Count); Assert.Equal("TEST-146", rows.Rows[0][0]);
+                Assert.Equal("TSH", rows.Rows[0][1]); Assert.Equal("1.22", rows.Rows[0][2]);
+                await stream.WriteAsync(new byte[] { 4 }, deadline.Token);
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await server; } catch (OperationCanceledException) { }
+        }
+        Assert.Equal(1L, (await store.QueryAsync("SELECT count(*) FROM raw_messages WHERE device_id='BS240'")).Rows[0][0]);
+    }
+
+    [PostgresFact] public async Task Bs240CapturedDirectStxLayoutStoresBarcodeAndValueBeforeAck()
+    {
+        await using var cluster = await TestCluster.StartAsync();
+        var store = new GatewayStore(cluster.Config, "BS240"); await store.InitializeAsync();
+        using var stop = new CancellationTokenSource();
+        var settings = new DeviceConnection { BindAddress = "127.0.0.1", DeviceAddress = "127.0.0.1", Port = cluster.Config.DevicePort };
+        var server = ReceiverService.RunDeviceListenerAsync(settings, store, "BS240", stop.Token);
+        try
+        {
+            using var client = new TcpClient(); await client.ConnectAsync(IPAddress.Loopback, settings.Port);
+            await using var stream = client.GetStream();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var frame = AstmTests.Frame('1', Bs240Tests.CapturedMessage, 3);
+            await SendAndAck(stream, frame, deadline.Token); // No ENQ on this BS-240 TCP profile.
+            await SendAndAck(stream, frame, deadline.Token);
+            var rows = await store.QueryAsync("SELECT sample_id,test_code,result_value,completed_at_raw FROM results WHERE device_id='BS240'");
+            Assert.Equal(1, rows.Rows.Count); Assert.Equal("123", rows.Rows[0][0]);
+            Assert.Equal("Alanine Aminotransferase", rows.Rows[0][1]); Assert.Equal("17.755694", rows.Rows[0][2]);
+            Assert.Equal("20261203181528", rows.Rows[0][3]);
+            await SendAndAck(stream, AstmTests.Frame('1', Bs240Tests.CapturedMessage.Replace("|123|", "|M QC LEVEL 2|"), 3), deadline.Token);
+            Assert.Equal(1L, (await store.QueryAsync("SELECT count(*) FROM results")).Rows[0][0]);
+            Assert.Equal("QC", (await store.QueryAsync("SELECT parse_status FROM raw_messages ORDER BY id DESC LIMIT 1")).Rows[0][0]);
+        }
+        finally { stop.Cancel(); try { await server; } catch (OperationCanceledException) { } }
+    }
+
     private static async Task SendAndAck(NetworkStream stream, byte[] bytes, CancellationToken ct)
     {
         await stream.WriteAsync(bytes, ct); var response = new byte[1];
