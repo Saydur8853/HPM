@@ -23,7 +23,11 @@ public partial class SetupWindow : Window
                 DbName.Text = saved.Database; DbUser.Text = saved.Username;
                 DbPassword.Password = DbConfirm.Password = saved.Password;
             }
-            catch (Exception error) { loadError = SafeError.Describe(error); }
+            catch (Exception error)
+            {
+                GatewayDiagnostics.Error("Gateway", "Setup", "CONFIG_READ_FAILED", error, "Restore the existing protected Gateway configuration before running setup again.");
+                loadError = SafeError.Describe(error);
+            }
         }
         Loaded += async (_, _) =>
         {
@@ -50,7 +54,11 @@ public partial class SetupWindow : Window
                 AdminUser.Text = target.AdminUser;
                 InstallButton.IsEnabled = true;
             }
-            catch (Exception e) { ProgressText.Text = SafeError.Describe(e); AppendLog(ProgressText.Text); }
+            catch (Exception e)
+            {
+                GatewayDiagnostics.Error("Gateway", "Setup", "DATABASE_DISCOVERY_FAILED", e, "Check the PostgreSQL Windows service and local database port.");
+                ProgressText.Text = SafeError.Describe(e); AppendLog(ProgressText.Text);
+            }
         };
         Closing += (_, e) =>
         {
@@ -83,6 +91,7 @@ public partial class SetupWindow : Window
         }
         catch (Exception ex)
         {
+            GatewayDiagnostics.Error("Gateway", "Setup", "SETUP_FAILED", ex, "Review the setup output in Logs. Check administrator access, PostgreSQL credentials and any locked application files.");
             installing = false; ProgressText.Text = SafeError.Describe(ex);
             AppendLog(ProgressText.Text);
             Fields.IsEnabled = true; InstallButton.IsEnabled = true;

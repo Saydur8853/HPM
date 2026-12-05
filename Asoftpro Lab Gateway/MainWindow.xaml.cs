@@ -54,7 +54,11 @@ public partial class MainWindow : Window
             loaded = true;
             if (preview) { ShowPreview(); return; }
             try { await store.InitializeAsync(lifetime.Token); }
-            catch (Exception error) { ErrorText.Text = SafeError.Describe(error); }
+            catch (Exception error)
+            {
+                GatewayDiagnostics.Error("Gateway", "Portal", "DATABASE_INIT_FAILED", error, "Check PostgreSQL service and saved database credentials. The Logs tab remains available.");
+                ErrorText.Text = SafeError.Describe(error);
+            }
             if (startInTray) Hide();
             await RefreshAsync(); timer.Start();
         };
@@ -67,6 +71,7 @@ public partial class MainWindow : Window
         foreach (TabItem tab in DeviceTabs.Items)
             if (Equals(tab.Tag, id)) { DeviceTabs.SelectedItem = tab; return; }
     }
+    public void SelectLogs() { DeviceTabs.SelectedItem = LogsTab; if (preview) LogsPanel.ShowPreview(); }
     private void OpenPortal() { Show(); WindowState = WindowState.Normal; Activate(); }
     private async Task RefreshAsync(bool automatic = false)
     {
@@ -86,6 +91,8 @@ public partial class MainWindow : Window
     }
     private async Task RefreshOnceAsync(bool automatic)
     {
+        // Refresh local logs before touching PostgreSQL so diagnostics still work during an outage.
+        if (DeviceTabs.SelectedItem == LogsTab) await LogsPanel.RefreshAsync();
         var databaseReached = false;
         DevicePanel? loadingPanel = null;
         string? historyError = null;
@@ -137,6 +144,7 @@ public partial class MainWindow : Window
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception error)
         {
+            GatewayDiagnostics.Error("Gateway", "Portal", "REFRESH_FAILED", error, "Check PostgreSQL and the receiver service. Earlier rows may be outdated; use Logs to inspect the failure.");
             var databaseFailure = !databaseReached || error is Npgsql.NpgsqlException;
             DatabaseState.Text = databaseFailure ? "Database: unavailable" : "Database: connected";
             DatabaseState.Foreground = Theme.Brush(databaseFailure ? "#B44040" : "#087F8C");
@@ -166,7 +174,11 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223) { ErrorText.Text = "HPM Sync settings were cancelled."; }
-        catch (Exception error) { ErrorText.Text = SafeError.Describe(error); }
+        catch (Exception error)
+        {
+            GatewayDiagnostics.Error("Gateway", "Settings", "SYNC_EDITOR_FAILED", error, "Check administrator access and HPM Sync settings.");
+            ErrorText.Text = SafeError.Describe(error);
+        }
         finally { editingConnection = false; }
     }
     private async void OpenConnectionSettings(string deviceId)
@@ -187,7 +199,11 @@ public partial class MainWindow : Window
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223)
         { ErrorText.Text = "Connection setup was cancelled. The gateway is still open."; }
-        catch (Exception error) { ErrorText.Text = SafeError.Describe(error); }
+        catch (Exception error)
+        {
+            GatewayDiagnostics.Error(deviceId, "Settings", "CONNECTION_EDITOR_FAILED", error, "Check administrator access and retry Connection settings.");
+            ErrorText.Text = SafeError.Describe(error);
+        }
         finally
         {
             editingConnection = false;

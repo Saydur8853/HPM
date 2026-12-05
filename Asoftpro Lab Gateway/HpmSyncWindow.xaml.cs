@@ -41,10 +41,12 @@ public partial class HpmSyncWindow : Window
             saving = true; SaveButton.IsEnabled = false; CancelButton.IsEnabled = false; Fields.IsEnabled = false;
             StatusText.Text = "Saving protected settings and restarting the receiver…";
             await Task.Run(() => WindowsInstaller.ConfigureDeviceAsync(config));
+            GatewayDiagnostics.Write("Info", "Gateway", "Settings", "SYNC_SETTINGS_SAVED", "HPM Sync settings applied.");
             saving = false; Close();
         }
         catch (Exception error)
         {
+            GatewayDiagnostics.Error("Gateway", "Settings", "SYNC_SETTINGS_FAILED", error, "Check HPM URL, Gateway ID, token and destination binding. Existing results are retained.");
             saving = false; SaveButton.IsEnabled = true; CancelButton.IsEnabled = true; Fields.IsEnabled = true;
             StatusText.Text = SafeError.Describe(error);
         }

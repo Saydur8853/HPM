@@ -67,6 +67,12 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
         update.Parameters.AddWithValue("device", deviceId);
         await update.ExecuteNonQueryAsync(ct);
         await tx.CommitAsync(ct);
+        if (parsed.Status is "Rejected" or "Unsupported" or "Query")
+            GatewayDiagnostics.Write("Warning", deviceId, "Parser", "MESSAGE_REVIEW", "Received message requires review.", parsed.Detail,
+                "Open this device's Messages tab for the original message. Check protocol, sample ID and test mapping; order downloads are not supported.");
+        else if (id != null)
+            GatewayDiagnostics.Write("Info", deviceId, "Results", "MESSAGE_SAVED", "Analyzer message saved.",
+                $"Status: {parsed.Status}; result rows: {parsed.Results.Count}.", "Open the device Results or Messages tab. Capture does not mean clinical approval.");
     }
 
     public async Task StageFrameAsync(byte[] frame, CancellationToken ct)

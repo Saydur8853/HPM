@@ -10,9 +10,9 @@ public sealed class Bs240Session
 
     public Bs240Session(Func<string, CancellationToken, Task> persist,
         Func<byte[], CancellationToken, Task> reply,
-        Func<byte[], CancellationToken, Task> stageFrame)
+        Func<byte[], CancellationToken, Task> stageFrame, Action<string>? reportFault = null)
     {
-        astm = new AstmSession(true, persist, (b, ct) => reply(new[] { b }, ct), stageFrame, allowDirectStart: true);
+        astm = new AstmSession(true, persist, (b, ct) => reply(new[] { b }, ct), stageFrame, allowDirectStart: true, reportFault: reportFault);
         hl7 = new MllpSession(persist, reply);
     }
 

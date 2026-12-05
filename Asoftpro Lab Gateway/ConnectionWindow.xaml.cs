@@ -54,11 +54,14 @@ public partial class ConnectionWindow : Window
             config.Validate(); saving = true; SaveButton.IsEnabled = false; CancelButton.IsEnabled = false; Enabled.IsEnabled = false; ConnectionFields.IsEnabled = false;
             ProgressText.Text = "Applying connection settings…";
             await Task.Run(() => WindowsInstaller.ConfigureDeviceAsync(config));
+            GatewayDiagnostics.Write("Info", deviceId, "Settings", "CONNECTION_SAVED", "Device connection settings applied.",
+                $"Listener {config.GetDevice(deviceId).BindAddress}:{config.GetDevice(deviceId).Port}; framing {config.GetDevice(deviceId).FrameMode}.");
             saving = false;
             Close();
         }
         catch (Exception error)
         {
+            GatewayDiagnostics.Error(deviceId, "Settings", "CONNECTION_SAVE_FAILED", error, "Check the lab adapter IP, ports and administrator access, then save again.");
             saving = false; SaveButton.IsEnabled = true; CancelButton.IsEnabled = true; Enabled.IsEnabled = true;
             ConnectionFields.IsEnabled = Enabled.IsChecked == true; ProgressText.Text = SafeError.Describe(error);
         }

@@ -10,6 +10,13 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        var rendering = args.Any(a => a.StartsWith("--render-", StringComparison.Ordinal));
+        if (!rendering) GatewayDiagnostics.Configure();
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            if (e.ExceptionObject is Exception error)
+                GatewayDiagnostics.Error("Gateway", "Application", "UNHANDLED_ERROR", error, "Restart Gateway and review earlier Logs entries. Contact support if it repeats.");
+        };
         if (args.Contains("--service"))
         {
             ServiceBase.Run(new ReceiverService());
@@ -20,7 +27,7 @@ internal static class Program
         if (!DeviceCatalog.All.Any(d => d.Id == connectionDevice && d.DriverAvailable)) return;
         var setupMode = args.Contains("--setup") || args.Contains("--connections") || args.Contains("--hpm-sync") || !File.Exists(GatewayConfig.ConfigFile);
         var first = true;
-        using var mutex = setupMode ? null : new Mutex(true, @"Local\AsoftproLabGateway.Desktop", out first);
+        using var mutex = setupMode || rendering ? null : new Mutex(true, @"Local\AsoftproLabGateway.Desktop", out first);
         if (!first)
         {
             try { using var signal = EventWaitHandle.OpenExisting(@"Local\AsoftproLabGateway.OpenPortal"); signal.Set(); } catch { }
@@ -29,19 +36,22 @@ internal static class Program
         var app = new Application { ShutdownMode = System.Windows.ShutdownMode.OnMainWindowClose };
         app.DispatcherUnhandledException += (_, e) =>
         {
+            GatewayDiagnostics.Error("Gateway", "Portal", "UI_ERROR", e.Exception, "Retry the operation. Check connection settings and the Logs tab.");
             System.Windows.MessageBox.Show("The operation could not be completed. " + SafeError.Describe(e.Exception), "Asoftpro Lab Gateway");
             e.Handled = true;
         };
-        if (args.Contains("--render-preview") || args.Contains("--render-setup") || args.Contains("--render-connection") || args.Contains("--render-device") || args.Contains("--render-sync"))
+        if (args.Contains("--render-preview") || args.Contains("--render-setup") || args.Contains("--render-connection") || args.Contains("--render-device") || args.Contains("--render-sync") || args.Contains("--render-logs"))
         {
             var isSetup = args.Contains("--render-setup");
             var isConnection = args.Contains("--render-connection");
             var isDevice = args.Contains("--render-device");
             var isSync = args.Contains("--render-sync");
-            var index = Array.IndexOf(args, isSetup ? "--render-setup" : isConnection ? "--render-connection" : isDevice ? "--render-device" : isSync ? "--render-sync" : "--render-preview");
+            var isLogs = args.Contains("--render-logs");
+            var index = Array.IndexOf(args, isSetup ? "--render-setup" : isConnection ? "--render-connection" : isDevice ? "--render-device" : isSync ? "--render-sync" : isLogs ? "--render-logs" : "--render-preview");
             if (index + 1 >= args.Length) return;
             System.Windows.Window window = isSetup ? new SetupWindow(preview: true) : isConnection ? new ConnectionWindow(preview: true, deviceId: index + 2 < args.Length ? args[index + 2] : "MAGLUMI800") : isSync ? new HpmSyncWindow(preview: true) : new MainWindow(new GatewayConfig(), preview: true);
             if (isDevice && window is MainWindow portal) portal.SelectDevice(index + 2 < args.Length ? args[index + 2] : GatewayStore.DeviceId);
+            if (isLogs && window is MainWindow logsPortal) logsPortal.SelectLogs();
             if (args.Contains("--compact")) { window.Width = Math.Max(window.MinWidth, 700); window.Height = Math.Max(window.MinHeight, 520); }
             window.Show(); window.UpdateLayout();
             app.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
@@ -67,7 +77,11 @@ internal static class Program
         else
         {
             try { app.Run(new MainWindow(GatewayConfig.Load(), args.Contains("--tray"))); }
-            catch (Exception e) { System.Windows.MessageBox.Show("Could not open the gateway. " + SafeError.Describe(e) + "\nRun the installed EXE with --setup to repair configuration."); }
+            catch (Exception e)
+            {
+                GatewayDiagnostics.Error("Gateway", "Startup", "STARTUP_FAILED", e, "Run the installed EXE with --setup to repair configuration.");
+                System.Windows.MessageBox.Show("Could not open the gateway. " + SafeError.Describe(e) + "\nRun the installed EXE with --setup to repair configuration.");
+            }
         }
     }
 
