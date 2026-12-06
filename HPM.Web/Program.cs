@@ -64,6 +64,7 @@ builder.Services.AddSingleton<HospitalMasterCacheService>();
 builder.Services.AddSingleton<UserAdministrationService>();
 builder.Services.AddSingleton<HospitalSetupService>();
 builder.Services.AddScoped<HospitalLicenseService>();
+builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, RolePermissionAuthorizationHandler>();
 builder.Services.AddScoped<I18nService>();
 builder.Services.AddScoped<PatientSelectionState>();
 builder.Services.AddSingleton<UserWorkspacePreferences>();
@@ -208,6 +209,9 @@ await using (var scope = app.Services.CreateAsyncScope())
         catch (Exception ex) { Log.Error(ex, "Startup schema update (patients, store, pharmacy) failed: {Message}", ex.Message); }
         try { await AccountingSetup.EnsureAsync(db); }
         catch (Exception ex) { Log.Error(ex, "Startup accounting setup failed: {Message}", ex.Message); }
+        // Role Permissions screen: load the administrator's page-access overrides into memory.
+        try { await RolePermissions.ReloadAsync(dbFactory); }
+        catch (Exception ex) { Log.Error(ex, "Loading role page permissions failed; page defaults apply: {Message}", ex.Message); }
 
         var branding = app.Services.GetRequiredService<HospitalSetupService>();
         await branding.LoadAsync();

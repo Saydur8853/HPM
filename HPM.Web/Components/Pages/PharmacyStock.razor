@@ -63,7 +63,35 @@
 
     @if (!string.IsNullOrEmpty(saveMessage))
     {
-        <div class="stk-msg @saveMessageClass" role="status">@saveMessage</div>
+        var isError = saveMessageClass == "bad";
+        <div class="modal-backdrop stk-pop-backdrop" @onclick="CloseMessage">
+            <div class="stk-pop @(isError ? "bad" : "ok")" role="@(isError ? "alertdialog" : "status")" aria-modal="true" aria-labelledby="stk-pop-title" @onclick:stopPropagation="true">
+                <div class="stk-pop-icon" aria-hidden="true">@(isError ? "!" : "✓")</div>
+                <h2 id="stk-pop-title">@(isError ? (I18n.IsBangla ? "সম্ভব হয়নি" : "Could not save") : (I18n.IsBangla ? "সেভ হয়েছে" : "Saved"))</h2>
+                <p>@saveMessage</p>
+                <button type="button" class="stk-pop-btn primary" @ref="popupFocusRef" @onclick="CloseMessage">@(I18n.IsBangla ? "ঠিক আছে" : "OK")</button>
+                @if (!isError)
+                {
+                    <div class="stk-pop-timer" aria-hidden="true"></div>
+                }
+            </div>
+        </div>
+    }
+
+    @if (confirmText is not null)
+    {
+        <div class="modal-backdrop stk-pop-backdrop" @onclick="() => AnswerConfirm(false)">
+            <div class="stk-pop warn" role="alertdialog" aria-modal="true" aria-labelledby="stk-confirm-title" @onclick:stopPropagation="true"
+                 @onkeydown="ConfirmKeyDown">
+                <div class="stk-pop-icon" aria-hidden="true">?</div>
+                <h2 id="stk-confirm-title">@(I18n.IsBangla ? "নিশ্চিত তো?" : "Are you sure?")</h2>
+                <p>@confirmText</p>
+                <div class="stk-pop-actions">
+                    <button type="button" class="stk-pop-btn" @ref="popupFocusRef" @onclick="() => AnswerConfirm(false)">@(I18n.IsBangla ? "না, ফিরে যাই" : "No, go back")</button>
+                    <button type="button" class="stk-pop-btn danger" @onclick="() => AnswerConfirm(true)">@(I18n.IsBangla ? "হ্যাঁ, সেভ করুন" : "Yes, save")</button>
+                </div>
+            </div>
+        </div>
     }
 
     <nav class="phx-tabs" role="tablist">
@@ -369,6 +397,62 @@
     private string saveMessage = "";
     private string saveMessageClass = "ok";
 
+    // Messages and confirmations open as popups. Success closes by itself; errors wait for OK.
+    private ElementReference popupFocusRef;
+    private bool focusPopupPending;
+    private int messageVersion;
+    private string? confirmText;
+    private TaskCompletionSource<bool>? confirmTcs;
+
+    private void ShowMessage(string text, bool ok)
+    {
+        saveMessage = text;
+        saveMessageClass = ok ? "ok" : "bad";
+        focusPopupPending = true;
+        var version = ++messageVersion;
+        if (ok) _ = AutoCloseAsync(version);
+    }
+
+    private async Task AutoCloseAsync(int version)
+    {
+        await Task.Delay(2500);
+        if (version != messageVersion || string.IsNullOrEmpty(saveMessage)) return;
+        await InvokeAsync(() => { saveMessage = ""; StateHasChanged(); });
+    }
+
+    private void CloseMessage() { saveMessage = ""; messageVersion++; }
+
+    private Task<bool> AskAsync(string text)
+    {
+        confirmTcs?.TrySetResult(false);
+        confirmText = text;
+        confirmTcs = new TaskCompletionSource<bool>();
+        focusPopupPending = true;
+        StateHasChanged();
+        return confirmTcs.Task;
+    }
+
+    private void ConfirmKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") AnswerConfirm(false);
+    }
+
+    private void AnswerConfirm(bool yes)
+    {
+        confirmText = null;
+        confirmTcs?.TrySetResult(yes);
+        confirmTcs = null;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusPopupPending && (!string.IsNullOrEmpty(saveMessage) || confirmText is not null))
+        {
+            focusPopupPending = false;
+            try { await popupFocusRef.FocusAsync(); } catch { }
+        }
+    }
+
     private void ShowNoExpiryBatches()
     {
         viewTab = "batches";
@@ -385,7 +469,7 @@
     private async Task SaveExpiryAsync(MedicineStoreBalance row)
     {
         if (!pendingExpiry.TryGetValue(row.ID, out var date)) return;
-        if (date < Today && !await JS.InvokeAsync<bool>("hpm.confirm", I18n.T("This date is already past. The batch will be marked Expired and can no longer be sold. Continue?")))
+        if (date < Today && !await AskAsync(I18n.T("This date is already past. The batch will be marked Expired and can no longer be sold. Continue?")))
             return;
         savingBatchId = row.ID;
         try
@@ -397,8 +481,7 @@
             // Only a missing date can be filled here; an existing date is never overwritten from this page.
             if (batch == null || batch.ExpireDate != null)
             {
-                saveMessage = I18n.T("This batch already has an expiry date (someone else may have set it). The list was refreshed.");
-                saveMessageClass = "bad";
+                ShowMessage(I18n.T("This batch already has an expiry date (someone else may have set it). The list was refreshed."), ok: false);
                 await LoadAsync();
                 return;
             }
@@ -418,14 +501,12 @@
             row.ExpireDate = date; // keep the page position; the row leaves the "No expiry" list on recompute
             pendingExpiry.Remove(row.ID);
             noExpiryCount = batches.Count(x => x.Balance > 0 && x.ExpireDate == null);
-            saveMessage = $"{MedicineName(row.ServiceID)} · {row.BatchNo ?? "—"}: {I18n.T("expiry date saved")} ({date:dd MMM yyyy})";
-            saveMessageClass = "ok";
+            ShowMessage($"{MedicineName(row.ServiceID)} · {row.BatchNo ?? "—"}: {I18n.T("expiry date saved")} ({date:dd MMM yyyy})", ok: true);
             await LoadAsync();
         }
         catch (Exception ex)
         {
-            saveMessage = $"{I18n.T("Could not save the expiry date")}: {ex.GetBaseException().Message}";
-            saveMessageClass = "bad";
+            ShowMessage($"{I18n.T("Could not save the expiry date")}: {ex.GetBaseException().Message}", ok: false);
         }
         finally
         {

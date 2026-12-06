@@ -80,9 +80,20 @@
 
     @if (!string.IsNullOrWhiteSpace(message))
     {
-        <div class="phx-alert @(messageClass == "danger" ? "bad" : "ok") pos2-alert" role="status">
-            <span>@message</span>
-            <button type="button" class="phx-icon-btn" aria-label="@I18n.T("Dismiss")" @onclick='() => message = ""'>✕</button>
+        var isError = messageClass == "danger";
+        <div class="modal-backdrop pos-msg-backdrop" @onclick="CloseMessageAsync">
+            <div class="pos-msg @(isError ? "bad" : "ok")" role="@(isError ? "alertdialog" : "status")" aria-modal="true" aria-labelledby="pos-msg-title" @onclick:stopPropagation="true">
+                <div class="pos-msg-icon" aria-hidden="true">@(isError ? "!" : "✓")</div>
+                <h2 id="pos-msg-title">@(isError ? (I18n.IsBangla ? "সম্ভব হয়নি" : "Cannot do that") : (I18n.IsBangla ? "সম্পন্ন" : "Done"))</h2>
+                <p>@message</p>
+                <button type="button" class="pos-msg-ok" @ref="messageOkRef" @onclick="CloseMessageAsync">
+                    @(I18n.IsBangla ? "ঠিক আছে" : "OK") <span class="pos-msg-key">Enter</span>
+                </button>
+                @if (!isError)
+                {
+                    <div class="pos-msg-timer" aria-hidden="true"></div>
+                }
+            </div>
         </div>
     }
 
@@ -1190,6 +1201,11 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (focusMessagePending && !string.IsNullOrEmpty(message))
+        {
+            focusMessagePending = false;
+            try { await messageOkRef.FocusAsync(); } catch { }
+        }
         if (!firstRender) return;
         selfRef = DotNetObjectReference.Create(this);
         try
@@ -1209,6 +1225,13 @@
     [JSInvokable]
     public async Task OnPageHotkey(string key)
     {
+        // An open error popup takes the first key press: it only closes the popup.
+        if (!string.IsNullOrEmpty(message) && (messageClass == "danger" || key == "Escape"))
+        {
+            await CloseMessageAsync();
+            StateHasChanged();
+            return;
+        }
         switch (key)
         {
             case "F2":
@@ -2388,8 +2411,36 @@
     }
 
     private string MedicineName(int id) => medicineById.TryGetValue(id, out var m) ? m.Name ?? "—" : "—";
-    private void Success(string x) { messageClass = "success"; message = x; }
-    private void Fail(string x) { messageClass = "danger"; message = x; }
+    // Every message opens as a popup. Errors wait for OK / Enter / Esc; success notes close by themselves.
+    private ElementReference messageOkRef;
+    private bool focusMessagePending;
+    private int messageVersion;
+    private void Success(string x) { messageClass = "success"; ShowMessage(x, autoClose: true); }
+    private void Fail(string x) { messageClass = "danger"; ShowMessage(x, autoClose: false); }
+
+    private void ShowMessage(string x, bool autoClose)
+    {
+        message = x;
+        focusMessagePending = true;
+        var version = ++messageVersion;
+        if (autoClose) _ = AutoCloseMessageAsync(version);
+    }
+
+    private async Task AutoCloseMessageAsync(int version)
+    {
+        await Task.Delay(2500);
+        if (version != messageVersion || string.IsNullOrEmpty(message)) return;
+        await InvokeAsync(() => { message = ""; StateHasChanged(); });
+    }
+
+    private async Task CloseMessageAsync()
+    {
+        var wasError = messageClass == "danger";
+        message = "";
+        messageVersion++;
+        // After an error, send the cashier straight back to the medicine search (unless a bill is on screen).
+        if (wasError && savedMemo == null) await FocusSearchSoonAsync();
+    }
 
     public void Dispose()
     {

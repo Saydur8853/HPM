@@ -109,6 +109,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
     public DbSet<LabGatewayIncomingResult> LabGatewayIncomingResults => Set<LabGatewayIncomingResult>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<RolePageAccess> RolePageAccesses => Set<RolePageAccess>();
     public DbSet<HospitalProfile> HospitalProfiles => Set<HospitalProfile>();
     public DbSet<CanteenCategory> CanteenCategories => Set<CanteenCategory>();
     public DbSet<CanteenProduct> CanteenProducts => Set<CanteenProduct>();
@@ -182,6 +183,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         ConfigureLabGateway(modelBuilder);
         ConfigureSpecimens(modelBuilder);
         ConfigureAudit(modelBuilder);
+        ConfigureRolePageAccess(modelBuilder);
         ConfigureLegacyMigration(modelBuilder);
         ConfigureHospitalProfile(modelBuilder);
         ConfigureCanteen(modelBuilder);
@@ -541,6 +543,18 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         e.Property(x => x.EventTime).HasColumnName("Event_Time").HasColumnType("datetime2");
         e.HasIndex(x => x.EventTime);
         e.HasIndex(x => new { x.EntityName, x.EntityID });
+    }
+
+    private static void ConfigureRolePageAccess(ModelBuilder b)
+    {
+        var e = b.Entity<RolePageAccess>();
+        e.ToTable("Role_Page_Access");
+        e.HasKey(x => new { x.RoleName, x.PageKey });
+        e.Property(x => x.RoleName).HasColumnName("Role_Name").HasMaxLength(100);
+        e.Property(x => x.PageKey).HasColumnName("Page_Key").HasMaxLength(150);
+        e.Property(x => x.IsAllowed).HasColumnName("Is_Allowed");
+        e.Property(x => x.UpdatedAt).HasColumnName("Updated_At").HasColumnType("datetime2");
+        e.Property(x => x.UpdatedBy).HasColumnName("Updated_By").HasMaxLength(100);
     }
 
     private static void ConfigureLegacyMigration(ModelBuilder b)

@@ -6203,6 +6203,36 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Registration", (string)null);
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.RolePageAccess", b =>
+                {
+                    b.Property<string>("RoleName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Role_Name");
+
+                    b.Property<string>("PageKey")
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)")
+                        .HasColumnName("Page_Key");
+
+                    b.Property<bool>("IsAllowed")
+                        .HasColumnType("bit")
+                        .HasColumnName("Is_Allowed");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("Updated_At");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Updated_By");
+
+                    b.HasKey("RoleName", "PageKey");
+
+                    b.ToTable("Role_Page_Access", (string)null);
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.Service", b =>
                 {
                     b.Property<int>("ID")
