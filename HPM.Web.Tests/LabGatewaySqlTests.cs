@@ -46,7 +46,7 @@ public sealed class LabGatewaySqlTests
             var gateway = Guid.NewGuid(); var token = new string('A', 64);
             // Seed the existing catalogue through its legacy columns. Fresh-database bootstrap has
             // unrelated pre-existing Service discount-column drift; this test isolates gateway schema/workflows.
-            await setup.Database.ExecuteSqlRawAsync("INSERT INTO [Service] ([Name]) VALUES (N'CBC gateway fixture')");
+            await setup.Database.ExecuteSqlRawAsync("INSERT INTO [Service] ([Name], [Diagnostic_Type]) VALUES (N'CBC gateway fixture', N'Pathology')");
             var test = new Service { ID = await setup.Services.Where(x => x.Name == "CBC gateway fixture").Select(x => x.ID).SingleAsync() };
             var parameter = new LabTestParameter { ServiceID = test.ID, ParameterName = "Haemoglobin", Unit = "g/dL" };
             var bill = new CashMemoDInvestigation { PatientName = "Integration Test", PatientID = "TEST0000001", Items = [new() { TestID = test.ID, Quantity = 1 }] };
@@ -105,6 +105,35 @@ public sealed class LabGatewaySqlTests
                 var result = await db.LabTestResults.SingleAsync(); Assert.False(result.IsVerified);
                 Assert.Equal(bill.ID, result.MemoID); Assert.Equal("12.1", result.ResultValue);
                 Assert.True(await db.AuditLogs.AnyAsync(x => x.EntityName == nameof(LabGatewayIncomingResult)));
+            }
+            // Exercise the new additive specimen schema and SQL-translated inbox lookup against
+            // another isolated test bill, preserving the legacy result above.
+            long tubeBill, itemId;
+            await using (var db = factory.CreateDbContext())
+            {
+                db.Registrations.Add(new() { PatientID = "TEST0000002", Name = "Specimen Fixture", Sex = "Male" });
+                var secondBill = new CashMemoDInvestigation { ModuleID = 2, PatientID = "TEST0000002", PatientName = "Specimen Fixture", Items = [new() { TestID = test.ID, Quantity = 1 }] };
+                db.EmergencyMemos.Add(secondBill); await db.SaveChangesAsync();
+                tubeBill = secondBill.ID; itemId = secondBill.Items.Single().ID;
+            }
+            var specimens = new LabSpecimenService(factory);
+            var tubeId = await specimens.CreateAsync(tubeBill, "Whole blood fixture", [new(itemId, 1)], 7);
+            await specimens.TransitionAsync(tubeId, "Collect", 7); await specimens.TransitionAsync(tubeId, "Receive", 8);
+            payload.EventId = Guid.NewGuid(); payload.SampleId = LabTubeCode.Encode(tubeId);
+            using (var numericAccepted = await http.PostAsJsonAsync(endpoint, payload)) Assert.Equal(HttpStatusCode.OK, numericAccepted.StatusCode);
+            await using (var db = factory.CreateDbContext())
+            {
+                incomingId = await db.LabGatewayIncomingResults.Where(x => x.EventID == payload.EventId).Select(x => x.ID).SingleAsync();
+                var term = "TEST0000002";
+                Assert.Single(await db.LabGatewayIncomingResults.Where(x => db.LabSpecimens.Any(t => x.SampleID == (100000000000L + t.ID).ToString() && t.PatientID == term)).ToListAsync());
+            }
+            Assert.Contains("Imported as unverified", await service.ImportAsync(incomingId, 7));
+            await using (var db = factory.CreateDbContext())
+            {
+                var numeric = await db.LabTestResults.SingleAsync(x => x.MemoID == tubeBill);
+                Assert.Equal(tubeId, numeric.SpecimenID); Assert.Equal(itemId, numeric.MemoItemID); Assert.Equal(parameter.ID, numeric.ParameterID);
+                Assert.False(numeric.IsVerified);
+                Assert.Equal(3, await db.LabSpecimenEvents.CountAsync(x => x.SpecimenID == tubeId));
             }
             await app.StopAsync();
         }

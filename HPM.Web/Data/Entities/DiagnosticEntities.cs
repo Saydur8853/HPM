@@ -58,6 +58,10 @@ public sealed class LabSampleCollection
 public sealed class LabTestResult
 {
     public long ID { get; set; }
+    public int? ParameterID { get; set; }
+    public long? SpecimenID { get; set; }
+    public long? MemoItemID { get; set; }
+    public int? Occurrence { get; set; }
     public long MemoID { get; set; }
     public int ServiceID { get; set; }
     [Required, StringLength(100)] public string ParameterName { get; set; } = string.Empty;

@@ -1,0 +1,87 @@
+using System.Data;
+using HPM.Web.Data;
+using HPM.Web.Data.Entities;
+using Microsoft.EntityFrameworkCore;
+
+namespace HPM.Web.Services;
+
+public static class LabReportRules
+{
+    public static readonly string[] Departments = ["Hematology", "Biochemistry", "Immunoassay", "Clinical Pathology", "Microbiology", "Serology", "Histopathology"];
+
+    public static string? CheckComplete(IEnumerable<LabTestParameter> parameters, IEnumerable<LabTestResult> results)
+    {
+        var rows = results.Where(x => !string.Equals(x.Flag, "Header", StringComparison.OrdinalIgnoreCase)).ToList();
+        var expected = parameters.ToList();
+        if (expected.Count == 0) return "Configure report parameters before verifying this test.";
+        foreach (var parameter in expected)
+        {
+            var matches = rows.Where(x => x.ParameterID == parameter.ID || (x.ParameterID == null && x.ParameterName.Trim() == parameter.ParameterName.Trim())).ToList();
+            if (matches.Count != 1 || string.IsNullOrWhiteSpace(matches[0].ResultValue)) return "Missing or conflicting required parameter: " + parameter.ParameterName;
+            if ((matches[0].Unit?.Trim() ?? "") != (parameter.Unit?.Trim() ?? "")) return "Review parameter unit: " + parameter.ParameterName;
+        }
+        if (rows.Any(x => string.IsNullOrWhiteSpace(x.ResultValue))) return "A report parameter has no result.";
+        return null;
+    }
+}
+
+public sealed class LabReportReleaseService(IDbContextFactory<HpmDbContext> factory)
+{
+    // The UI authorizes the caller; this service also validates the selected verifier against current records.
+    public Task<bool> VerifyAsync(long memo, int[] serviceIds, int doctor, int user, bool administrator, CancellationToken ct = default) =>
+        ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            if (serviceIds.Length == 0) throw new InvalidOperationException("Select report tests.");
+            if (doctor > 0)
+            {
+                if (!await db.Doctors.AnyAsync(x => x.ID == doctor, ct)) throw new InvalidOperationException("Select a valid verifying doctor.");
+                if (!administrator && !await db.Users.AnyAsync(x => x.Id == user && x.DoctorProfileID == doctor, ct))
+                    throw new InvalidOperationException("Only your linked doctor profile can verify this report.");
+            }
+            else if (!administrator || !await db.LabConsultants.AnyAsync(x => x.ID == -doctor && x.Is_Active, ct))
+                throw new InvalidOperationException("Select an authorized verifying doctor or active lab consultant.");
+            await ValidateAsync(db, memo, serviceIds, requireVerified: false, ct);
+            var now = DateTime.Now;
+            var rows = await db.LabTestResults.Where(x => x.MemoID == memo && serviceIds.Contains(x.ServiceID)).ToListAsync(ct);
+            if (!administrator && rows.Any(x => x.IsVerified && x.ReportedBy != doctor))
+                throw new InvalidOperationException("A report verified by another doctor requires an administrator's amendment.");
+            foreach (var row in rows.Where(x => !x.IsVerified)) { row.IsVerified = true; row.ReportedAt = now; row.ReportedBy = doctor; }
+            foreach (var sample in await db.LabSampleCollections.Where(x => x.MemoID == memo && serviceIds.Contains(x.ServiceID)).ToListAsync(ct))
+            { sample.Status = "Completed"; sample.CompletedAt = now; sample.CompletedBy = doctor; }
+            await db.SaveChangesAsync(ct); return true;
+        }, IsolationLevel.Serializable, ct);
+
+    public static async Task ValidateAsync(HpmDbContext db, long memo, int[] serviceIds, bool requireVerified, CancellationToken ct = default)
+    {
+        await LabTrainingGuard.EnsureClinicalReleaseAllowedAsync(db, memo, ct);
+        var items = await db.EmergencyMemoItems.Where(x => x.MemoID == memo && serviceIds.Contains(x.TestID)).ToListAsync(ct);
+        if (items.Select(x => x.TestID).Distinct().Count() != serviceIds.Distinct().Count()) throw new InvalidOperationException("Report includes an unordered test.");
+        if (await db.DiagnosticCashMemoReturnItems.AnyAsync(x => x.CashMemoItem!.MemoID == memo && serviceIds.Contains(x.ServiceID) && x.Return!.Status == "Posted", ct))
+            throw new InvalidOperationException("A selected test has a posted return.");
+        var rows = await db.LabTestResults.Where(x => x.MemoID == memo && serviceIds.Contains(x.ServiceID)).ToListAsync(ct);
+        if (rows.Any(x => x.MemoItemID != null && !items.Any(i => i.ID == x.MemoItemID && i.TestID == x.ServiceID && x.Occurrence >= 1 && x.Occurrence <= i.Quantity)))
+            throw new InvalidOperationException("A result's ordered test occurrence was changed or removed. Reconcile the result.");
+        foreach (var service in serviceIds.Distinct())
+        {
+            var parameters = await db.LabTestParameters.Where(x => x.ServiceID == service).ToListAsync(ct);
+            var ordered = items.Where(x => x.TestID == service).ToList();
+            var repeated = ordered.Sum(x => x.Quantity) > 1;
+            foreach (var item in ordered)
+            for (var occurrence = 1; occurrence <= item.Quantity; occurrence++)
+            {
+                var result = rows.Where(x => x.ServiceID == service && ((x.MemoItemID == item.ID && x.Occurrence == occurrence)
+                    || (!repeated && x.MemoItemID == null))).ToList();
+                var missing = LabReportRules.CheckComplete(parameters, result);
+                if (missing != null) throw new InvalidOperationException($"Test {service}, occurrence {occurrence}: {missing}");
+                if (requireVerified && result.Any(x => !x.IsVerified)) throw new InvalidOperationException("Final report requires verification of every result.");
+                foreach (var id in result.Where(x => x.SpecimenID != null).Select(x => x.SpecimenID!.Value).Distinct())
+                {
+                    var tube = await db.LabSpecimens.SingleOrDefaultAsync(x => x.ID == id, ct);
+                    if (tube == null || tube.Status != "Received" || !await LabSpecimenService.AncestorsUsableAsync(db, tube, ct)
+                        || !await db.EmergencyMemos.AnyAsync(x => x.ID == memo && x.PatientID == tube.PatientID, ct))
+                        throw new InvalidOperationException("A result specimen is rejected, replaced, unreceived or has a patient mismatch.");
+                }
+            }
+        }
+    }
+}

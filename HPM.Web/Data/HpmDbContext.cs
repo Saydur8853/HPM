@@ -101,6 +101,10 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<DiagnosticOrderItem> DiagnosticOrderItems => Set<DiagnosticOrderItem>();
     public DbSet<LabSampleCollection> LabSampleCollections => Set<LabSampleCollection>();
     public DbSet<LabTestResult> LabTestResults => Set<LabTestResult>();
+    public DbSet<LabSpecimen> LabSpecimens => Set<LabSpecimen>();
+    public DbSet<LabSpecimenTest> LabSpecimenTests => Set<LabSpecimenTest>();
+    public DbSet<LabSpecimenEvent> LabSpecimenEvents => Set<LabSpecimenEvent>();
+    public DbSet<LabReportSetting> LabReportSettings => Set<LabReportSetting>();
     public DbSet<LabGatewayClient> LabGatewayClients => Set<LabGatewayClient>();
     public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
     public DbSet<LabGatewayIncomingResult> LabGatewayIncomingResults => Set<LabGatewayIncomingResult>();
@@ -176,6 +180,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         ConfigureAccounting(modelBuilder);
         ConfigureDiagnostic(modelBuilder);
         ConfigureLabGateway(modelBuilder);
+        ConfigureSpecimens(modelBuilder);
         ConfigureAudit(modelBuilder);
         ConfigureLegacyMigration(modelBuilder);
         ConfigureHospitalProfile(modelBuilder);
@@ -1792,6 +1797,29 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         result.Property(x => x.CancellationReason).HasColumnName("Cancellation_Reason").HasMaxLength(500);
         result.HasIndex(x => new { x.MemoID, x.ServiceID });
         result.HasQueryFilter(x => x.Status != "Cancelled");
+    }
+
+    private static void ConfigureSpecimens(ModelBuilder b)
+    {
+        var tube = b.Entity<LabSpecimen>();
+        tube.ToTable("Lab_Specimen");
+        tube.HasIndex(x => new { x.MemoID, x.Status });
+        tube.HasOne<CashMemoDInvestigation>().WithMany().HasForeignKey(x => x.MemoID).OnDelete(DeleteBehavior.Restrict);
+        tube.HasOne<LabSpecimen>().WithMany().HasForeignKey(x => x.ParentID).OnDelete(DeleteBehavior.Restrict);
+        tube.HasOne<LabSpecimen>().WithMany().HasForeignKey(x => x.ReplacesID).OnDelete(DeleteBehavior.Restrict);
+        var link = b.Entity<LabSpecimenTest>();
+        link.ToTable("Lab_Specimen_Test");
+        link.HasIndex(x => new { x.SpecimenID, x.MemoItemID, x.Occurrence }).IsUnique();
+        link.HasOne(x => x.Specimen).WithMany(x => x.Tests).HasForeignKey(x => x.SpecimenID).OnDelete(DeleteBehavior.Restrict);
+        link.HasOne<CashMemoSubDInvestigation>().WithMany().HasForeignKey(x => x.MemoItemID).OnDelete(DeleteBehavior.Restrict);
+        var history = b.Entity<LabSpecimenEvent>();
+        history.ToTable("Lab_Specimen_Event");
+        history.HasIndex(x => new { x.SpecimenID, x.At });
+        history.HasOne<LabSpecimen>().WithMany().HasForeignKey(x => x.SpecimenID).OnDelete(DeleteBehavior.Restrict);
+        var department = b.Entity<LabReportSetting>();
+        department.ToTable("Lab_Report_Setting"); department.HasKey(x => x.ServiceID);
+        department.HasOne<Service>().WithMany().HasForeignKey(x => x.ServiceID).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<LabTestResult>().HasIndex(x => x.SpecimenID);
     }
 
     private static void ConfigureLabGateway(ModelBuilder b)

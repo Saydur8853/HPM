@@ -51,16 +51,18 @@ public class BarcodeQrService : IBarcodeQrService
 
         var cleanText = content.Trim();
         var patterns = Code128Patterns();
-        var codeList = new List<int> { 104 }; // Start Code B
+        var numericPairs = cleanText.Length % 2 == 0 && cleanText.All(c => c >= '0' && c <= '9');
+        var start = numericPairs ? 105 : 104; // Code C keeps numeric tube labels compact; other labels use B.
+        var codeList = new List<int> { start };
 
-        int checksum = 104;
-        for (int i = 0; i < cleanText.Length; i++)
+        int checksum = start;
+        for (int i = 0, position = 1; i < cleanText.Length; i += numericPairs ? 2 : 1, position++)
         {
             char c = cleanText[i];
-            int val = c - 32;
-            if (val < 0 || val > 95) val = 0; // fallback
+            int val = numericPairs ? (c - '0') * 10 + cleanText[i + 1] - '0' : c - 32;
+            if (val < 0 || val > (numericPairs ? 99 : 95)) val = 0; // fallback
             codeList.Add(val);
-            checksum += val * (i + 1);
+            checksum += val * position;
         }
 
         codeList.Add(checksum % 103);

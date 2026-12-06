@@ -140,6 +140,40 @@ window.hpm = {
         }
     },
 
+    rememberPublishDependency: function (url, target, message) {
+        const destination = new URL(url, window.location.href);
+        if (destination.origin !== window.location.origin) return;
+        try { sessionStorage.setItem('hpm.publishDependency', JSON.stringify({
+            url: destination.pathname + destination.search, target, message, expires: Date.now() + 120000
+        })); } catch (_) { /* Navigation remains available if browser storage is disabled. */ }
+    },
+    takePublishDependency: function () {
+        try {
+            const value = JSON.parse(sessionStorage.getItem('hpm.publishDependency') || 'null');
+            if (!value) return null;
+            if (value.expires < Date.now()) { sessionStorage.removeItem('hpm.publishDependency'); return null; }
+            if (value.url !== location.pathname + location.search) return null;
+            sessionStorage.removeItem('hpm.publishDependency');
+            return { target: value.target, message: value.message };
+        } catch (_) { return null; }
+    },
+    revealDependency: function (id) {
+        const reveal = () => {
+            const element = document.getElementById(id);
+            if (!element) return false;
+            element.classList.remove('publish-dependency-attention');
+            void element.offsetWidth;
+            element.classList.add('publish-dependency-attention');
+            element.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' });
+            element.focus({ preventScroll: true });
+            setTimeout(() => element.classList.remove('publish-dependency-attention'), 6000);
+            return true;
+        };
+        if (reveal()) return;
+        const observer = new MutationObserver(() => { if (reveal()) observer.disconnect(); });
+        observer.observe(document.body, { childList: true, subtree: true });
+        setTimeout(() => observer.disconnect(), 10000);
+    },
     focusElementById: function (id) {
         const el = document.getElementById(id);
         if (el) {
@@ -1036,7 +1070,10 @@ window.hpm = {
         frame.style.border = '0';
         document.body.appendChild(frame);
         const printWindow = frame.contentWindow;
-        const isTubeLabel = elementId === 'sample-sticker-print' || elementId === 'tube-label-print' || elementId === 'imaging-tag-print' || (source && (source.classList.contains('specimen-tube-label') || source.classList.contains('tube-labels-container') || source.classList.contains('sample-sticker-label') || source.classList.contains('imaging-study-tag')));
+        const isUniqueTubeLabel = elementId === 'unique-tube-label';
+        const labelWidth = Math.min(75, Math.max(40, Number(source.dataset.labelWidth) || 50));
+        const labelHeight = Math.min(60, Math.max(25, Number(source.dataset.labelHeight) || 32));
+        const isTubeLabel = isUniqueTubeLabel || elementId === 'sample-sticker-print' || elementId === 'tube-label-print' || elementId === 'imaging-tag-print' || (source && (source.classList.contains('specimen-tube-label') || source.classList.contains('tube-labels-container') || source.classList.contains('sample-sticker-label') || source.classList.contains('imaging-study-tag')));
         const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt'))));
         const isA5 = !isTubeLabel && ((source && (source.classList.contains('a5-memo-sheet') || source.classList.contains('print-a5-sheet'))) || (elementId === 'diagnostic-print' && source && !source.classList.contains('print-a4-sheet')));
         const isLabReport = elementId === 'lab-report-print';
@@ -1046,7 +1083,13 @@ window.hpm = {
         <link rel="stylesheet" href="/app.css">
         <style>
             ${this.getDeveloperFooterCss()}
-            ${isTubeLabel ? `
+            ${isUniqueTubeLabel ? `
+            @page { size: ${labelWidth}mm ${labelHeight}mm; margin: 0; }
+            * { box-sizing: border-box; }
+            html, body { margin: 0 !important; padding: 0 !important; width: ${labelWidth}mm !important; background: white; color: black; font-family: Arial, sans-serif; }
+            .lab-unique-tube-label { width: ${labelWidth}mm !important; min-height: 0 !important; padding: 1.5mm; border: none; font-size: 8px; line-height: 1.2; overflow-wrap: anywhere; }
+            .lab-unique-tube-label svg { display: block; width: 100%; height: 7mm; margin: 1mm 0; }
+            ` : isTubeLabel ? `
             @page { size: 40mm 20mm; margin: 0; }
             * { box-sizing: border-box !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
             html, body {

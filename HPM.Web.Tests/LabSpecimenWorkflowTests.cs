@@ -1,0 +1,251 @@
+using Hpm.LabIntegration;
+using HPM.Web.Data;
+using HPM.Web.Data.Entities;
+using HPM.Web.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+
+namespace HPM.Web.Tests;
+
+public sealed class LabSpecimenWorkflowTests
+{
+    [Fact]
+    public async Task Publishing_imported_results_preserves_values_and_opens_preview_without_navigation()
+    {
+        var f = await SeedAsync(); var specimens = new LabSpecimenService(f);
+        var tube = await specimens.CreateAsync(5201, "Serum", [new(11, 1), new(12, 1)], 7);
+        await specimens.TransitionAsync(tube, "Collect", 7); await specimens.TransitionAsync(tube, "Receive", 7);
+        await ImportAsync(f, tube, "ALT", "25"); await ImportAsync(f, tube, "CREA", "1.0");
+        await using var db = f.CreateDbContext();
+        var bill = await db.EmergencyMemos.AsNoTracking().Include(x => x.Items).SingleAsync(x => x.ID == 5201);
+        var before = await db.LabTestResults.AsNoTracking().OrderBy(x => x.ID).ToListAsync();
+        var view = new HPM.Web.Components.Pages.DiagnosticResults();
+        var type = view.GetType();
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        void Property(string name, object value) => type.GetProperty(name, flags)!.SetValue(view, value);
+        void Field(string name, object value) => type.GetField(name, flags)!.SetValue(view, value);
+        Property("DbFactory", f); Property("AuthStateProvider", new PublishAuth());
+        Property("I18n", new HPM.Web.Localization.I18nService()); Property("Navigation", new PublishNav());
+        Field("selectedMemo", bill); Field("orderItems", bill.Items); Field("allResults", before);
+        Field("activeTestId", 41); Field("currentTestResults", before.Where(x => x.ServiceID == 41).ToList());
+        var snapshot = (string)type.GetMethod("BuildDraftSnapshot", flags)!.Invoke(view, null)!;
+        Field("draftSnapshot", snapshot); Field("selectedDoctorId", 5);
+        await (Task)type.GetMethod("PublishAsync", flags)!.Invoke(view, null)!;
+        Assert.True((bool)type.GetField("showMachineReportPreview", flags)!.GetValue(view)!);
+        Assert.False((bool)type.GetField("showReportPreview", flags)!.GetValue(view)!);
+        var after = await db.LabTestResults.AsNoTracking().OrderBy(x => x.ID).ToListAsync();
+        Assert.Equal(before.Select(x => (x.ID, x.ParameterID, x.SpecimenID, x.ResultValue, x.Unit)), after.Select(x => (x.ID, x.ParameterID, x.SpecimenID, x.ResultValue, x.Unit)));
+        Assert.All(after, x => { Assert.True(x.IsVerified); Assert.Equal(5, x.ReportedBy); Assert.NotNull(x.ReportedAt); });
+    }
+
+    private sealed class PublishAuth : Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider
+    {
+        public override Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(new Microsoft.AspNetCore.Components.Authorization.AuthenticationState(new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity([
+            new(System.Security.Claims.ClaimTypes.NameIdentifier, "7"), new(System.Security.Claims.ClaimTypes.Role, HPM.Web.Security.RoleNames.Administrator)], "Fixture"))));
+    }
+    private sealed class PublishNav : Microsoft.AspNetCore.Components.NavigationManager
+    {
+        public PublishNav() => Initialize("http://localhost/", "http://localhost/diagnostic/pathology-results?memoId=5201");
+        protected override void NavigateToCore(string uri, bool forceLoad) => throw new InvalidOperationException("Publishing must open the inline preview, not navigate away.");
+    }
+
+    [Fact]
+    public async Task Unknown_source_training_results_cannot_be_verified_or_released_even_by_administrator()
+    {
+        var f = await SeedAsync();
+        await using (var db = f.CreateDbContext())
+        {
+            (await db.EmergencyMemos.SingleAsync(x => x.ID == 5201)).Remarks = LabTrainingGuard.Marker + " unknown source replay";
+            await db.SaveChangesAsync();
+        }
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => new LabReportReleaseService(f).VerifyAsync(5201, [41], 5, 7, true));
+        Assert.Contains("TEST ONLY", failure.Message);
+        await using var check = f.CreateDbContext();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => LabReportReleaseService.ValidateAsync(check, 5201, [41], true));
+    }
+
+    [Fact]
+    public async Task Removing_bill_training_note_does_not_remove_persisted_training_specimen_guard()
+    {
+        var f = await SeedAsync();
+        await new LabSpecimenService(f).CreateAsync(5201, "TEST ONLY - BC760 source sample 1", [new(11, 1)], 7);
+        await using var db = f.CreateDbContext();
+        Assert.True(await LabTrainingGuard.IsTrainingAsync(db, 5201));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => LabTrainingGuard.EnsureClinicalReleaseAllowedAsync(db, 5201));
+        Assert.False(await LabTrainingGuard.IsTrainingAsync(db, 5278));
+    }
+
+    [Fact]
+    public async Task One_tube_routes_different_tests_to_the_original_bill_and_preserves_event_provenance()
+    {
+        var f = await SeedAsync(); var specimens = new LabSpecimenService(f);
+        var tube = await specimens.CreateAsync(5201, "Serum", [new(11, 1), new(12, 1)], 7);
+        await specimens.TransitionAsync(tube, "Collect", 7); await specimens.TransitionAsync(tube, "Receive", 8);
+        await ImportAsync(f, tube, "ALT", "25"); await ImportAsync(f, tube, "CREA", "1.0");
+        await using var db = f.CreateDbContext();
+        var rows = await db.LabTestResults.OrderBy(x => x.ServiceID).ToListAsync();
+        Assert.Equal(2, rows.Count); Assert.All(rows, x => { Assert.Equal(5201, x.MemoID); Assert.Equal(tube, x.SpecimenID); Assert.NotNull(x.ParameterID); Assert.False(x.IsVerified); });
+        Assert.Equal(new long?[] { 11, 12 }, rows.Select(x => x.MemoItemID));
+        Assert.DoesNotContain(rows, x => x.MemoID == 5278);
+        Assert.Equal(3, await db.LabSpecimenEvents.CountAsync());
+    }
+
+    [Fact]
+    public async Task Unreceived_rejected_replaced_and_legacy_ids_cannot_supply_new_tube_results()
+    {
+        var f = await SeedAsync(); var s = new LabSpecimenService(f);
+        var old = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        Assert.Contains("not received", await TryImportAsync(f, LabTubeCode.Encode(old), "ALT", "25"));
+        await s.TransitionAsync(old, "Collect", 7); await s.TransitionAsync(old, "Receive", 8);
+        Assert.Contains("Legacy barcode is blocked", await TryImportAsync(f, "SMP-5201-41", "ALT", "25"));
+        await s.TransitionAsync(old, "Reject", 7, "Insufficient sample");
+        var replacement = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7, replacesId: old);
+        Assert.NotEqual(old, replacement);
+        await s.TransitionAsync(replacement, "Collect", 7); await s.TransitionAsync(replacement, "Receive", 8);
+        Assert.Contains("not received", await TryImportAsync(f, LabTubeCode.Encode(old), "ALT", "99"));
+        await ImportAsync(f, replacement, "ALT", "25");
+        await using var db = f.CreateDbContext(); Assert.Equal("25", (await db.LabTestResults.SingleAsync()).ResultValue);
+        Assert.Equal("Replaced", (await db.LabSpecimens.SingleAsync(x => x.ID == old)).Status);
+        Assert.NotNull((await db.LabSpecimens.SingleAsync(x => x.ID == old)).CollectedAt);
+    }
+
+    [Fact]
+    public async Task Aliquot_links_to_parent_and_parent_rejection_blocks_delayed_child_results()
+    {
+        var f = await SeedAsync(); var s = new LabSpecimenService(f);
+        var parent = await s.CreateAsync(5201, "Serum", [new(11, 1), new(12, 1)], 7);
+        await s.TransitionAsync(parent, "Collect", 7); await s.TransitionAsync(parent, "Receive", 8);
+        var child = await s.CreateAsync(5201, "Serum aliquot", [new(12, 1)], 7, parentId: parent);
+        await s.TransitionAsync(child, "Receive", 8);
+        await s.TransitionAsync(parent, "Reject", 7, "Specimen compromised");
+        Assert.Contains("not received", await TryImportAsync(f, LabTubeCode.Encode(child), "CREA", "1"));
+        await using var db = f.CreateDbContext(); Assert.Empty(await db.LabTestResults.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Repeated_occurrences_remain_distinct_and_ambiguous_overlap_is_held()
+    {
+        var f = await SeedAsync(); await using (var db = f.CreateDbContext()) { (await db.EmergencyMemoItems.SingleAsync(x => x.ID == 11)).Quantity = 2; await db.SaveChangesAsync(); }
+        var s = new LabSpecimenService(f);
+        var first = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        var second = await s.CreateAsync(5201, "Serum", [new(11, 2)], 7);
+        foreach (var id in new[] { first, second }) { await s.TransitionAsync(id, "Collect", 7); await s.TransitionAsync(id, "Receive", 8); }
+        await ImportAsync(f, first, "ALT", "25"); await ImportAsync(f, second, "ALT", "28");
+        await using var verify = f.CreateDbContext(); Assert.Equal(new int?[] { 1, 2 }, (await verify.LabTestResults.OrderBy(x => x.Occurrence).ToListAsync()).Select(x => x.Occurrence));
+        Assert.Contains("already exists", await TryImportAsync(f, LabTubeCode.Encode(first), "ALT", "30"));
+    }
+
+    [Fact]
+    public async Task Changed_patient_wrong_bill_and_duplicate_active_assignment_are_rejected()
+    {
+        var f = await SeedAsync(); var s = new LabSpecimenService(f);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => s.CreateAsync(5201, "Serum", [new(13, 1)], 7));
+        var tube = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => s.CreateAsync(5201, "Serum", [new(11, 1)], 7));
+        await s.TransitionAsync(tube, "Collect", 7); await s.TransitionAsync(tube, "Receive", 8);
+        await using (var db = f.CreateDbContext()) { (await db.EmergencyMemos.SingleAsync(x => x.ID == 5201)).PatientID = "OTHER"; await db.SaveChangesAsync(); }
+        Assert.Contains("identity", await TryImportAsync(f, LabTubeCode.Encode(tube), "ALT", "25"));
+    }
+
+    [Fact]
+    public async Task Incomplete_unverified_or_returned_reports_cannot_be_finalized()
+    {
+        var f = await SeedAsync(); var s = new LabSpecimenService(f); var release = new LabReportReleaseService(f);
+        var tube = await s.CreateAsync(5201, "Serum", [new(11, 1), new(12, 1)], 7);
+        await s.TransitionAsync(tube, "Collect", 7); await s.TransitionAsync(tube, "Receive", 8);
+        await ImportAsync(f, tube, "ALT", "25");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => release.VerifyAsync(5201, [41, 42], 5, 7, true));
+        await using (var db = f.CreateDbContext()) Assert.All(await db.LabTestResults.ToListAsync(), x => Assert.False(x.IsVerified));
+        await ImportAsync(f, tube, "CREA", "1.0");
+        await using (var db = f.CreateDbContext()) await Assert.ThrowsAsync<InvalidOperationException>(() => LabReportReleaseService.ValidateAsync(db, 5201, [41, 42], true));
+        await release.VerifyAsync(5201, [41], 5, 7, true);
+        await using (var db = f.CreateDbContext()) { Assert.True((await db.LabTestResults.SingleAsync(x => x.ServiceID == 41)).IsVerified); Assert.False((await db.LabTestResults.SingleAsync(x => x.ServiceID == 42)).IsVerified); }
+        await release.VerifyAsync(5201, [42], 5, 7, true);
+        await using (var db = f.CreateDbContext()) await LabReportReleaseService.ValidateAsync(db, 5201, [41, 42], true);
+    }
+
+    [Theory]
+    [InlineData("100000000001", true)] [InlineData("100000000000", false)] [InlineData("100000000001\n", false)]
+    [InlineData("010000000001", false)] [InlineData("P000125", false)] [InlineData("SMP-5201-41", false)]
+    public void Numeric_tube_ids_require_exact_unique_format(string value, bool valid) => Assert.Equal(valid, LabTubeCode.TryParse(value, out _));
+
+    [Fact]
+    public async Task Multiple_occurrences_on_one_tube_are_held_instead_of_guessing()
+    {
+        var f = await SeedAsync(); await using (var db = f.CreateDbContext()) { (await db.EmergencyMemoItems.SingleAsync(x => x.ID == 11)).Quantity = 2; await db.SaveChangesAsync(); }
+        var s = new LabSpecimenService(f); var tube = await s.CreateAsync(5201, "Serum", [new(11, 1), new(11, 2)], 7);
+        await s.TransitionAsync(tube, "Collect", 7); await s.TransitionAsync(tube, "Receive", 8);
+        Assert.Contains("Ambiguous", await TryImportAsync(f, LabTubeCode.Encode(tube), "ALT", "25"));
+        await using var verify = f.CreateDbContext(); Assert.Empty(await verify.LabTestResults.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Missing_final_status_needs_explicit_suitability_confirmation_and_keeps_audit_detail()
+    {
+        var f = await SeedAsync(); var s = new LabSpecimenService(f);
+        var tube = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await s.TransitionAsync(tube, "Collect", 7); await s.TransitionAsync(tube, "Receive", 8);
+        var gateway = new LabGatewayService(f);
+        var payload = new GatewayResultRequest { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = LabTubeCode.Encode(tube), TestCode = "ALT", Value = "25", Unit = "U/L" };
+        await gateway.ReceiveAsync(Gateway, payload);
+        long id; await using (var db = f.CreateDbContext()) id = (await db.LabGatewayIncomingResults.SingleAsync()).ID;
+        Assert.Contains("explicitly acknowledge", await gateway.ImportAsync(id, 7));
+        Assert.Contains("explicitly reviewed", await gateway.ImportAsync(id, 7, confirmMissingStatus: true));
+        await using var verify = f.CreateDbContext(); Assert.False((await verify.LabTestResults.SingleAsync()).IsVerified);
+        Assert.Equal(7, (await verify.LabGatewayIncomingResults.SingleAsync()).ReviewedBy);
+    }
+
+    [Fact]
+    public async Task Parent_with_imported_aliquot_values_cannot_be_rejected_and_parameter_rename_does_not_allow_overwrite()
+    {
+        var f = await SeedAsync(); var s = new LabSpecimenService(f);
+        var parent = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await s.TransitionAsync(parent, "Collect", 7); await s.TransitionAsync(parent, "Receive", 8);
+        var child = await s.CreateAsync(5201, "Aliquot", [new(11, 1)], 7, parentId: parent);
+        await s.TransitionAsync(child, "Receive", 8); await ImportAsync(f, child, "ALT", "25");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => s.TransitionAsync(parent, "Reject", 7, "Requires reconciliation"));
+        await using (var db = f.CreateDbContext()) { (await db.LabTestParameters.SingleAsync(x => x.ID == 1)).ParameterName = "ALT renamed"; await db.SaveChangesAsync(); }
+        Assert.Contains("already exists", await TryImportAsync(f, LabTubeCode.Encode(child), "ALT", "99"));
+        await using var verify = f.CreateDbContext(); Assert.Equal("25", (await verify.LabTestResults.SingleAsync()).ResultValue);
+    }
+
+    [Fact]
+    public void Specimen_migration_contains_only_additive_feature_schema()
+    {
+        var migration = new HPM.Web.Data.Migrations.AddLabSpecimenWorkflow();
+        Assert.Equal(4, migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.CreateTableOperation>().Count());
+        var columns = migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.AddColumnOperation>().ToList();
+        Assert.Equal(5, columns.Count); Assert.All(columns, x => { Assert.True(x.IsNullable); Assert.Contains(x.Table, new[] { "Lab_Test_Result", "Lab_Gateway_Incoming_Result" }); });
+        Assert.DoesNotContain(migration.UpOperations, x => x is Microsoft.EntityFrameworkCore.Migrations.Operations.DropTableOperation or Microsoft.EntityFrameworkCore.Migrations.Operations.DropColumnOperation);
+        Assert.All(migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.CreateTableOperation>(), x => Assert.StartsWith("Lab_", x.Name));
+    }
+
+    private static async Task ImportAsync(Factory f, long tube, string code, string value) => Assert.Contains("Imported as unverified", await TryImportAsync(f, LabTubeCode.Encode(tube), code, value));
+    private static async Task<string> TryImportAsync(Factory f, string barcode, string code, string value)
+    {
+        var gateway = new LabGatewayService(f); var payload = new GatewayResultRequest { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = code, Unit = code == "ALT" ? "U/L" : "mg/dL", Value = value, SourceStatus = "F" };
+        await gateway.ReceiveAsync(Gateway, payload);
+        await using var db = f.CreateDbContext(); var id = await db.LabGatewayIncomingResults.Where(x => x.EventID == payload.EventId).Select(x => x.ID).SingleAsync();
+        return await gateway.ImportAsync(id, 7);
+    }
+    private static readonly Guid Gateway = Guid.Parse("881aab05-d7dc-4df7-98e5-0dcc1f109020");
+    internal static async Task<Factory> SeedAsync()
+    {
+        var f = new Factory(); await using var db = f.CreateDbContext();
+        db.Registrations.Add(new() { PatientID = "P000125", Name = "Test Rahim", Sex = "Male" });
+        db.Services.AddRange(new Service { ID = 41, Name = "ALT", DiagnosticType = "Pathology" }, new Service { ID = 42, Name = "Creatinine", DiagnosticType = "Pathology" });
+        db.Doctors.Add(new() { ID = 5, Name = "Test verifier" });
+        db.EmergencyMemos.AddRange(new CashMemoDInvestigation { ID = 5201, ModuleID = 2, PatientID = "P000125", PatientName = "Test Rahim", Items = [new() { ID = 11, TestID = 41, Quantity = 1 }, new() { ID = 12, TestID = 42, Quantity = 1 }] },
+            new CashMemoDInvestigation { ID = 5278, ModuleID = 2, PatientID = "P000125", PatientName = "Test Rahim", Items = [new() { ID = 13, TestID = 41, Quantity = 1 }] });
+        db.LabTestParameters.AddRange(new LabTestParameter { ID = 1, ServiceID = 41, ParameterName = "ALT", Unit = "U/L" }, new LabTestParameter { ID = 2, ServiceID = 42, ParameterName = "Creatinine", Unit = "mg/dL" });
+        db.LabGatewayClients.Add(new() { ID = Gateway, Name = "Test", TokenHash = new string('A', 64) });
+        db.LabGatewayMappings.AddRange(new LabGatewayMapping { GatewayID = Gateway, DeviceID = "BS240", TestCode = "ALT", ParameterID = 1, ServiceID = 41, ExpectedUnit = "U/L" },
+            new LabGatewayMapping { GatewayID = Gateway, DeviceID = "BS240", TestCode = "CREA", ParameterID = 2, ServiceID = 42, ExpectedUnit = "mg/dL" });
+        await db.SaveChangesAsync(); return f;
+    }
+    internal sealed class Factory : IDbContextFactory<HpmDbContext>
+    {
+        private readonly string name = Guid.NewGuid().ToString();
+        public HpmDbContext CreateDbContext() => new(new DbContextOptionsBuilder<HpmDbContext>().UseInMemoryDatabase(name).ConfigureWarnings(x => x.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Options);
+    }
+}

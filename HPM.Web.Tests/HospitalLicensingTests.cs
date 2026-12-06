@@ -31,7 +31,8 @@ public sealed class HospitalLicensingTests
     {
         var core = new HashSet<string>(StringComparer.Ordinal)
         {
-            "AccessDenied", "AppOwnerDashboard", "AppOwnerInvoice", "AuditLogs", "ChangePassword", "ClinicalMasters",
+            // Bulk uploads select their licensed module from the type query parameter (ForPath).
+            "AccessDenied", "AppOwnerDashboard", "AppOwnerInvoice", "AuditLogs", "BulkDataUpload", "ChangePassword", "ClinicalMasters",
             "DoctorsMaster", "Error", "Home", "HospitalSettings", "LegacyModule", "Login",
             "PatientPortal", "PatientPortalDocument", "PatientPortalLogin", "PublicLabReport", "ServiceMasters", "Setup", "UserAdmin"
         };

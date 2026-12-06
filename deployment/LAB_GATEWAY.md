@@ -1,5 +1,7 @@
 # Lab Gateway → HPM integration (v0.2.0)
 
+For the newer unique specimen IDs, aliquots/recollection and department report workflow, follow [Specimen rollout](LAB_SPECIMEN_ROLLOUT.md). The original legacy barcode flow below remains applicable only to orders without numeric tube assignments.
+
 ## Deployment and first connection
 
 1. Back up the HPM SQL Server database and the lab PC's PostgreSQL database. Deploy HPM with migration `20261204133904_AddLabGatewayIntegration`; normal startup applies it. Verify startup/migration logs before connecting a gateway. The migration adds only three gateway tables and their indexes/foreign keys; it does not change existing clinical or inventory tables. Earlier model/snapshot drift is deliberately not bundled into this migration.

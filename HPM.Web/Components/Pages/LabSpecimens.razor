@@ -1,0 +1,219 @@
+@page "/diagnostic/specimens"
+@attribute [Authorize(Roles = RoleNames.Administrator + "," + RoleNames.LabTechnician)]
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject LabSpecimenService Specimens
+@inject AuthenticationStateProvider Authentication
+@inject IBarcodeQrService BarcodeQr
+@inject IJSRuntime JS
+@using System.Security.Claims
+
+<PageTitle>Sample collection | @Branding.HospitalName</PageTitle>
+<div class="specimen-workspace">
+    <header class="specimen-page-header">
+        <h1>Sample collection</h1>
+        <nav class="specimen-actions" aria-label="Sample collection navigation">
+            <a class="btn btn-secondary" href="/diagnostic/sample-collection">Collection queue</a>
+            @if (bill != null)
+            {
+                <a class="btn btn-secondary" href="@($"/diagnostic/gateway-results?bill={bill.ID}")">Machine results</a>
+                <a class="btn btn-primary" href="@($"/diagnostic/pathology-results?memoId={bill.ID}")">Results / report</a>
+            }
+        </nav>
+    </header>
+    @if (!string.IsNullOrEmpty(message)) { <div class="specimen-message" role="status">@message</div> }
+    <PublishDependencyNotice />
+    <fieldset id="specimen-review" tabindex="-1" disabled="@busy" aria-busy="@busy">
+        <div class="specimen-search-bar">
+            <label for="specimen-search">Bill / tube barcode</label>
+            <div class="specimen-search-control">
+                <input id="specimen-search" class="form-control" @bind="query" @onkeydown="SearchKey" placeholder="Enter bill number or scan barcode" />
+                <button type="button" class="btn btn-primary" @onclick="SearchAsync">@(busy ? "Loading…" : "Search")</button>
+            </div>
+        </div>
+        @if (bill != null)
+        {
+            <section class="specimen-patient-summary" aria-label="Patient details">
+                <div class="specimen-patient-name"><span class="specimen-bill-badge">#@bill.ID</span><h2>@bill.PatientName</h2></div>
+                <div class="specimen-patient-meta">
+                    <span>PID <strong>@bill.PatientID</strong></span>
+                    @if (!string.IsNullOrWhiteSpace(bill.Age)) { <span>@bill.Age</span> }
+                    @if (!string.IsNullOrWhiteSpace(bill.Sex)) { <span>@bill.Sex</span> }
+                    @if (!string.IsNullOrWhiteSpace(bill.Contact)) { <span>@bill.Contact</span> }
+                </div>
+            </section>
+            <div class="specimen-content-grid">
+                <section class="specimen-panel specimen-allocation-panel">
+                    <div class="specimen-panel-heading"><h3>@(parentId != null ? "Create aliquot" : replacesId != null ? "Recollect sample" : "Create sample tube")</h3></div>
+                    @if (parentId != null || replacesId != null)
+                    {
+                        <div class="specimen-source-note">@(parentId != null ? "Parent tube" : "Replacing tube"): <strong>@LabTubeCode.Encode((parentId ?? replacesId)!.Value)</strong></div>
+                    }
+                    <div class="specimen-panel-body">
+                        <label class="specimen-field" for="specimen-container"><span>Specimen / container</span><input id="specimen-container" class="form-control" @bind="specimenType" maxlength="100" placeholder="Enter container approved by your lab" /></label>
+                        <div class="specimen-test-selection">
+                            <div class="specimen-field-heading"><span>Ordered tests</span><small>@choices.Count</small></div>
+                            <p class="specimen-field-hint">Select tests suitable for the same specimen and container.</p>
+                            <div class="specimen-test-choices">
+                                @foreach (var choice in choices)
+                                {
+                                    <label class="specimen-test-choice"><input type="checkbox" @bind="choice.Selected" /><span>@choice.Name @if (choice.Occurrence > 1) { <small> · Sample @choice.Occurrence</small> }</span></label>
+                                }
+                                @if (choices.Count == 0) { <p class="specimen-empty-text">No pathology tests on this bill.</p> }
+                            </div>
+                        </div>
+                        <label class="specimen-field" for="specimen-note"><span>Reason / note <small>Optional</small></span><input id="specimen-note" class="form-control" @bind="reason" maxlength="300" /></label>
+                        <p class="specimen-process-note">Creating a tube assigns its barcode. Record collection separately.</p>
+                        <div class="specimen-actions">
+                            <button type="button" class="btn btn-primary" disabled="@(choices.Count == 0)" @onclick="CreateAsync">Create tube ID</button>
+                            @if (parentId != null || replacesId != null) { <button type="button" class="btn btn-secondary" @onclick="ResetSelection">Cancel</button> }
+                        </div>
+                    </div>
+                </section>
+                <section class="specimen-panel specimen-tubes-panel">
+                    <div class="specimen-panel-heading"><h3>Sample tubes</h3><span class="specimen-count">@tubes.Count</span></div>
+                    @if (tubes.Count == 0)
+                    {
+                        <div class="specimen-empty-state"><strong>No tubes created</strong><p>Select the ordered tests and create a tube ID to begin collection.</p></div>
+                    }
+                    else
+                    {
+                        <div class="specimen-table-scroll"><table class="specimen-table"><thead><tr><th>Tube / specimen</th><th>Tests</th><th>Status / times</th><th>Actions</th></tr></thead><tbody>
+                        @foreach (var tube in tubes)
+                        {
+                            <tr @key="tube.ID"><td><strong class="specimen-barcode">@tube.Barcode</strong><span class="specimen-cell-detail">@tube.SpecimenType</span>
+                                @if (tube.ParentID != null) { <small class="specimen-cell-detail">Parent: @LabTubeCode.Encode(tube.ParentID.Value)</small> }
+                                @if (tube.ReplacesID != null) { <small class="specimen-cell-detail">Replaces: @LabTubeCode.Encode(tube.ReplacesID.Value)</small> }
+                            </td><td><ul class="specimen-tube-tests">@foreach (var test in tube.Tests) { <li>@Name(test.ServiceID) @if (test.Occurrence > 1) { <small> · Sample @test.Occurrence</small> }</li> }</ul></td>
+                            <td><span class="specimen-status specimen-status-@tube.Status.ToLowerInvariant()">@tube.Status</span><span class="specimen-cell-detail">Collected: @(tube.CollectedAt?.ToString("dd MMM HH:mm") ?? "—")</span><span class="specimen-cell-detail">Received: @(tube.ReceivedAt?.ToString("dd MMM HH:mm") ?? "—")</span></td>
+                            <td><div class="specimen-tube-actions">
+                                @if (tube.Status == "Pending") { <button type="button" class="btn btn-sm btn-primary" @onclick='() => TransitionAsync(tube, "Collect")'>Collect</button> }
+                                @if (tube.Status == "Collected") { <button type="button" class="btn btn-sm btn-primary" @onclick='() => TransitionAsync(tube, "Receive")'>Receive in lab</button> }
+                                @if (tube.Status == "Received") { <button type="button" class="btn btn-sm btn-secondary" @onclick="() => Prepare(tube, false)">Aliquot</button> }
+                                @if (tube.Status is "Pending" or "Collected" or "Received") { <button type="button" class="btn btn-sm specimen-reject-button" @onclick='() => TransitionAsync(tube, "Reject")'>Reject</button> }
+                                @if (tube.Status == "Rejected") { <button type="button" class="btn btn-sm btn-secondary" @onclick="() => Prepare(tube, true)">Recollect</button> }
+                                <button type="button" class="btn btn-sm btn-secondary" @onclick="() => ShowLabel(tube)">Label / history</button>
+                            </div></td></tr>
+                        }
+                        </tbody></table></div>
+                        @if (tubes.Any(t => t.Status is "Pending" or "Collected" or "Received"))
+                        {
+                            <div class="specimen-rejection-field"><label class="specimen-field" for="specimen-reject-reason"><span>Rejection reason <small>Required when rejecting a tube</small></span><input id="specimen-reject-reason" class="form-control" @bind="rejectReason" maxlength="300" placeholder="Enter reason before choosing Reject" /></label></div>
+                        }
+                    }
+                </section>
+            </div>
+            @if (label != null)
+            {
+                <section class="specimen-panel specimen-label-panel">
+                    <div class="specimen-panel-heading"><h3>Label &amp; history</h3><span class="specimen-barcode">@label.Barcode</span></div>
+                    <div class="specimen-label-grid">
+                        <div class="specimen-label-controls">
+                            <div class="specimen-label-size"><label class="specimen-field">Width (mm)<input type="number" class="form-control" min="40" max="75" @bind="labelWidth" /></label><label class="specimen-field">Height (mm)<input type="number" class="form-control" min="25" max="60" @bind="labelHeight" /></label></div>
+                            <div class="specimen-label-preview">
+                                <div id="unique-tube-label" class="lab-unique-tube-label" data-label-width="@labelWidth" data-label-height="@labelHeight" style="width:@(labelWidth)mm;min-height:@(labelHeight)mm">
+                                    <strong>@bill.PatientName</strong><br />PID: @label.PatientID · Bill: @label.MemoID<br />
+                                    @label.SpecimenType<br />
+                                    @((MarkupString)BarcodeQr.GenerateBarcodeSvg(label.Barcode, 38, false))
+                                    <div><strong>@label.Barcode</strong></div>
+                                    <small>Collected: @(label.CollectedAt?.ToString("dd/MM/yyyy HH:mm") ?? "NOT COLLECTED")</small>
+                                    @if (label.ParentID != null) { <div><small>Parent: @LabTubeCode.Encode(label.ParentID.Value)</small></div> }
+                                </div>
+                            </div>
+                            <p class="specimen-field-hint">Confirm patient identity and attach the label at collection.</p>
+                            <button type="button" class="btn btn-primary" disabled="@(label.Status is "Rejected" or "Replaced")" @onclick="PrintAsync">Print label</button>
+                        </div>
+                        <div class="specimen-history"><h4>Activity history</h4><div class="specimen-table-scroll"><table class="specimen-table"><thead><tr><th>Time</th><th>Action</th><th>User</th><th>Reason</th></tr></thead><tbody>
+                            @foreach (var e in history) { <tr><td>@e.At.ToString("dd MMM yyyy HH:mm:ss")</td><td>@e.Action</td><td>@e.UserID</td><td>@e.Reason</td></tr> }
+                        </tbody></table></div></div>
+                    </div>
+                </section>
+            }
+        }
+        else
+        {
+            <div class="specimen-panel specimen-empty-state"><strong>Find a bill to begin</strong><p>Enter a bill number or scan an existing tube barcode.</p></div>
+        }
+    </fieldset>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "bill")] public long? BillId { get; set; }
+    private string query = "", message = "", specimenType = "", reason = "", rejectReason = "";
+    private CashMemoDInvestigation? bill;
+    private List<LabSpecimen> tubes = [];
+    private List<LabSpecimenEvent> history = [];
+    private Dictionary<int, string> names = [];
+    private List<Choice> choices = [];
+    private LabSpecimen? label;
+    private long? parentId, replacesId;
+    private bool busy;
+    private int labelWidth = 50, labelHeight = 32;
+    protected override async Task OnInitializedAsync() { if (BillId != null) { query = BillId.ToString()!; await SearchAsync(); } }
+    private string Name(int id) => names.GetValueOrDefault(id, $"Test {id}");
+    private Task SearchKey(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs e) => e.Key == "Enter" ? SearchAsync() : Task.CompletedTask;
+    private async Task<int> UserAsync() => int.Parse((await Authentication.GetAuthenticationStateAsync()).User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+    private async Task RunAsync(Func<Task> action)
+    {
+        if (busy) return; busy = true;
+        try { await action(); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { message = e.Message; }
+        catch { message = "Operation failed. Refresh and check the server log before retrying."; }
+        finally { busy = false; }
+    }
+    private Task SearchAsync() => RunAsync(async () =>
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var term = query.Trim();
+        long id;
+        if (LabTubeCode.TryParse(term, out var tube)) id = await db.LabSpecimens.Where(x => x.ID == tube).Select(x => x.MemoID).SingleOrDefaultAsync();
+        else if (!long.TryParse(term, out id)) throw new ArgumentException("Enter a bill number or the complete numeric tube barcode.");
+        bill = await db.EmergencyMemos.AsNoTracking().Include(x => x.Items).SingleOrDefaultAsync(x => x.ID == id && x.ModuleID == 2);
+        label = null; choices.Clear(); tubes.Clear(); parentId = replacesId = null;
+        if (bill == null) throw new InvalidOperationException("Diagnostic bill not found.");
+        var services = await db.Services.AsNoTracking().ToListAsync();
+        var categories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(x => x.ID);
+        names = services.ToDictionary(x => x.ID, x => x.Name ?? $"Test {x.ID}");
+        foreach (var item in bill.Items)
+        {
+            var service = services.SingleOrDefault(x => x.ID == item.TestID);
+            if (service == null || !DiagnosticTestRouting.IsPathology(service, service.CategoryID == null ? null : categories.GetValueOrDefault(service.CategoryID.Value))) continue;
+            for (var n = 1; n <= item.Quantity; n++) choices.Add(new() { ItemID = item.ID, Occurrence = n, Name = Name(item.TestID) });
+        }
+        await ReloadAsync(); message = "";
+    });
+    private async Task ReloadAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        tubes = await db.LabSpecimens.AsNoTracking().Include(x => x.Tests).Where(x => x.MemoID == bill!.ID).OrderByDescending(x => x.ID).ToListAsync();
+    }
+    private void ResetSelection() { parentId = replacesId = null; foreach (var c in choices) c.Selected = false; }
+    private void Prepare(LabSpecimen source, bool replacement)
+    {
+        parentId = replacement ? null : source.ID; replacesId = replacement ? source.ID : null; specimenType = source.SpecimenType;
+        foreach (var c in choices) c.Selected = source.Tests.Any(x => x.MemoItemID == c.ItemID && x.Occurrence == c.Occurrence);
+        message = replacement ? "Select replacement tests. The original barcode will remain invalid." : "Select tests for the separate aliquot container. Deselect tests staying on the primary tube.";
+    }
+    private Task CreateAsync() => RunAsync(async () =>
+    {
+        var id = await Specimens.CreateAsync(bill!.ID, specimenType, choices.Where(x => x.Selected).Select(x => new LabOrderSelection(x.ItemID, x.Occurrence)).ToList(), await UserAsync(), parentId, replacesId, reason);
+        ResetSelection(); await ReloadAsync(); await ShowLabel(tubes.Single(x => x.ID == id)); message = "Tube allocated. Confirm patient identity at collection; this is not a collection confirmation.";
+    });
+    private Task TransitionAsync(LabSpecimen tube, string action) => RunAsync(async () =>
+    {
+        await Specimens.TransitionAsync(tube.ID, action, await UserAsync(), action == "Reject" ? rejectReason : "");
+        await ReloadAsync(); if (label?.ID == tube.ID) await ShowLabel(tubes.Single(x => x.ID == tube.ID)); message = action + " recorded.";
+    });
+    private async Task ShowLabel(LabSpecimen tube)
+    {
+        label = tube; await using var db = await DbFactory.CreateDbContextAsync();
+        history = await db.LabSpecimenEvents.AsNoTracking().Where(x => x.SpecimenID == tube.ID).OrderByDescending(x => x.ID).ToListAsync();
+    }
+    private Task PrintAsync() => RunAsync(async () =>
+    {
+        if (labelWidth is < 40 or > 75 || labelHeight is < 25 or > 60) throw new ArgumentException("Choose label width 40–75 mm and height 25–60 mm to match your printer stock.");
+        await Specimens.TransitionAsync(label!.ID, "Label print requested", await UserAsync());
+        await JS.InvokeVoidAsync("hpm.printElement", "unique-tube-label", "Tube " + label.Barcode);
+        await ShowLabel(label);
+    });
+    private sealed class Choice { public long ItemID { get; set; } public int Occurrence { get; set; } public string Name { get; set; } = ""; public bool Selected { get; set; } }
+}

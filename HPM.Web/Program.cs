@@ -71,6 +71,8 @@ builder.Services.AddSingleton<StoreInventoryService>();
 builder.Services.AddSingleton<LedgerReportingService>();
 builder.Services.AddSingleton<IBarcodeQrService, BarcodeQrService>();
 builder.Services.AddSingleton<LabGatewayService>();
+builder.Services.AddSingleton<LabSpecimenService>();
+builder.Services.AddSingleton<LabReportReleaseService>();
 builder.Services.AddRateLimiter(options =>
 {
     options.AddPolicy("lab-gateway", context => RateLimitPartition.GetFixedWindowLimiter(
