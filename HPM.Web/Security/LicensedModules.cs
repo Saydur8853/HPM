@@ -26,7 +26,7 @@ public static class LicensedModules
     [
         new(Registration, "Patient Registration", [], ["Patients"]),
         new(Appointments, "Doctor Appointments", [Registration], ["Appointments"]),
-        new(Diagnostics, "Diagnostics & Lab", [Registration], ["DiagnosticBilling", "DiagnosticCashMemoReturns", "DiagnosticResults", "DiagnosticWorklist", "DiagnosticSampleCollection", "DiagnosticImagingWorklist", "DiagnosticMasters", "DiagnosticTestMasters", "LabGatewaySetup", "LabGatewayResults"]),
+        new(Diagnostics, "Diagnostics & Lab", [Registration], ["DiagnosticBilling", "DiagnosticCashMemoReturns", "DiagnosticResults", "DiagnosticWorklist", "DiagnosticSampleCollection", "DiagnosticImagingWorklist", "DiagnosticMasters", "DiagnosticTestMasters", "LabGatewaySetup", "LabGatewayResults", "LabSpecimens", "LabDepartmentReports"]),
         new(Doctor, "Doctor & Prescriptions", [Registration], ["DoctorDesk", "DoctorQueue", "DoctorFollowUps", "DoctorMyEarnings", "PharmacyPrescriptions", "DiagnosticOrders", "PatientDocuments", "MedicalCertificates", "DoctorCommissionMaster"]),
         new(Pharmacy, "Pharmacy", [Registration], ["PharmacyMasters", "PharmacyPos", "PharmacyRequisition", "PharmacyPurchases", "PharmacyStockControl", "PharmacyStock", "PharmacyReturnsPayments", "PharmacySalesReturns"]),
         new(Ipd, "IPD & Hospital", [Registration], ["IpdAdmissions", "IpdBedOccupancy", "IpdBedTurnover", "IpdPatientServices", "IpdMoneyReceipts", "IpdMedicalDischargeOrders", "IpdDischargeBilling", "IpdMasters"]),

@@ -45,4 +45,5 @@ public sealed class LabGatewayIncomingResult
     public int? ReviewedBy { get; set; }
     public long? MemoID { get; set; }
     public int? ServiceID { get; set; }
+    public long? SpecimenID { get; set; }
 }

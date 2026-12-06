@@ -14,7 +14,7 @@ public sealed class ExecuteMigrationTests
         _output = output;
     }
 
-    [Fact]
+    [Fact(Skip = "One-off migration overwrites HPM_Web. Never run as part of routine tests; requires an explicitly authorized migration and database backup.")]
     public async Task Migrate_All_Legacy_Data_From_HPM_To_HPM_Web()
     {
         var connStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True;Encrypt=False;Connect Timeout=600";

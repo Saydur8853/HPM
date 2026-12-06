@@ -4,10 +4,12 @@
 @using System.Security.Cryptography
 
 <PageTitle>Lab Gateway Setup | @Branding.HospitalName</PageTitle>
-<div class="lab-gateway">
-    <h1>Lab Gateway Setup</h1>
-    <p>Connect the lab PC to this HPM installation. Results arrive in the inbox for review; importing does not verify a report.</p>
-    <p><a href="/diagnostic/gateway-results">Incoming results</a> · <a href="/diagnostic/lab-setup">Report parameters</a></p>
+<div class="lab-gateway lab-workspace lab-setup-workspace">
+    <header class="lab-page-heading">
+        <div><h1>Lab Gateway Setup</h1><p>Connect the lab PC, map machine codes, and assign report departments.</p></div>
+        <a class="btn btn-secondary" href="/diagnostic/lab-setup">Back to lab setup</a>
+    </header>
+    <nav class="lab-context-actions" aria-label="Gateway setup sections"><a href="#gateway-registration">Lab PC</a><a href="#gateway-mapping">Test mapping</a><a href="#gateway-departments">Report departments</a><a href="/diagnostic/gateway-results">Machine results →</a></nav>
     @if (!string.IsNullOrEmpty(message)) { <div class="alert alert-info" role="status">@message</div> }
     @if (!string.IsNullOrEmpty(token))
     {
@@ -18,10 +20,13 @@
             <button class="btn btn-secondary mt-2" @onclick="() => token = null">Hide token</button>
         </div>
     }
-    <fieldset disabled="@busy" class="card p-3 mb-3">
-        <legend>1. Register lab PC</legend>
-        <label>Gateway name <input class="form-control" @bind="name" maxlength="100" /></label>
-        <button class="btn btn-primary mt-2" @onclick="RegisterAsync">Register gateway</button>
+    <fieldset id="gateway-registration" disabled="@busy" class="card p-3 mb-3">
+        <legend>Lab PC connection</legend>
+        <details class="lab-setup-register" open="@(gateways.Count == 0)">
+            <summary>Register a new lab PC</summary>
+            <label>Gateway name <input class="form-control" @bind="name" maxlength="100" /></label>
+            <button class="btn btn-primary mt-2" @onclick="RegisterAsync">Register gateway</button>
+        </details>
         <div class="table-responsive mt-3"><table class="table"><thead><tr><th>Name</th><th>Gateway ID</th><th>Last received (UTC)</th><th>Access</th><th>Token</th></tr></thead><tbody>
         @foreach (var gateway in gateways)
         {
@@ -32,8 +37,16 @@
         </tbody></table></div>
         <small>Replacing a token invalidates the previous token immediately. Each HPM installation has its own gateway credentials.</small>
     </fieldset>
-    <fieldset disabled="@busy" class="card p-3">
-        <legend>2. Map analyzer test codes</legend>
+    <fieldset id="gateway-departments" disabled="@busy" class="card p-3 mb-3">
+        <legend>Report departments</legend>
+        <p>Group reports by the ordered service, independently of the analyzer. Each department starts on a separate print page.</p>
+        <label>Ordered test<select class="form-select" @bind="reportService"><option value="0">Select test</option>@foreach (var s in services.OrderBy(x => x.Value)) { <option value="@s.Key">@s.Value</option> }</select></label>
+        <label>Department<select class="form-select" @bind="reportDepartment">@foreach (var d in LabReportRules.Departments) { <option>@d</option> }</select></label>
+        <button class="btn btn-primary mt-2" @onclick="SaveDepartmentAsync">Save report department</button>
+        <ul>@foreach (var setting in reportSettings) { <li>@ServiceName(setting.ServiceID) → @setting.Department</li> }</ul>
+    </fieldset>
+    <fieldset id="gateway-mapping" disabled="@busy" class="card p-3">
+        <legend>Machine test mapping</legend>
         <p>Use the exact code shown in Incoming results. The report parameter unit must match the analyzer unit; no unit conversion is performed.</p>
         <div class="row g-2">
             <label class="col-md-4">Gateway<select class="form-select" @bind="selectedGateway"><option value="@Guid.Empty">Select gateway</option>@foreach (var g in gateways) { <option value="@g.ID">@g.Name</option> }</select></label>
@@ -64,6 +77,9 @@
     private Guid issuedGateway;
     private int parameterId;
     private bool busy;
+    private int reportService;
+    private string reportDepartment = "Hematology";
+    private List<LabReportSetting> reportSettings = [];
     protected override Task OnInitializedAsync() => RunAsync(LoadAsync);
     private string ServiceName(int id) => services.GetValueOrDefault(id, $"Test #{id}");
     private async Task LoadAsync()
@@ -73,6 +89,7 @@
         mappings = await db.LabGatewayMappings.AsNoTracking().OrderBy(x => x.DeviceID).ThenBy(x => x.TestCode).ToListAsync();
         parameters = await db.LabTestParameters.AsNoTracking().OrderBy(x => x.ServiceID).ThenBy(x => x.SortOrder).ToListAsync();
         services = await db.Services.AsNoTracking().ToDictionaryAsync(x => x.ID, x => x.Name ?? $"Test #{x.ID}");
+        reportSettings = await db.LabReportSettings.AsNoTracking().ToListAsync();
     }
     private async Task RunAsync(Func<Task> work)
     {
@@ -83,6 +100,17 @@
         catch (Exception) { message = "Gateway setup could not be saved. Check the server logs or contact your administrator."; }
         finally { busy = false; }
     }
+    private Task SaveDepartmentAsync() => RunAsync(async () =>
+    {
+        if (!LabReportRules.Departments.Contains(reportDepartment) || reportService == 0) throw new ArgumentException("Select a test and department.");
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var service = await db.Services.SingleAsync(x => x.ID == reportService);
+        var category = service.CategoryID == null ? null : await db.ServiceCategories.FindAsync(service.CategoryID.Value);
+        if (!DiagnosticTestRouting.IsPathology(service, category)) throw new ArgumentException("Choose a pathology test.");
+        var setting = await db.LabReportSettings.SingleOrDefaultAsync(x => x.ServiceID == reportService);
+        if (setting == null) { setting = new() { ServiceID = reportService }; db.LabReportSettings.Add(setting); }
+        setting.Department = reportDepartment; await db.SaveChangesAsync(); await LoadAsync(); message = "Report department saved.";
+    });
     private Task RegisterAsync() => RunAsync(async () =>
     {
         if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 100) throw new ArgumentException("Enter a gateway name (up to 100 characters).");

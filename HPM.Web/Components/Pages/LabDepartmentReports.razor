@@ -1,0 +1,254 @@
+@page "/diagnostic/department-reports"
+@attribute [Authorize(Roles = RoleNames.Administrator + "," + RoleNames.LabTechnician + "," + RoleNames.Doctor)]
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject AuthenticationStateProvider Authentication
+@inject IJSRuntime JS
+
+@if (!Embedded) { <PageTitle>Department reports | @Branding.HospitalName</PageTitle> }
+<div class="lab-gateway">
+    @if (!Embedded)
+    {
+    <header class="lab-page-heading">
+        <div><h1>Report Preview</h1><p>Biochemistry, Hematology and CLIA print on separate pages.</p></div>
+        <a class="btn btn-secondary" href="@(bill == null ? "/diagnostic/pathology-results" : $"/diagnostic/pathology-results?memoId={bill.ID}")">Back to patient results</a>
+    </header>
+    <PublishDependencyNotice />
+    }
+    @if (message != "") { <div class="alert alert-info" role="status">@message</div> }
+    <fieldset disabled="@busy">
+        @if (!Embedded)
+        {
+        <div class="d-flex gap-2 flex-wrap mb-3">
+            <label>Bill ID<input class="form-control" @bind="query" /></label><button class="btn btn-primary" @onclick="LoadAsync">Search / Refresh</button>
+            <label>Department<select class="form-select" @bind="department" @bind:after="ResetOutput"><option value="All">All departments</option>@foreach (var g in groups.Keys) { <option>@g</option> }</select></label>
+        </div>
+        }
+        @if (bill != null)
+        {
+            @if (!Embedded)
+            {
+            <div id="department-report-review" tabindex="-1" class="d-flex gap-2 mb-3 flex-wrap">
+                <button class="btn btn-secondary" @onclick="PrintDraftAsync">Print draft preview</button>
+                @if (!training)
+                {
+                    <button class="btn btn-primary" @onclick="PrintFinalAsync">Print verified final report(s)</button>
+                    <a class="btn btn-primary" href="@($"/diagnostic/pathology-results?memoId={bill.ID}")">Review / Publish in patient results</a>
+                }
+            </div>
+            <p>Check and publish from the patient's Results page. Final printing requires verified results.</p>
+            }
+            <div id="department-reports-print" class="delta-department-document">
+            @foreach (var group in SelectedGroups())
+            {
+                <section class="lab-department-sheet">
+                <div class="delta-report-sheet @(UsePreprintedPad ? "delta-pad-mode" : "")">
+                    @if (training) { <div class="lab-training-warning">@LabTrainingGuard.Warning</div> }
+                    <table class="delta-paged-report delta-results-table" role="presentation">
+                        <thead class="delta-repeat-header">
+                            <tr><td colspan="4" class="delta-report-header-cell">
+                                @if (!UsePreprintedPad)
+                                {
+                                    <div class="delta-report-header"><div class="delta-hosp-banner">
+                                        @if (!string.IsNullOrWhiteSpace(Branding.LogoData)) { <img src="@Branding.LogoData" alt="Logo" class="delta-hosp-logo" /> }
+                                        <div class="delta-hosp-info">
+                                            <h1 class="delta-hosp-name">@Branding.HospitalName</h1>
+                                            @if (!string.IsNullOrWhiteSpace(Branding.Tagline)) { <p class="delta-hosp-tagline">@Branding.Tagline</p> }
+                                            <p class="delta-hosp-addr">@HospitalAddress()@(string.IsNullOrWhiteSpace(Branding.Hotline) && string.IsNullOrWhiteSpace(Branding.Phone) ? "" : $"  •  Hotline: {(string.IsNullOrWhiteSpace(Branding.Hotline) ? Branding.Phone : Branding.Hotline)}")</p>
+                                        </div>
+                                    </div></div>
+                                }
+                                else { <div class="delta-pad-spacer"></div> }
+                                <div class="delta-barcodes-strip">
+                                    <div class="delta-barcode-left" title="Invoice barcode">@((MarkupString)BarcodeQr.GenerateBarcodeSvg($"D{bill.ID}", 22, true))</div>
+                                    <div class="delta-report-title-wrap"><h2 class="delta-report-title">@group.Key.ToUpperInvariant() REPORT</h2></div>
+                                    <div class="delta-barcode-right" title="Patient ID barcode">@((MarkupString)BarcodeQr.GenerateBarcodeSvg(bill.PatientID ?? bill.ID.ToString(), 22, true))</div>
+                                </div>
+                                @if (!finalOutput) { <div class="delta-department-draft">DRAFT — NOT RELEASED</div> }
+                                else { <span class="visually-hidden">VERIFIED FINAL REPORT</span> }
+                                <div class="delta-patient-box delta-patient-summary">
+                                    <div class="delta-cell"><span class="delta-lbl">Patient Name</span><span class="delta-sep">:</span><strong class="delta-val">@bill.PatientName</strong></div>
+                                    <div class="delta-cell"><span class="delta-lbl">Patient ID</span><span class="delta-sep">:</span><strong class="delta-val">@(bill.PatientID ?? "Walk-in")</strong></div>
+                                    <div class="delta-cell"><span class="delta-lbl">Age / Sex</span><span class="delta-sep">:</span><span class="delta-val">@bill.Age / @bill.Sex</span></div>
+                                    <div class="delta-cell"><span class="delta-lbl">Contact</span><span class="delta-sep">:</span><span class="delta-val">@(bill.Contact ?? "—")</span></div>
+                                    <div class="delta-cell delta-summary-divider"><span class="delta-lbl">Invoice No</span><span class="delta-sep">:</span><strong class="delta-val">D@(bill.ID)</strong></div>
+                                    <div class="delta-cell delta-summary-divider"><span class="delta-lbl">Invoice Date</span><span class="delta-sep">:</span><span class="delta-val">@bill.TransDate.ToString("dd/MM/yyyy hh:mm tt")</span></div>
+                                    <div class="delta-cell"><span class="delta-lbl">Referred By</span><span class="delta-sep">:</span><span class="delta-val">@ReferringDoctor()</span></div>
+                                    <div class="delta-cell"><span class="delta-lbl">Sample ID</span><span class="delta-sep">:</span><span class="delta-val">@(GroupTubeCodes(group.Value) is { Length: > 0 } tubeCodes ? tubeCodes : "—")</span></div>
+                                    <div class="delta-cell delta-summary-divider"><span class="delta-lbl">Collected</span><span class="delta-sep">:</span><span class="delta-val">@SampleTime(group.Value, false)</span></div>
+                                    <div class="delta-cell delta-summary-divider"><span class="delta-lbl">Received</span><span class="delta-sep">:</span><span class="delta-val">@SampleTime(group.Value, true)</span></div>
+                                    <div class="delta-cell delta-summary-wide"><span class="delta-lbl">Investigation</span><span class="delta-sep">:</span><strong class="delta-val">@string.Join(", ", group.Value.Select(Name))</strong></div>
+                                    @if (!string.IsNullOrWhiteSpace(MethodNote)) { <div class="delta-analyzer-note delta-summary-wide">@MethodNote</div> }
+                                </div>
+                            </td></tr>
+                            <tr class="delta-results-column-head"><th style="width:36%">Test</th><th class="text-center" style="width:18%">Result</th><th class="text-center" style="width:14%">Unit</th><th style="width:32%">Reference Value</th></tr>
+                        </thead>
+                        <tbody class="delta-repeat-content">
+                    @foreach (var item in bill.Items.Where(x => group.Value.Contains(x.TestID)))
+                    {
+                        @for (var occurrence = 1; occurrence <= item.Quantity; occurrence++)
+                        {
+                            var result = ForOccurrence(item, occurrence);
+                            @if (parameters.Count(x => x.ServiceID == item.TestID) > 1 || item.Quantity > 1 || bill.Items.Count(x => x.TestID == item.TestID) > 1)
+                            {
+                                <tr class="delta-test-separator-row"><td colspan="4">@Name(item.TestID)
+                                    @if (item.Quantity > 1 || bill.Items.Count(x => x.TestID == item.TestID) > 1)
+                                    { <span> · Sample @occurrence · @string.Join(", ", result.Where(x => x.SpecimenID != null).Select(x => LabTubeCode.Encode(x.SpecimenID!.Value)).Distinct())</span> }
+                                </td></tr>
+                            }
+                            @foreach (var parameter in parameters.Where(x => x.ServiceID == item.TestID).OrderBy(x => x.SortOrder))
+                            {
+                                var matches = result.Where(x => x.ParameterID == parameter.ID || (x.ParameterID == null && x.ParameterName.Trim() == parameter.ParameterName.Trim())).ToList();
+                                var row = matches.Count == 1 ? matches[0] : null;
+                                @if (string.Equals(row?.Flag, "Header", StringComparison.OrdinalIgnoreCase))
+                                { <tr class="delta-group-heading"><td colspan="4">@parameter.ParameterName</td></tr> }
+                                else
+                                {
+                                    <tr class="delta-department-result"><td class="delta-param-name">@parameter.ParameterName</td><td class="text-center delta-val-cell"><b>@(matches.Count > 1 ? "CONFLICT — REVIEW" : row?.ResultValue ?? "PENDING")</b></td><td class="text-center delta-unit-cell">@(row?.Unit ?? parameter.Unit ?? "—")</td><td class="delta-ref-cell"><div style="white-space:pre-line">@(row?.ReferenceRange ?? parameter.ReferenceRange ?? "—")</div></td></tr>
+                                    @if (!string.IsNullOrWhiteSpace(row?.Interpretation)) { <tr class="delta-interpretation-row"><td colspan="4"><small><em>Note: @row.Interpretation</em></small></td></tr> }
+                                }
+                            }
+                        }
+                    }
+                        </tbody>
+                    </table>
+                    <div class="delta-final-footer">
+                        <div class="delta-signatures-row">
+                            <div class="delta-sign-col"><div class="delta-sign-line"></div><div class="delta-sign-name">@(string.IsNullOrWhiteSpace(TechnologistName) ? "Medical Technologist" : TechnologistName)</div><div class="delta-sign-sub">Medical Technologist (Lab)</div><div class="delta-sign-sub">@Branding.HospitalName</div></div>
+                            <div class="delta-sign-col" style="text-align:right">
+                                @if (finalOutput)
+                                {
+                                    @foreach (var verifier in results.Where(x => group.Value.Contains(x.ServiceID) && x.IsVerified).GroupBy(x => x.ReportedBy))
+                                    {
+                                        @if (VerifierSignature(verifier.Key) is { } signature) { <img src="@signature" alt="Consultant Signature" style="max-height:46px;max-width:170px;object-fit:contain;display:block;margin-left:auto;margin-bottom:2px" /> }
+                                        <div class="delta-sign-line" style="margin-left:auto"></div><div class="delta-sign-name">@VerifierName(verifier.Key)</div>
+                                        <div class="delta-sign-sub">@VerifierDegree(verifier.Key)</div><div class="delta-sign-sub">Consultant Pathologist</div>
+                                        @if (VerifierRegistration(verifier.Key) is { Length: > 0 } registration) { <div class="delta-sign-sub">BM&amp;DC Reg. No: @registration</div> }
+                                        <div class="delta-sign-sub">@Branding.HospitalName</div>
+                                    }
+                                }
+                                else { <div class="delta-sign-line" style="margin-left:auto"></div><div class="delta-sign-name">Consultant Pathologist</div><div class="delta-sign-sub">Not verified</div> }
+                            </div>
+                        </div>
+                        <div class="delta-report-footer"><div>Print by &amp; Date: <b>@printedBy</b> on @DateTime.Now.ToString("dd/MM/yyyy hh:mm tt")</div></div>
+                        <PrintDeveloperFooter />
+                    </div>
+                </div>
+                </section>
+            }
+            </div>
+        }
+    </fieldset>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "bill")] public long? BillId { get; set; }
+    [Parameter] public long? PreviewBillId { get; set; }
+    [Parameter] public bool Embedded { get; set; }
+    [Parameter] public bool FinalPreview { get; set; }
+    [Parameter] public bool UsePreprintedPad { get; set; }
+    [Parameter] public string? TechnologistName { get; set; }
+    [Parameter] public string? MethodNote { get; set; }
+    private string query = "", department = "All", message = "";
+    private bool busy, finalOutput, training;
+    private CashMemoDInvestigation? bill;
+    private List<LabTestResult> results = [];
+    private List<LabTestParameter> parameters = [];
+    private List<DoctorsProfile> doctors = [];
+    private List<LabConsultant> consultants = [];
+    private Dictionary<int, string> names = [];
+    private Dictionary<string, int[]> groups = [];
+    private List<LabSpecimen> specimens = [];
+    private List<LabSampleCollection> sampleCollections = [];
+    private string printedBy = "Staff";
+    protected override async Task OnInitializedAsync()
+    {
+        var principal = (await Authentication.GetAuthenticationStateAsync()).User;
+        printedBy = AppUser.GetEffectiveName(principal, "Staff");
+        var requestedBill = PreviewBillId ?? BillId;
+        if (requestedBill != null) { query = requestedBill.ToString()!; await LoadAsync(); }
+    }
+    private async Task RunAsync(Func<Task> action)
+    {
+        if (busy) return; busy = true;
+        try { await action(); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { message = e.Message; }
+        catch { message = "Operation failed. Refresh and check the server log."; }
+        finally { busy = false; }
+    }
+    private Task LoadAsync() => RunAsync(LoadCoreAsync);
+    private async Task LoadCoreAsync()
+    {
+        finalOutput = false;
+        if (!long.TryParse(query.Trim(), out var id)) throw new ArgumentException("Enter the diagnostic bill number.");
+        await using var db = await DbFactory.CreateDbContextAsync();
+        bill = await db.EmergencyMemos.AsNoTracking().Include(x => x.Items).SingleOrDefaultAsync(x => x.ID == id && x.ModuleID == 2)
+            ?? throw new InvalidOperationException("Diagnostic bill not found.");
+        training = await LabTrainingGuard.IsTrainingAsync(db, id);
+        var services = await db.Services.AsNoTracking().ToListAsync();
+        var categories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(x => x.ID);
+        bill.Items = bill.Items.Where(x => services.Any(s => s.ID == x.TestID && DiagnosticTestRouting.IsPathology(s, s.CategoryID == null ? null : categories.GetValueOrDefault(s.CategoryID.Value)))).ToList();
+        names = services.ToDictionary(x => x.ID, x => x.Name ?? $"Test {x.ID}");
+        var settings = await db.LabReportSettings.AsNoTracking().ToDictionaryAsync(x => x.ServiceID, x => x.Department);
+        groups = bill.Items.Select(x => x.TestID).Distinct().GroupBy(x => settings.GetValueOrDefault(x, "Unassigned"))
+            .ToDictionary(x => x.Key, x => x.ToArray());
+        if (department != "All" && !groups.ContainsKey(department)) department = "All";
+        results = await db.LabTestResults.AsNoTracking().Where(x => x.MemoID == id).ToListAsync();
+        specimens = await db.LabSpecimens.AsNoTracking().Where(x => x.MemoID == id).ToListAsync();
+        sampleCollections = await db.LabSampleCollections.AsNoTracking().Where(x => x.MemoID == id).ToListAsync();
+        var ids = bill.Items.Select(x => x.TestID).ToArray();
+        parameters = await db.LabTestParameters.AsNoTracking().Where(x => ids.Contains(x.ServiceID)).ToListAsync();
+        doctors = await db.Doctors.AsNoTracking().ToListAsync();
+        consultants = await db.LabConsultants.AsNoTracking().Where(x => x.Is_Active).ToListAsync();
+        if (FinalPreview)
+        {
+            await LabReportReleaseService.ValidateAsync(db, id, SelectedServices(), true);
+            finalOutput = true;
+        }
+        message = "";
+    }
+    private string Name(int service) => names.GetValueOrDefault(service, $"Test {service}");
+    private void ResetOutput() => finalOutput = false;
+    private string VerifierName(int? id) => id > 0 ? doctors.FirstOrDefault(x => x.ID == id)?.Name ?? "Unknown doctor" : consultants.FirstOrDefault(x => x.ID == -id)?.Name ?? "Unknown consultant";
+    private string? VerifierDegree(int? id) => id > 0 ? doctors.FirstOrDefault(x => x.ID == id)?.Degree : consultants.FirstOrDefault(x => x.ID == -id)?.Degree;
+    private string? VerifierRegistration(int? id) => id < 0 ? consultants.FirstOrDefault(x => x.ID == -id)?.Title2 : null;
+    private string? VerifierSignature(int? id) => id < 0 && consultants.FirstOrDefault(x => x.ID == -id)?.Signature is { Length: > 0 } bytes ? "data:image/png;base64," + Convert.ToBase64String(bytes) : null;
+    private string ReferringDoctor()
+    {
+        var doctor = doctors.FirstOrDefault(x => x.ID == bill?.DoctorID);
+        return doctor == null ? "Self / OPD Doctor" : string.Join(" ", new[] { doctor.Title, doctor.Name, doctor.Degree }.Where(x => !string.IsNullOrWhiteSpace(x)));
+    }
+    private string HospitalAddress()
+    {
+        var address = Branding.Address?.Trim() ?? ""; var city = Branding.CityDistrict?.Trim() ?? "";
+        return string.IsNullOrWhiteSpace(city) || address.Contains(city.Split(',')[0].Trim(), StringComparison.OrdinalIgnoreCase) ? address : string.Join(", ", new[] { address, city }.Where(x => x != ""));
+    }
+    private string GroupTubeCodes(int[] services) => string.Join(", ", results.Where(x => services.Contains(x.ServiceID) && x.SpecimenID != null).Select(x => LabTubeCode.Encode(x.SpecimenID!.Value)).Distinct());
+    private string SampleTime(int[] services, bool received)
+    {
+        var ids = results.Where(x => services.Contains(x.ServiceID)).Select(x => x.SpecimenID).ToArray();
+        var dates = specimens.Where(x => ids.Contains(x.ID)).Select(x => received ? x.ReceivedAt : x.CollectedAt).Where(x => x != null).ToList();
+        if (dates.Count == 0) dates = sampleCollections.Where(x => services.Contains(x.ServiceID)).Select(x => received ? x.ReceivedAt : x.CollectedAt).Where(x => x != null).ToList();
+        return dates.Count == 0 ? "Not recorded" : dates.Min()!.Value.ToString("dd/MM/yyyy hh:mm tt");
+    }
+    private IEnumerable<KeyValuePair<string, int[]>> SelectedGroups() => groups.Where(x => department == "All" || x.Key == department);
+    private int[] SelectedServices() => SelectedGroups().SelectMany(x => x.Value).Distinct().ToArray();
+    private List<LabTestResult> ForOccurrence(CashMemoSubDInvestigation item, int n)
+    {
+        var repeated = bill!.Items.Where(x => x.TestID == item.TestID).Sum(x => x.Quantity) > 1;
+        return results.Where(x => x.ServiceID == item.TestID && ((x.MemoItemID == item.ID && x.Occurrence == n) || (!repeated && x.MemoItemID == null))).ToList();
+    }
+    private Task PrintDraftAsync() => RunAsync(async () =>
+    {
+        finalOutput = false; await InvokeAsync(StateHasChanged);
+        await JS.InvokeVoidAsync("hpm.printElement", "department-reports-print", "Draft laboratory report");
+    });
+    public Task PrintFinalAsync() => RunAsync(async () =>
+    {
+        if (SelectedGroups().Any(x => x.Key == "Unassigned")) throw new InvalidOperationException("Configure report departments first.");
+        await LoadCoreAsync();
+        await using var db = await DbFactory.CreateDbContextAsync();
+        await LabReportReleaseService.ValidateAsync(db, bill!.ID, SelectedServices(), true);
+        finalOutput = true; await InvokeAsync(StateHasChanged);
+        await JS.InvokeVoidAsync("hpm.printElement", "department-reports-print", $"Final laboratory report - {bill.ID}");
+    });
+}

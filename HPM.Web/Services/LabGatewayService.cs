@@ -42,12 +42,12 @@ public sealed class LabGatewayService(IDbContextFactory<HpmDbContext> factory)
         }, IsolationLevel.Serializable, ct);
     }
 
-    public Task<string> ImportAsync(long id, int reviewer, CancellationToken ct = default) =>
+    public Task<string> ImportAsync(long id, int reviewer, CancellationToken ct = default, bool confirmMissingStatus = false) =>
         ResilientTransaction.ExecuteAsync(factory, async db =>
         {
             var row = await db.LabGatewayIncomingResults.SingleAsync(x => x.ID == id, ct);
             if (row.Status is "Imported" or "Rejected") return $"Result already {row.Status.ToLowerInvariant()}.";
-            var error = await CheckAndImportAsync(db, row, ct);
+            var error = await CheckAndImportAsync(db, row, ct, confirmMissingStatus);
             row.Detail = error ?? row.Detail;
             row.Status = error == null ? "Imported" : "Needs attention";
             row.ReviewedAt = DateTime.UtcNow; row.ReviewedBy = reviewer;
@@ -55,10 +55,39 @@ public sealed class LabGatewayService(IDbContextFactory<HpmDbContext> factory)
             return row.Detail;
         }, IsolationLevel.Serializable, ct);
 
-    private static async Task<string?> CheckAndImportAsync(HpmDbContext db, LabGatewayIncomingResult row, CancellationToken ct)
+    private static async Task<string?> CheckAndImportAsync(HpmDbContext db, LabGatewayIncomingResult row, CancellationToken ct, bool confirmMissingStatus)
     {
         if (!await db.LabGatewayClients.AnyAsync(x => x.ID == row.GatewayID && x.Enabled, ct)) return "Gateway is disabled.";
-        if (!LabSampleCode.TryParse(row.SampleID, out var memo, out var service)) return "Unknown sample format. Use the HPM tube barcode SMP-{bill}-{test}.";
+        long memo; int service; LabSpecimen? tube = null; LabSpecimenTest? order = null;
+        LabGatewayMapping? mapping;
+        if (LabTubeCode.TryParse(row.SampleID, out var tubeId))
+        {
+            tube = await db.LabSpecimens.Include(x => x.Tests).SingleOrDefaultAsync(x => x.ID == tubeId, ct);
+            if (tube == null) return "Unknown tube ID. Scan the complete HPM tube barcode.";
+            if (tube.Status != "Received" || !await LabSpecimenService.AncestorsUsableAsync(db, tube, ct))
+                return "Specimen is not received, or it/its parent was rejected or replaced. Review specimen history.";
+            memo = tube.MemoID;
+            if (!await db.EmergencyMemos.AnyAsync(x => x.ID == memo && x.PatientID == tube.PatientID, ct))
+                return "Patient identity on the bill changed after tube allocation. Review the specimen.";
+            var services = tube.Tests.Select(x => x.ServiceID).Distinct().ToArray();
+            var maps = await db.LabGatewayMappings.Where(x => x.GatewayID == row.GatewayID && x.DeviceID == row.DeviceID
+                && x.TestCode == row.TestCode && services.Contains(x.ServiceID)).ToListAsync(ct);
+            var candidates = (from link in tube.Tests join map in maps on link.ServiceID equals map.ServiceID select (link, map)).ToList();
+            if (candidates.Count == 0) return "No machine test mapping exists for this tube's ordered tests.";
+            if (candidates.Count != 1) return "Ambiguous result: more than one ordered test/occurrence matches. Review mapping and specimen assignments; no result was copied.";
+            (order, mapping) = candidates[0]; service = order.ServiceID;
+            if (!await db.EmergencyMemoItems.AnyAsync(x => x.ID == order.MemoItemID && x.MemoID == memo && x.TestID == service && x.Quantity >= order.Occurrence, ct))
+                return "The tube's ordered test occurrence was changed or removed from the bill.";
+        }
+        else
+        {
+            if (!LabSampleCode.TryParse(row.SampleID, out memo, out service)) return "Unknown sample format. Use the HPM numeric tube barcode or a legacy SMP-{bill}-{test} barcode.";
+            if (await db.LabSpecimenTests.AnyAsync(x => x.Specimen!.MemoID == memo && x.ServiceID == service, ct))
+                return "This order now uses unique tube IDs. Legacy barcode is blocked; review the original sample before proceeding.";
+            var legacyItems = await db.EmergencyMemoItems.Where(x => x.MemoID == memo && x.TestID == service).ToListAsync(ct);
+            if (legacyItems.Sum(x => x.Quantity) > 1) return "Legacy barcode is ambiguous for repeated ordered tests. Use a unique tube per occurrence.";
+            mapping = await db.LabGatewayMappings.SingleOrDefaultAsync(x => x.GatewayID == row.GatewayID && x.DeviceID == row.DeviceID && x.TestCode == row.TestCode && x.ServiceID == service, ct);
+        }
         if (!await db.EmergencyMemos.AnyAsync(x => x.ID == memo, ct)
             || !await db.EmergencyMemoItems.AnyAsync(x => x.MemoID == memo && x.TestID == service, ct)) return "Sample does not belong to an existing billed test.";
         if (await db.DiagnosticCashMemoReturnItems.AnyAsync(x => x.CashMemoItem!.MemoID == memo && x.ServiceID == service && x.Return!.Status == "Posted", ct))
@@ -67,18 +96,28 @@ public sealed class LabGatewayService(IDbContextFactory<HpmDbContext> factory)
         if (sample?.CollectedAt == null) return "Sample collection has not been recorded in HPM.";
         if (sample.Status == "Completed" || await db.LabTestResults.AnyAsync(x => x.MemoID == memo && x.ServiceID == service && x.IsVerified, ct))
             return "Report is completed or verified. Use the existing amendment workflow; automatic replacement is blocked.";
-        var mapping = await db.LabGatewayMappings.SingleOrDefaultAsync(x => x.GatewayID == row.GatewayID && x.DeviceID == row.DeviceID && x.TestCode == row.TestCode && x.ServiceID == service, ct);
         if (mapping == null) return "No machine test mapping exists for this ordered test.";
         var parameter = await db.LabTestParameters.SingleOrDefaultAsync(x => x.ID == mapping.ParameterID && x.ServiceID == service, ct);
         if (parameter == null) return "Mapped report parameter no longer exists for this test.";
         if (!string.Equals(row.Unit.Trim(), mapping.ExpectedUnit.Trim(), StringComparison.Ordinal)) return "Analyzer unit differs from the configured mapping. No conversion was performed.";
         if (!string.Equals(parameter.Unit?.Trim() ?? "", mapping.ExpectedUnit.Trim(), StringComparison.Ordinal)) return "Report parameter unit changed. Update the mapping before importing.";
         if (!string.IsNullOrEmpty(row.SourceStatus) && row.SourceStatus != "F") return "Analyzer result is not final (F). Review or wait for a final result.";
-        var existing = await db.LabTestResults.Where(x => x.MemoID == memo && x.ServiceID == service && x.ParameterName == parameter.ParameterName).ToListAsync(ct);
+        if (tube != null && string.IsNullOrEmpty(row.SourceStatus) && !confirmMissingStatus)
+            return "Analyzer did not supply final status. Confirm result suitability on the analyzer and explicitly acknowledge review before importing.";
+        var existing = await db.LabTestResults.Where(x => x.MemoID == memo && x.ServiceID == service
+            && (x.ParameterID == parameter.ID || (x.ParameterID == null && x.ParameterName == parameter.ParameterName))).ToListAsync(ct);
+        if (order != null)
+        {
+            if (existing.Any(x => x.MemoItemID == null && !string.IsNullOrWhiteSpace(x.ResultValue)))
+                return "An existing legacy result has no order occurrence. Reconcile it before importing tube results.";
+            existing = existing.Where(x => x.MemoItemID == null || (x.MemoItemID == order.MemoItemID && x.Occurrence == order.Occurrence)).ToList();
+        }
         if (existing.Count > 1 || existing.Any(x => !string.IsNullOrWhiteSpace(x.ResultValue))) return "A result already exists for this parameter. Review the rerun manually; existing values were preserved.";
         var result = existing.SingleOrDefault() ?? new LabTestResult { MemoID = memo, ServiceID = service, ParameterName = parameter.ParameterName };
         if (result.ID == 0) db.LabTestResults.Add(result);
         result.ResultValue = row.Value;
+        result.ParameterID = parameter.ID; result.ParameterName = parameter.ParameterName;
+        result.SpecimenID = tube?.ID; result.MemoItemID = order?.MemoItemID; result.Occurrence = order?.Occurrence;
         result.Unit = parameter.Unit; result.ReferenceRange = parameter.ReferenceRange;
         result.Flag = row.Flag.Split('^')[0].Trim().ToUpperInvariant() switch
         {
@@ -89,7 +128,9 @@ public sealed class LabGatewayService(IDbContextFactory<HpmDbContext> factory)
         };
         result.IsVerified = false; result.ReportedAt = null; result.ReportedBy = null;
         row.MemoID = memo; row.ServiceID = service;
+        row.SpecimenID = tube?.ID;
         row.Detail = $"Imported as unverified: {parameter.ParameterName}. Review in Pathology Results before verification.";
+        if (tube != null && string.IsNullOrEmpty(row.SourceStatus)) row.Detail += " Missing analyzer final status explicitly reviewed.";
         sample.Status = "InProcess";
         return null;
     }

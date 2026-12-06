@@ -31,8 +31,9 @@ public sealed class HospitalLicensingTests
     {
         var core = new HashSet<string>(StringComparer.Ordinal)
         {
-            "AccessDenied", "AppOwnerDashboard", "AppOwnerInvoice", "AuditLogs", "ChangePassword", "ClinicalMasters",
-            "DoctorsMaster", "Error", "Home", "HospitalSettings", "LegacyModule", "Login",
+            // Bulk uploads select their licensed module from the type query parameter (ForPath).
+            "AccessDenied", "AppOwnerDashboard", "AppOwnerInvoice", "AuditLogs", "BulkDataUpload", "ChangePassword", "ClinicalMasters",
+            "DoctorsMaster", "Error", "Home", "HospitalSettings", "LegacyModule", "Login", "RolePermissionsAdmin",
             "PatientPortal", "PatientPortalDocument", "PatientPortalLogin", "PublicLabReport", "ServiceMasters", "Setup", "UserAdmin"
         };
         var uncovered = typeof(HpmDbContext).Assembly.GetTypes()

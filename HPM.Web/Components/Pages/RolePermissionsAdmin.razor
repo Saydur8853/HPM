@@ -1,0 +1,312 @@
+@page "/admin/role-permissions"
+@attribute [Authorize(Roles = RoleNames.Administrator)]
+@using System.Security.Claims
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject HospitalLicenseService Licenses
+@inject AuthenticationStateProvider AuthStateProvider
+@inject IJSRuntime JS
+
+<PageTitle>@L("Role Permissions", "রোল পারমিশন") | @Branding.HospitalName</PageTitle>
+
+<div class="rp-page">
+    <header class="rp-head">
+        <div>
+            <h1>@L("Role Permissions", "রোল পারমিশন")</h1>
+            <p>@L("Pick a role on the left, then switch pages on or off for it.", "বাঁ দিক থেকে একটা রোল বাছুন, তারপর ডান দিকে কোন পেজ খোলা থাকবে তা সুইচ দিয়ে ঠিক করুন।")</p>
+        </div>
+        <a class="rp-link" href="/admin/users">@L("Users & Roles", "Users & Roles") →</a>
+    </header>
+
+    @if (!string.IsNullOrEmpty(message))
+    {
+        <div class="rp-msg @(messageOk ? "ok" : "bad")" role="status">@message</div>
+    }
+
+    @if (loading)
+    {
+        <div class="rp-empty">@L("Loading…", "লোড হচ্ছে…")</div>
+    }
+    else if (roles.Count == 0)
+    {
+        <div class="rp-empty">@L("No staff roles are available for this hospital's licence.", "এই হাসপাতালের লাইসেন্সে কোনো স্টাফ রোল নেই।")</div>
+    }
+    else
+    {
+        <div class="rp-layout">
+            <aside class="rp-side">
+                <nav class="rp-roles" aria-label="@L("Roles", "রোল")">
+                    <div class="rp-side-title">@L("Roles", "রোল")</div>
+                    @foreach (var r in roles)
+                    {
+                        var count = r == selectedRole ? working.Count(x => x.Value) : AllowedCount(r);
+                        var changed = pages.Any(p => RolePermissions.Override(r, p.Key) is not null);
+                        <button type="button" class="rp-role-btn @(r == selectedRole ? "active" : "")" @onclick="() => SelectRoleAsync(r)" disabled="@saving" aria-pressed="@(r == selectedRole)">
+                            <span class="rp-role-name">@RoleLabel(r)</span>
+                            @if (changed)
+                            {
+                                <span class="rp-role-dot" title="@L("Changed from default", "Default থেকে বদলানো")"></span>
+                            }
+                            <span class="rp-role-count">@count</span>
+                        </button>
+                    }
+                </nav>
+                <div class="rp-note">
+                    <div class="rp-side-title">@L("Good to know", "জেনে রাখুন")</div>
+                    <ul>
+                        <li>@L("Administrator always has full access. Users & Roles, Role Permissions, Hospital Settings and Audit stay Administrator-only.", "Administrator সবসময় সব পায়। Users & Roles, Role Permissions, Hospital Settings ও Audit শুধু Administrator-এর।")</li>
+                        <li>@L("Changes apply the next time a staff member opens a page. A closed page stays closed even if its link is typed in.", "স্টাফ পরের বার পেজ খুললেই পরিবর্তন কাজ করবে। বন্ধ পেজ লিংক টাইপ করেও খোলা যাবে না।")</li>
+                        <li>@L("Some buttons inside a page still need their own role, e.g. discount approval needs Authorizer.", "পেজের ভেতরের কিছু বোতাম আগের মতো নিজের রোল চায়, যেমন ডিসকাউন্ট অনুমোদনে Authorizer লাগে।")</li>
+                    </ul>
+                </div>
+            </aside>
+
+            <section class="rp-main">
+                <div class="rp-summary">
+                    <div class="rp-summary-text">
+                        <h2>@RoleLabel(selectedRole)</h2>
+                        <div class="rp-meter" aria-hidden="true"><span style="width:@MeterWidth"></span></div>
+                        <span class="rp-count"><b>@AllowedNow</b> @L("of", "/") @pages.Count @L("pages open", "টি পেজ খোলা")</span>
+                    </div>
+                    <div class="rp-summary-tools">
+                        <input class="rp-search" type="search" placeholder="@L("Search page…", "পেজ খুঁজুন…")" @bind="search" @bind:event="oninput" aria-label="@L("Search page", "পেজ খুঁজুন")" />
+                        <button type="button" class="rp-btn" @onclick="ResetToDefaultAsync" disabled="@(saving || !HasOverrides)"
+                                title="@L("Remove every change for this role and use the built-in access again", "এই রোলের সব পরিবর্তন মুছে আগের মূল অবস্থায় ফেরত")">
+                            @L("Reset to default", "Default-এ ফেরত")
+                        </button>
+                    </div>
+                </div>
+
+                <div class="rp-groups">
+                    @foreach (var group in VisibleGroups)
+                    {
+                        var allowedInGroup = group.Count(p => working[p.Key]);
+                        var total = group.Count();
+                        <section class="rp-card">
+                            <header>
+                                <h3>@group.Key</h3>
+                                <span class="rp-gcount @(allowedInGroup == 0 ? "none" : allowedInGroup == total ? "all" : "")">@allowedInGroup/@total</span>
+                                <span class="rp-spacer"></span>
+                                <button type="button" class="rp-mini" @onclick="() => SetGroup(group, true)" disabled="@(saving || allowedInGroup == total)">@L("All on", "সব খোলা")</button>
+                                <button type="button" class="rp-mini" @onclick="() => SetGroup(group, false)" disabled="@(saving || allowedInGroup == 0)">@L("All off", "সব বন্ধ")</button>
+                            </header>
+                            @foreach (var pg in group)
+                            {
+                                var on = working[pg.Key];
+                                var isDefault = DefaultFor(pg);
+                                var pending = on != saved[pg.Key];
+                                <label class="rp-row @(on ? "on" : "") @(pending ? "pending" : "")" title="@($"{pg.Route} · {L("Default", "Default")}: {(isDefault ? L("open", "খোলা") : L("closed", "বন্ধ"))}")">
+                                    <span class="rp-label">@pg.Label<small>@pg.Route</small></span>
+                                    @if (pending)
+                                    {
+                                        <span class="rp-tag pending">@L("Unsaved", "সেভ হয়নি")</span>
+                                    }
+                                    else if (on != isDefault)
+                                    {
+                                        <span class="rp-tag custom">@L("Changed", "পরিবর্তিত")</span>
+                                    }
+                                    <input type="checkbox" role="switch" class="rp-switch" checked="@on" disabled="@saving" @onchange="e => Toggle(pg, e.Value is true)" aria-label="@pg.Label" />
+                                </label>
+                            }
+                        </section>
+                    }
+                    @if (!VisibleGroups.Any())
+                    {
+                        <div class="rp-empty">@L("No page matches the search.", "খোঁজার সাথে কোনো পেজ মেলেনি।")</div>
+                    }
+                </div>
+            </section>
+        </div>
+
+        @if (Dirty || saving)
+        {
+            <div class="rp-savebar" role="region" aria-label="@L("Unsaved changes", "সেভ না করা পরিবর্তন")">
+                <span class="rp-savebar-text"><b>@PendingCount</b> @L("unsaved change(s) for", "টি পরিবর্তন সেভ হয়নি —") @RoleLabel(selectedRole)</span>
+                <button type="button" class="rp-btn" @onclick="UndoChanges" disabled="@saving">@L("Undo", "বাতিল")</button>
+                <button type="button" class="rp-btn primary" @onclick="SaveAsync" disabled="@saving">@(saving ? L("Saving…", "সেভ হচ্ছে…") : L("Save changes", "সেভ করুন"))</button>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    private bool loading = true, saving, messageOk;
+    private string message = string.Empty, search = string.Empty, selectedRole = string.Empty;
+    private List<string> roles = [];
+    private List<PermissionPage> pages = [];
+    private Dictionary<string, bool> saved = new(), working = new();
+    private ClaimsPrincipal user = new();
+
+    private string L(string en, string bn) => I18n.IsBangla ? bn : en;
+    private bool DefaultFor(PermissionPage page) => page.DefaultRoles.Contains(selectedRole);
+    private int PendingCount => working.Count(x => saved[x.Key] != x.Value);
+    private bool Dirty => PendingCount > 0;
+    private int AllowedNow => working.Count(x => x.Value);
+    private string MeterWidth => pages.Count == 0 ? "0%" : $"{AllowedNow * 100 / pages.Count}%";
+    private int AllowedCount(string role) => pages.Count(p => RolePermissions.RoleAllowed(role, p, p.DefaultRoles));
+
+    // "LabTechnician" -> "Lab Technician", "IPDOperator" -> "IPD Operator"
+    private static string RoleLabel(string role) =>
+        System.Text.RegularExpressions.Regex.Replace(role, "(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ");
+
+    private bool HasOverrides => pages.Any(p => RolePermissions.Override(selectedRole, p.Key) is not null);
+
+    private IEnumerable<IGrouping<string, PermissionPage>> VisibleGroups => pages
+        .Where(p => string.IsNullOrWhiteSpace(search)
+            || p.Label.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)
+            || p.Route.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)
+            || p.Group.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase))
+        .GroupBy(p => p.Group);
+
+    protected override async Task OnInitializedAsync()
+    {
+        user = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        try
+        {
+            // Make sure the screen shows what is really stored, not an older copy.
+            await RolePermissions.ReloadAsync(DbFactory);
+            var enabled = await Licenses.EnabledModulesAsync();
+            roles = PagePermissionCatalog.EditableRoles.Where(r => HospitalLicenseService.StaffRoleAvailable(r, enabled)).ToList();
+            foreach (var page in PagePermissionCatalog.All)
+                if (await Licenses.CanOpenAsync(user, page.PageType)) pages.Add(page);
+            selectedRole = roles.Contains(RoleNames.Reception) ? RoleNames.Reception : roles.FirstOrDefault() ?? string.Empty;
+            LoadRole();
+        }
+        catch (Exception ex)
+        {
+            Fail(L("Could not load role permissions: ", "রোল পারমিশন লোড করা যায়নি: ") + ex.Message);
+        }
+        loading = false;
+    }
+
+    private void LoadRole()
+    {
+        saved = pages.ToDictionary(p => p.Key, p => RolePermissions.RoleAllowed(selectedRole, p, p.DefaultRoles));
+        working = new Dictionary<string, bool>(saved);
+    }
+
+    private async Task SelectRoleAsync(string next)
+    {
+        if (next == selectedRole || saving) return;
+        if (Dirty && !await JS.InvokeAsync<bool>("confirm", L("You have unsaved changes for this role. Discard them?", "এই রোলের পরিবর্তন সেভ করা হয়নি। বাদ দিয়ে অন্য রোলে যাবেন?"))) return;
+        selectedRole = next;
+        message = string.Empty;
+        LoadRole();
+    }
+
+    private void Toggle(PermissionPage page, bool on)
+    {
+        working[page.Key] = on;
+        message = string.Empty;
+    }
+
+    private void SetGroup(IEnumerable<PermissionPage> group, bool on)
+    {
+        foreach (var page in group) working[page.Key] = on;
+        message = string.Empty;
+    }
+
+    private void UndoChanges()
+    {
+        working = new Dictionary<string, bool>(saved);
+        message = string.Empty;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (!Dirty || saving) return;
+        saving = true;
+        try
+        {
+            var actor = ActorName();
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var existing = await db.RolePageAccesses.Where(x => x.RoleName == selectedRole).ToDictionaryAsync(x => x.PageKey);
+            var opened = new List<string>();
+            var closed = new List<string>();
+            foreach (var page in pages)
+            {
+                var want = working[page.Key];
+                if (want != saved[page.Key]) (want ? opened : closed).Add(page.Label);
+                existing.TryGetValue(page.Key, out var row);
+                if (want == DefaultFor(page))
+                {
+                    if (row is not null) db.RolePageAccesses.Remove(row); // back to the default: no override needed
+                }
+                else if (row is null)
+                {
+                    db.RolePageAccesses.Add(new RolePageAccess { RoleName = selectedRole, PageKey = page.Key, IsAllowed = want, UpdatedAt = DateTime.UtcNow, UpdatedBy = actor });
+                }
+                else if (row.IsAllowed != want)
+                {
+                    row.IsAllowed = want;
+                    row.UpdatedAt = DateTime.UtcNow;
+                    row.UpdatedBy = actor;
+                }
+            }
+            AddSummaryAudit(db, actor, "Update", $"Opened: {Join(opened)}; Closed: {Join(closed)}");
+            await db.SaveChangesAsync();
+            await RolePermissions.ReloadAsync(DbFactory);
+            LoadRole();
+            Ok(L($"Saved. {selectedRole}: {opened.Count} page(s) opened, {closed.Count} page(s) closed.", $"সেভ হয়েছে। {selectedRole}: {opened.Count}টি পেজ খোলা হয়েছে, {closed.Count}টি পেজ বন্ধ হয়েছে।"));
+        }
+        catch (Exception ex)
+        {
+            Fail(L("Could not save: ", "সেভ করা যায়নি: ") + ex.Message);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task ResetToDefaultAsync()
+    {
+        if (saving || !HasOverrides) return;
+        if (!await JS.InvokeAsync<bool>("confirm", L($"Remove every change for {selectedRole} and go back to the built-in access?", $"{selectedRole}-এর সব পরিবর্তন মুছে মূল (default) অবস্থায় ফেরত যাবে?"))) return;
+        saving = true;
+        try
+        {
+            var actor = ActorName();
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var rows = await db.RolePageAccesses.Where(x => x.RoleName == selectedRole).ToListAsync();
+            db.RolePageAccesses.RemoveRange(rows);
+            AddSummaryAudit(db, actor, "Reset", $"Reset to default; removed {rows.Count} change(s)");
+            await db.SaveChangesAsync();
+            await RolePermissions.ReloadAsync(DbFactory);
+            LoadRole();
+            Ok(L($"{selectedRole} is back to the default access.", $"{selectedRole} আবার মূল (default) অবস্থায় ফিরেছে।"));
+        }
+        catch (Exception ex)
+        {
+            Fail(L("Could not reset: ", "ফেরত নেওয়া যায়নি: ") + ex.Message);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private void AddSummaryAudit(HpmDbContext db, string actor, string action, string detail)
+    {
+        var text = $"Role={selectedRole}; {detail}";
+        db.AuditLogs.Add(new AuditLog
+        {
+            UserID = int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null,
+            UserName = actor,
+            Action = action,
+            EntityName = "RolePermissions",
+            EntityID = selectedRole,
+            ChangedFields = text.Length > 2000 ? text[..2000] : text,
+            EventTime = DateTime.UtcNow
+        });
+    }
+
+    private string ActorName()
+    {
+        var name = user.Identity?.Name ?? "system";
+        return name.Length > 100 ? name[..100] : name;
+    }
+
+    private static string Join(List<string> items) => items.Count == 0 ? "-" : string.Join(", ", items);
+    private void Ok(string text) { message = text; messageOk = true; }
+    private void Fail(string text) { message = text; messageOk = false; }
+}
