@@ -1690,3 +1690,15 @@ document.addEventListener('keydown', function (e) {
     var backdrop = document.querySelector('.phx-scrim, .legacy-menu-backdrop, .header-backoffice-backdrop, .header-settings-backdrop, .user-dropdown-backdrop');
     if (backdrop) { backdrop.click(); e.preventDefault(); }
 });
+// Interactive public booking forms need a token and its browser cookie together.
+window.hpmPublicBookingToken = async function () {
+    const response = await fetch('/book-appointment/token', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Accept': 'application/json' }
+    });
+    if (!response.ok) throw new Error('Could not initialize appointment form');
+    const data = await response.json();
+    if (!data.requestToken) throw new Error('Appointment form token is missing');
+    return data.requestToken;
+};

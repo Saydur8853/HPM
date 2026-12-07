@@ -1938,6 +1938,10 @@ namespace HPM.Web.Data.Migrations
 
             modelBuilder.Entity("HPM.Web.Data.Entities.DoctorAppointment", b =>
                 {
+                      b.Property<string>("Address")
+                          .HasMaxLength(500)
+                          .HasColumnType("nvarchar(500)");
+
                     b.Property<int>("ID")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int");

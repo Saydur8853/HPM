@@ -1,0 +1,269 @@
+@page "/book-appointment"
+@attribute [AllowAnonymous]
+@layout Layout.LoginLayout
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject Microsoft.AspNetCore.DataProtection.IDataProtectionProvider Protection
+@inject ILogger<BookAppointment> Logger
+@inject IJSRuntime JS
+@implements IDisposable
+
+<PageTitle>@I18n.T("Book Appointment") | @Branding.HospitalName</PageTitle>
+<div class="public-booking">
+    <header class="booking-header">
+        <a class="hospital-brand" href="/login">
+            @if (!string.IsNullOrWhiteSpace(Branding.LogoData)) { <img src="@Branding.LogoData" alt="" /> }
+            <span><strong>@Branding.HospitalName</strong><small>@I18n.T("Online appointment booking")</small></span>
+        </a>
+        <div class="header-actions"><HPM.Web.Components.Layout.LanguageSwitcher /><a href="/patient/login">@I18n.T("Patient Login")</a></div>
+    </header>
+    <main class="booking-content">
+        <div class="booking-intro"><h1>@I18n.T("Find your doctor")</h1><p>@I18n.T("Browse profiles and choose a doctor to book your appointment.")</p></div>
+        @if (receipt is not null)
+        {
+            <section class="booking-card confirmation" role="status">
+                <span class="success-mark" aria-hidden="true">✓</span><h2>@I18n.T("Appointment booked")</h2>
+                <p>@I18n.T("Keep this reference and show it at reception.")</p>
+                <dl><div><dt>@I18n.T("Booking reference")</dt><dd>#@receipt.Reference</dd></div><div><dt>@I18n.T("Serial")</dt><dd>@receipt.Serial.ToString("00")</dd></div><div><dt>@I18n.T("Doctor")</dt><dd>@receipt.Doctor</dd></div><div><dt>@I18n.T("Date")</dt><dd>@receipt.Date.ToString("dd MMM yyyy")</dd></div></dl>
+                <p class="muted">@I18n.T("Please contact reception to confirm your arrival time. Serial order may change for emergencies.")</p>
+                <div class="confirmation-actions"><button type="button" @onclick="PrintAsync">@I18n.T("Print confirmation")</button><a href="/book-appointment">@I18n.T("Book another appointment")</a></div>
+            </section>
+        }
+        else
+        {
+            @if (ErrorMessage is { } error) { <div class="booking-error" role="alert">@I18n.T(error)</div> }
+            @if (SelectedDoctor is { } selected)
+            {
+                <button type="button" class="directory-back" @onclick="BackToDoctors">← @I18n.T("All doctors")</button>
+                <form method="post" action="/book-appointment/submit" class="booking-grid">
+                    <input type="hidden" name="__RequestVerificationToken" value="@bookingToken" />
+                    <input type="hidden" name="DoctorId" value="@selected.ID" />
+                    <div class="booking-honeypot" aria-hidden="true"><label for="booking-company">Company website</label><input id="booking-company" name="CompanyWebsite" tabindex="-1" autocomplete="off" /></div>
+                    <section class="booking-card doctor-step">
+                        <p class="section-label">@I18n.T("Your doctor")</p>
+                        <div class="doctor-avatar selected-avatar" aria-hidden="true">@Initials(selected)</div>
+                        <h2 class="selected-doctor-name" tabindex="-1" @ref="bookingHeading">@DoctorNameFormatter.FormatFullName(selected.Title, selected.Name)</h2>
+                        <span class="department-tag">@DepartmentName(selected)</span>
+                        @if (!string.IsNullOrWhiteSpace(selected.Degree)) { <p class="degree">@selected.Degree</p> }
+                        <dl class="doctor-facts">
+                            <div class="consultation-fact"><dt>@I18n.T("Consultation time")</dt><dd>@(string.IsNullOrWhiteSpace(selected.ConsultationTime) ? I18n.T("Call reception for time") : selected.ConsultationTime)</dd></div>
+                            <div class="consultation-fact fee-fact"><dt>@I18n.T("Consultation fee")</dt><dd>@(selected.ConsultationFee is > 0 ? $"৳{selected.ConsultationFee.Value:N0}" : I18n.T("Call reception for fee"))</dd></div>
+                            <div><dt>@I18n.T("Off days")</dt><dd>@Appointments.GetDoctorOffDaysDisplay(selected)</dd></div>
+                            @if (!string.IsNullOrWhiteSpace(selected.Room)) { <div><dt>@I18n.T("Room")</dt><dd>@selected.Room</dd></div> }
+                        </dl>
+                        @if (string.IsNullOrWhiteSpace(selected.ConsultationTime) || selected.ConsultationFee is not > 0)
+                        {
+                            <div class="reception-contact"><span>@I18n.T("Confirm time and fee with reception.")</span>@ReceptionLink()</div>
+                        }
+                        <h3 class="date-title" id="booking-date-label">@I18n.T("Appointment date") <span class="required">*</span></h3>
+                        <input id="booking-date" name="Date" type="hidden" value="@date.ToString("yyyy-MM-dd")" />
+                        <div class="appointment-calendar" role="group" aria-labelledby="booking-date-label">
+                            <div class="calendar-header">
+                                <button type="button" aria-label="@I18n.T("Previous month")" disabled="@(calendarMonth <= FirstBookingMonth)" @onclick="() => MoveMonth(-1)">&#8249;</button>
+                                <strong aria-live="polite">@I18n.T(calendarMonth.ToString("MMMM", System.Globalization.CultureInfo.InvariantCulture)) @calendarMonth.Year</strong>
+                                <button type="button" aria-label="@I18n.T("Next month")" disabled="@(calendarMonth.AddMonths(1) > LastBookingDate)" @onclick="() => MoveMonth(1)">&#8250;</button>
+                            </div>
+                            <div class="calendar-days">
+                                @foreach (var dayName in WeekdayNames) { <span class="weekday">@I18n.T(dayName)</span> }
+                                @for (var blank = 0; blank < (int)calendarMonth.DayOfWeek; blank++) { <span aria-hidden="true"></span> }
+                                @for (var day = 1; day <= DateTime.DaysInMonth(calendarMonth.Year, calendarMonth.Month); day++)
+                                {
+                                    var candidate = calendarMonth.AddDays(day - 1);
+                                    var isOff = Appointments.IsDoctorOffDay(selected, candidate);
+                                    var disabled = candidate < PublicAppointmentBooking.Today || candidate > LastBookingDate || isOff;
+                                    <button type="button" class="calendar-day @(candidate == date ? "chosen" : "")" disabled="@disabled" aria-pressed="@(candidate == date)" aria-label="@(DateLabel(candidate) + (isOff ? ", " + I18n.T("Off day") : ""))" @onclick="() => date = candidate">@day</button>
+                                }
+                            </div>
+                        </div>
+                        <p class="selected-date" role="status">@I18n.T("Selected date"): <strong>@DateLabel(date)</strong></p>
+                        @if (Appointments.IsDoctorOffDay(selected, date)) { <p class="date-warning" role="status">@I18n.T("The doctor is off on this day. Please choose another date.")</p> }
+                        <p class="field-help">@I18n.T("Choose a date according to the doctor's schedule. Off days are disabled.")</p>
+                        <div class="visit-time"><span>@I18n.T("Consultation time for this visit")</span><strong>@(string.IsNullOrWhiteSpace(selected.ConsultationTime) ? I18n.T("Call reception for time") : selected.ConsultationTime)</strong></div>
+                    </section>
+                    <section class="booking-card patient-step">
+                        <h2>@I18n.T("Patient details")</h2>
+                        <label for="booking-name">@I18n.T("Patient Name") <span class="required">*</span></label>
+                        <input id="booking-name" name="Name" autocomplete="name" minlength="2" maxlength="100" placeholder="@I18n.T("Enter patient full name")" required />
+                        <label for="booking-phone">@I18n.T("Mobile number") <span class="required">*</span></label>
+                        <input id="booking-phone" name="Phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" placeholder="01XXXXXXXXX" required />
+                        <div class="patient-fields"><div><label for="booking-age">@I18n.T("Age (years, optional)")</label><input id="booking-age" name="Age" type="number" min="0" max="130" step="1" /></div><div><label for="booking-sex">@I18n.T("Sex (optional)")</label><select id="booking-sex" name="Sex"><option value="">@I18n.T("Select")</option><option value="Male">@I18n.T("Male")</option><option value="Female">@I18n.T("Female")</option><option value="Other">@I18n.T("Other")</option></select></div></div>
+                        <label for="booking-address">@I18n.T("Address (optional)")</label>
+                        <textarea id="booking-address" name="Address" autocomplete="street-address" rows="3" maxlength="500" placeholder="@I18n.T("Enter patient address")"></textarea>
+                        <p class="booking-note">@I18n.T("Your details will be shared with hospital reception to arrange your appointment.")</p>
+                        <button type="submit" disabled="@(string.IsNullOrWhiteSpace(bookingToken) || Appointments.IsDoctorOffDay(selected, date))">@I18n.T("Book Appointment") <span aria-hidden="true">→</span></button>
+                        @if (tokenFailed) { <p class="date-warning" role="alert">@I18n.T("Your form has expired. Please try again.") <button type="button" class="directory-back" @onclick="RetryBookingToken">@I18n.T("Try again")</button></p> }
+                    </section>
+                </form>
+            }
+            else
+            {
+                <section class="directory-filters" aria-label="@I18n.T("Filter doctors")">
+                    <div><label for="booking-doctor-search">@I18n.T("Search doctor")</label><input id="booking-doctor-search" type="search" maxlength="100" @bind="doctorSearch" @bind:event="oninput" @bind:after="FilterChangedAsync" placeholder="@I18n.T("Search by doctor name or degree")" /></div>
+                    <div><label for="booking-department">@I18n.T("Department")</label><select id="booking-department" @bind="departmentId" @bind:after="FilterChangedAsync"><option value="0">@I18n.T("All departments")</option>@foreach (var department in departments) { <option value="@department.Key">@department.Value</option> }</select></div>
+                </section>
+                <div class="directory-heading"><h2 tabindex="-1" @ref="directoryHeading">@I18n.T("Doctors")</h2><span role="status">@totalCount @I18n.T("doctors found")</span></div>
+                @if (loading) { <p class="booking-card" role="status">@I18n.T("Loading doctors...")</p> }
+                else if (loadFailed) { <section class="booking-card"><p>@I18n.T("Online booking is currently unavailable")</p><button type="button" @onclick="RetryAsync">@I18n.T("Try again")</button></section> }
+                else if (doctors.Count == 0) { <section class="booking-card empty-results"><h3>@I18n.T("No matching doctors")</h3><p>@I18n.T("Try another name or department.")</p><button type="button" @onclick="ClearFiltersAsync">@I18n.T("Clear filters")</button></section> }
+                else
+                {
+                    <div class="doctor-directory" aria-busy="@loading">
+                        @foreach (var doctor in doctors)
+                        {
+                            <article class="profile-card" @key="doctor.ID">
+                                <div class="doctor-avatar" aria-hidden="true">@Initials(doctor)</div>
+                                <span class="department-tag">@DepartmentName(doctor)</span>
+                                <h3>@DoctorNameFormatter.FormatFullName(doctor.Title, doctor.Name)</h3>
+                                <p class="degree">@(string.IsNullOrWhiteSpace(doctor.Degree) ? I18n.T("Consultant Doctor") : doctor.Degree)</p>
+                                <button type="button" class="profile-book" @onclick="() => SelectDoctor(doctor)">@I18n.T("Book Appointment") <span aria-hidden="true">→</span></button>
+                            </article>
+                        }
+                    </div>
+                    @if (TotalPages > 1)
+                    {
+                        <nav class="directory-pagination" aria-label="@I18n.T("Doctor pages")">
+                            <button type="button" disabled="@(pageNumber == 1)" @onclick="() => ChangePageAsync(pageNumber - 1)">← @I18n.T("Previous")</button>
+                            @foreach (var number in PageNumbers)
+                            {
+                                var target = number;
+                                <button type="button" class="page-number @(target == pageNumber ? "current" : "")" aria-current="@(target == pageNumber ? "page" : null)" @onclick="() => ChangePageAsync(target)">@target</button>
+                            }
+                            <button type="button" disabled="@(pageNumber == TotalPages)" @onclick="() => ChangePageAsync(pageNumber + 1)">@I18n.T("Next") →</button>
+                        </nav>
+                        <p class="page-summary">@I18n.T("Page") @pageNumber @I18n.T("of") @TotalPages</p>
+                    }
+                }
+            }
+        }
+        <aside class="booking-support"><span>@I18n.T("Need help? Contact reception.")</span>@ReceptionLink()</aside>
+    </main>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "error")] public string? Error { get; set; }
+    [SupplyParameterFromQuery(Name = "receipt")] public string? ReceiptToken { get; set; }
+    [SupplyParameterFromQuery(Name = "doctor")] public int? RequestedDoctor { get; set; }
+    private const int PageSize = 12;
+    private List<DoctorsProfile> doctors = [];
+    private Dictionary<int, string> departments = [];
+    private int departmentId, totalCount, pageNumber = 1;
+    private string doctorSearch = "";
+    private DateTime date = PublicAppointmentBooking.Today;
+    private DateTime calendarMonth = new(PublicAppointmentBooking.Today.Year, PublicAppointmentBooking.Today.Month, 1);
+    private static readonly string[] WeekdayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    private static DateTime FirstBookingMonth => new(PublicAppointmentBooking.Today.Year, PublicAppointmentBooking.Today.Month, 1);
+    private static DateTime LastBookingDate => PublicAppointmentBooking.Today.AddDays(90);
+    private string DateLabel(DateTime value) => $"{I18n.T(value.DayOfWeek.ToString())}, {value:dd MMM yyyy}";
+    private void MoveMonth(int direction)
+    {
+        var next = calendarMonth.AddMonths(direction);
+        if (next >= FirstBookingMonth && next <= LastBookingDate) calendarMonth = next;
+    }
+    private void InitializeDoctorDate(DoctorsProfile doctor)
+    {
+        date = PublicAppointmentBooking.Today;
+        for (var offset = 0; offset <= 90; offset++)
+        {
+            var candidate = PublicAppointmentBooking.Today.AddDays(offset);
+            if (!Appointments.IsDoctorOffDay(doctor, candidate)) { date = candidate; break; }
+        }
+        calendarMonth = new DateTime(date.Year, date.Month, 1);
+    }
+    private bool loading = true, loadFailed, disposed, focusBooking, focusDirectory, tokenLoading, tokenFailed;
+    private string? bookingToken;
+    private CancellationTokenSource? pageCancellation;
+    private PublicBookingReceipt? receipt;
+    private DoctorsProfile? SelectedDoctor;
+    private int? appliedRequestedDoctor;
+    private ElementReference bookingHeading, directoryHeading;
+    private int TotalPages => Math.Max(1, (totalCount + PageSize - 1) / PageSize);
+    private IEnumerable<int> PageNumbers => Enumerable.Range(Math.Max(1, Math.Min(pageNumber - 2, TotalPages - 4)), Math.Min(5, TotalPages));
+    private string DepartmentName(DoctorsProfile doctor) => doctor.Department.HasValue && departments.TryGetValue(doctor.Department.Value, out var name) ? name : I18n.T("General consultation");
+    private static string Initials(DoctorsProfile doctor) => string.Concat(DoctorNameFormatter.Sanitize(doctor.Name ?? "DR").Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(x => x.Any(char.IsLetter)).Take(2).Select(x => char.ToUpperInvariant(x.First(char.IsLetter))));
+    private static IQueryable<DoctorsProfile> Profiles(IQueryable<DoctorsProfile> query) => query.Select(x => new DoctorsProfile { ID = x.ID, Title = x.Title, Name = x.Name, Degree = x.Degree, Department = x.Department, ConsultationTime = x.ConsultationTime, ConsultationFee = x.ConsultationFee, OffDay = x.OffDay, Room = x.Room });
+    private string? ErrorMessage => Error switch
+    {
+        "doctor" => "Please choose an available doctor.", "date" => "Choose a date within the next 90 days.",
+        "name" => "Enter a patient name between 2 and 100 characters.", "phone" => "Enter a valid Bangladesh mobile number.",
+        "details" => "Please check the patient's age and sex.", "address" => "Address must be at most 500 characters.",
+        "off-day" => "The doctor is off on this day. Please choose another date.",
+        "duplicate" => "An appointment already exists for this doctor, date and mobile number. Please contact reception.",
+        "rate-limit" => "Too many booking attempts. Please wait 10 minutes or contact reception.",
+        "expired" => "Your form has expired. Please try again.", "unavailable" => "Booking could not be completed. Please try again or contact reception.",
+        _ => ReceiptToken is not null && receipt is null ? "This confirmation link has expired. Please contact reception with your booking reference." : null
+    };
+    protected override async Task OnParametersSetAsync()
+    {
+        receipt = PublicAppointmentEndpoints.ReadReceipt(Protection, ReceiptToken);
+        if (RequestedDoctor is > 0 && RequestedDoctor != appliedRequestedDoctor && receipt is null)
+        {
+            appliedRequestedDoctor = RequestedDoctor;
+            try
+            {
+                await using var db = await DbFactory.CreateDbContextAsync();
+                SelectedDoctor = await Profiles(PublicAppointmentBooking.AvailableDoctors(db.Doctors.AsNoTracking())).SingleOrDefaultAsync(x => x.ID == RequestedDoctor);
+                if (SelectedDoctor is not null) InitializeDoctorDate(SelectedDoctor);
+            }
+            catch (Exception ex) { Logger.LogError(ex, "Unable to load selected public doctor"); }
+        }
+    }
+    protected override async Task OnInitializedAsync()
+    {
+        I18n.OnLanguageChanged += LanguageChanged;
+        await Branding.LoadAsync();
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            departments = await db.Departments.AsNoTracking().Where(x => x.IsActive).OrderBy(x => x.Name).ToDictionaryAsync(x => x.ID, x => x.Name);
+            await LoadPageAsync();
+        }
+        catch (Exception ex) { loadFailed = true; loading = false; Logger.LogError(ex, "Unable to load public doctor directory"); }
+    }
+    private async Task LoadPageAsync(bool debounce = false)
+    {
+        pageCancellation?.Cancel();
+        pageCancellation?.Dispose();
+        var cancellation = pageCancellation = new CancellationTokenSource();
+        var ct = cancellation.Token;
+        loading = true; loadFailed = false;
+        try
+        {
+            if (debounce) await Task.Delay(250, ct);
+            await using var db = await DbFactory.CreateDbContextAsync(ct);
+            var query = PublicAppointmentBooking.AvailableDoctors(db.Doctors.AsNoTracking());
+            var term = doctorSearch.Trim();
+            if (departmentId > 0) query = query.Where(x => x.Department == departmentId);
+            if (term.Length > 0) query = query.Where(x => (x.Name != null && x.Name.Contains(term)) || (x.Title != null && x.Title.Contains(term)) || (x.Degree != null && x.Degree.Contains(term)));
+            var count = await query.CountAsync(ct);
+            var page = Math.Clamp(pageNumber, 1, Math.Max(1, (count + PageSize - 1) / PageSize));
+            var result = await Profiles(query.OrderBy(x => x.Name).ThenBy(x => x.ID).Skip((page - 1) * PageSize).Take(PageSize)).ToListAsync(ct);
+            if (!ct.IsCancellationRequested && !disposed) { totalCount = count; pageNumber = page; doctors = result; }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) { if (!ct.IsCancellationRequested && !disposed) loadFailed = true; Logger.LogError(ex, "Unable to load public doctor page"); }
+        finally { if (!ct.IsCancellationRequested && !disposed) loading = false; }
+    }
+    private async Task FilterChangedAsync() { pageNumber = 1; await LoadPageAsync(true); }
+    private Task RetryAsync() => LoadPageAsync();
+    private async Task ClearFiltersAsync() { doctorSearch = ""; departmentId = 0; pageNumber = 1; await LoadPageAsync(); }
+    private async Task ChangePageAsync(int target) { pageNumber = Math.Clamp(target, 1, TotalPages); await LoadPageAsync(); focusDirectory = true; }
+    private void SelectDoctor(DoctorsProfile doctor) { SelectedDoctor = doctor; InitializeDoctorDate(doctor); focusBooking = true; }
+    private void BackToDoctors() { SelectedDoctor = null; focusDirectory = true; }
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusBooking && SelectedDoctor is not null) { focusBooking = false; await bookingHeading.FocusAsync(); }
+        if (focusDirectory && SelectedDoctor is null && !loading && receipt is null) { focusDirectory = false; await directoryHeading.FocusAsync(); }
+        if (SelectedDoctor is not null && bookingToken is null && !tokenLoading && !tokenFailed)
+        {
+            tokenLoading = true;
+            try { bookingToken = await JS.InvokeAsync<string>("hpmPublicBookingToken"); }
+            catch (JSException ex) { tokenFailed = true; Logger.LogWarning(ex, "Unable to initialize public booking form"); }
+            finally { tokenLoading = false; }
+            if (!disposed) StateHasChanged();
+        }
+    }
+    private void RetryBookingToken() { tokenFailed = false; bookingToken = null; }
+    private RenderFragment ReceptionLink() => @<text>@if (!string.IsNullOrWhiteSpace(Branding.Phone)) { <a href="tel:@Branding.Phone">@Branding.Phone</a> }</text>;
+    private async Task PrintAsync() => await JS.InvokeVoidAsync("window.print");
+    private void LanguageChanged() => InvokeAsync(StateHasChanged);
+    public void Dispose() { disposed = true; I18n.OnLanguageChanged -= LanguageChanged; pageCancellation?.Cancel(); pageCancellation?.Dispose(); }
+}
