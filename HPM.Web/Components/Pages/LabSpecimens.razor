@@ -2,6 +2,7 @@
 @attribute [Authorize(Roles = RoleNames.Administrator + "," + RoleNames.LabTechnician)]
 @inject IDbContextFactory<HpmDbContext> DbFactory
 @inject LabSpecimenService Specimens
+@inject LabSpecimenPreferences ContainerPreferences
 @inject AuthenticationStateProvider Authentication
 @inject IBarcodeQrService BarcodeQr
 @inject IJSRuntime JS
@@ -35,10 +36,11 @@
             <section class="specimen-patient-summary" aria-label="Patient details">
                 <div class="specimen-patient-name"><span class="specimen-bill-badge">#@bill.ID</span><h2>@bill.PatientName</h2></div>
                 <div class="specimen-patient-meta">
-                    <span>PID <strong>@bill.PatientID</strong></span>
+                    @if (!string.IsNullOrWhiteSpace(bill.PatientID)) { <span>PID <strong>@bill.PatientID</strong></span> }
+                    else { <span>@I18n.T("Patient ID will be created with the tube")</span> }
                     @if (!string.IsNullOrWhiteSpace(bill.Age)) { <span>@bill.Age</span> }
                     @if (!string.IsNullOrWhiteSpace(bill.Sex)) { <span>@bill.Sex</span> }
-                    @if (!string.IsNullOrWhiteSpace(bill.Contact)) { <span>@bill.Contact</span> }
+                    @if (!string.IsNullOrWhiteSpace(bill.Contact)) { <span>@I18n.T("Contact"): @bill.Contact</span> }
                 </div>
             </section>
             <div class="specimen-content-grid">
@@ -49,22 +51,35 @@
                         <div class="specimen-source-note">@(parentId != null ? "Parent tube" : "Replacing tube"): <strong>@LabTubeCode.Encode((parentId ?? replacesId)!.Value)</strong></div>
                     }
                     <div class="specimen-panel-body">
-                        <label class="specimen-field" for="specimen-container"><span>Specimen / container</span><input id="specimen-container" class="form-control" @bind="specimenType" maxlength="100" placeholder="Enter container approved by your lab" /></label>
+                        <label class="specimen-field" for="specimen-container"><span>@I18n.T("Specimen / container")</span>
+                            <select id="specimen-container" class="form-select" @bind="specimenType">
+                                <option value="">@I18n.T("Select a saved container")</option>
+                                @foreach (var container in ContainerOptions) { <option value="@container">@container</option> }
+                            </select>
+                        </label>
+                        <p class="specimen-field-hint">@I18n.T("The saved default fills automatically when the selected tests use the same container.")</p>
                         <div class="specimen-test-selection">
                             <div class="specimen-field-heading"><span>Ordered tests</span><small>@choices.Count</small></div>
                             <p class="specimen-field-hint">Select tests suitable for the same specimen and container.</p>
                             <div class="specimen-test-choices">
                                 @foreach (var choice in choices)
                                 {
-                                    <label class="specimen-test-choice"><input type="checkbox" @bind="choice.Selected" /><span>@choice.Name @if (choice.Occurrence > 1) { <small> · Sample @choice.Occurrence</small> }</span></label>
+                                    <label class="specimen-test-choice"><input type="checkbox" @bind="choice.Selected" @bind:after="ApplyContainerDefault" /><span>@choice.Name @if (choice.Occurrence > 1) { <small> · Sample @choice.Occurrence</small> }<small class="specimen-default-name">@(containerDefaults.GetValueOrDefault(choice.ServiceID) ?? I18n.T("Container default not set"))</small></span></label>
                                 }
                                 @if (choices.Count == 0) { <p class="specimen-empty-text">No pathology tests on this bill.</p> }
                             </div>
                         </div>
+                        <details class="specimen-default-settings">
+                            <summary>@I18n.T("Set / change container default once")</summary>
+                            <p class="specimen-field-hint">@I18n.T("Lab staff: select the tests above, enter the approved container name and save. Future bills will use it automatically.")</p>
+                            <label class="specimen-field" for="specimen-default-name"><span>@I18n.T("Lab-approved container name")</span><input id="specimen-default-name" class="form-control" @bind="defaultContainerName" maxlength="100" list="specimen-saved-containers" /></label>
+                            <datalist id="specimen-saved-containers">@foreach (var container in ContainerOptions) { <option value="@container" /> }</datalist>
+                            <button type="button" class="btn btn-secondary" disabled="@(!choices.Any(x => x.Selected) || string.IsNullOrWhiteSpace(defaultContainerName) || parentId != null || replacesId != null)" @onclick="SaveContainerDefaultAsync">@I18n.T("Save default for selected tests")</button>
+                        </details>
                         <label class="specimen-field" for="specimen-note"><span>Reason / note <small>Optional</small></span><input id="specimen-note" class="form-control" @bind="reason" maxlength="300" /></label>
                         <p class="specimen-process-note">Creating a tube assigns its barcode. Record collection separately.</p>
                         <div class="specimen-actions">
-                            <button type="button" class="btn btn-primary" disabled="@(choices.Count == 0)" @onclick="CreateAsync">Create tube ID</button>
+                            <button type="button" class="btn btn-primary" disabled="@(!choices.Any(x => x.Selected) || string.IsNullOrWhiteSpace(specimenType))" @onclick="CreateAsync">Create tube ID</button>
                             @if (parentId != null || replacesId != null) { <button type="button" class="btn btn-secondary" @onclick="ResetSelection">Cancel</button> }
                         </div>
                     </div>
@@ -143,6 +158,25 @@
     private List<LabSpecimen> tubes = [];
     private List<LabSpecimenEvent> history = [];
     private Dictionary<int, string> names = [];
+    private Dictionary<int, string> containerDefaults = [];
+    private string defaultContainerName = "";
+    private IEnumerable<string> ContainerOptions => containerDefaults.Values.Concat(tubes.Select(x => x.SpecimenType))
+        .Append(specimenType).Where(x => !string.IsNullOrWhiteSpace(x) && !x.StartsWith("TEST ONLY", StringComparison.OrdinalIgnoreCase))
+        .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x);
+    private void ApplyContainerDefault()
+    {
+        if (parentId != null || replacesId != null) return;
+        specimenType = LabSpecimenPreferences.DefaultFor(choices.Where(x => x.Selected).Select(x => x.ServiceID), containerDefaults);
+    }
+    private Task SaveContainerDefaultAsync() => RunAsync(async () =>
+    {
+        if (parentId != null || replacesId != null) throw new InvalidOperationException("Finish or cancel the current aliquot/recollection first.");
+        await ContainerPreferences.SaveAsync(choices.Where(x => x.Selected).Select(x => x.ServiceID), defaultContainerName);
+        containerDefaults = await ContainerPreferences.LoadAsync();
+        ApplyContainerDefault();
+        defaultContainerName = "";
+        message = I18n.T("Container default saved. It will fill automatically on future bills.");
+    });
     private List<Choice> choices = [];
     private LabSpecimen? label;
     private long? parentId, replacesId;
@@ -168,25 +202,30 @@
         if (LabTubeCode.TryParse(term, out var tube)) id = await db.LabSpecimens.Where(x => x.ID == tube).Select(x => x.MemoID).SingleOrDefaultAsync();
         else if (!long.TryParse(term, out id)) throw new ArgumentException("Enter a bill number or the complete numeric tube barcode.");
         bill = await db.EmergencyMemos.AsNoTracking().Include(x => x.Items).SingleOrDefaultAsync(x => x.ID == id && x.ModuleID == 2);
-        label = null; choices.Clear(); tubes.Clear(); parentId = replacesId = null;
+        label = null; choices.Clear(); tubes.Clear(); parentId = replacesId = null; specimenType = ""; defaultContainerName = "";
         if (bill == null) throw new InvalidOperationException("Diagnostic bill not found.");
         var services = await db.Services.AsNoTracking().ToListAsync();
         var categories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(x => x.ID);
         names = services.ToDictionary(x => x.ID, x => x.Name ?? $"Test {x.ID}");
+        containerDefaults = await ContainerPreferences.LoadAsync();
         foreach (var item in bill.Items)
         {
             var service = services.SingleOrDefault(x => x.ID == item.TestID);
             if (service == null || !DiagnosticTestRouting.IsPathology(service, service.CategoryID == null ? null : categories.GetValueOrDefault(service.CategoryID.Value))) continue;
-            for (var n = 1; n <= item.Quantity; n++) choices.Add(new() { ItemID = item.ID, Occurrence = n, Name = Name(item.TestID) });
+            for (var n = 1; n <= item.Quantity; n++) choices.Add(new() { ItemID = item.ID, ServiceID = item.TestID, Occurrence = n, Name = Name(item.TestID) });
         }
-        await ReloadAsync(); message = "";
+        await ReloadAsync();
+        if (choices.Count == 1 && !tubes.Any(t => t.Status is not ("Rejected" or "Replaced") &&
+            t.Tests.Any(x => x.MemoItemID == choices[0].ItemID && x.Occurrence == choices[0].Occurrence))) choices[0].Selected = true;
+        ApplyContainerDefault(); message = "";
     });
     private async Task ReloadAsync()
     {
         await using var db = await DbFactory.CreateDbContextAsync();
+        bill!.PatientID = await db.EmergencyMemos.AsNoTracking().Where(x => x.ID == bill.ID).Select(x => x.PatientID).SingleAsync();
         tubes = await db.LabSpecimens.AsNoTracking().Include(x => x.Tests).Where(x => x.MemoID == bill!.ID).OrderByDescending(x => x.ID).ToListAsync();
     }
-    private void ResetSelection() { parentId = replacesId = null; foreach (var c in choices) c.Selected = false; }
+    private void ResetSelection() { parentId = replacesId = null; foreach (var c in choices) c.Selected = false; ApplyContainerDefault(); }
     private void Prepare(LabSpecimen source, bool replacement)
     {
         parentId = replacement ? null : source.ID; replacesId = replacement ? source.ID : null; specimenType = source.SpecimenType;
@@ -215,5 +254,5 @@
         await JS.InvokeVoidAsync("hpm.printElement", "unique-tube-label", "Tube " + label.Barcode);
         await ShowLabel(label);
     });
-    private sealed class Choice { public long ItemID { get; set; } public int Occurrence { get; set; } public string Name { get; set; } = ""; public bool Selected { get; set; } }
+    private sealed class Choice { public long ItemID { get; set; } public int ServiceID { get; set; } public int Occurrence { get; set; } public string Name { get; set; } = ""; public bool Selected { get; set; } }
 }

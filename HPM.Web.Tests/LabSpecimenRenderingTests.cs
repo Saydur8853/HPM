@@ -34,6 +34,7 @@ public sealed class LabSpecimenRenderingTests
         services.AddSingleton<IDbContextFactory<HpmDbContext>>(factory);
         services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
         services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton<LabSpecimenService>(); services.AddSingleton<LabReportReleaseService>();
+        services.AddSingleton(new LabSpecimenPreferences(Path.Combine(AppContext.BaseDirectory, "specimen-preview", "fixture-container-defaults.json")));
         services.AddSingleton<AuthenticationStateProvider, Auth>(); services.AddSingleton<IJSRuntime, NoJs>();
         services.AddSingleton<NavigationManager, Nav>(); services.AddSingleton<IComponentActivator, FixtureActivator>();
         await using var provider = services.BuildServiceProvider();

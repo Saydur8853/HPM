@@ -136,6 +136,10 @@
                                                title="@I18n.T("Type Patient ID, IPD Reg or Mobile & press Enter to auto-detect OPD/IPD", "পেশেন্ট আইডি, আইপিডি রেজি বা মোবাইল লিখে এন্টার দিন")" />
                                         <button type="button" class="btn-find icon-only" @onclick="LoadPatientAsync" title="@I18n.T("Search & Auto-Detect (Enter)")" aria-label="@I18n.T("Load Patient")"><SearchIcon /></button>
                                     </div>
+                                    @if (!isIpdMode && string.IsNullOrWhiteSpace(editor.PatientID))
+                                    {
+                                        <small style="display:block;color:#64748b;font-size:10px;margin-top:4px">@I18n.T("Walk-in: Patient Registration and Patient ID are created automatically when this bill is saved.")</small>
+                                    }
                                     @if (showPatientIdSuggestions && patientIdSuggestions.Count > 0)
                                     {
                                         <div class="appt-patient-suggestions" id="diag-patient-suggestions-list">
@@ -2754,6 +2758,7 @@
         // `saving` is set and cleared by SaveBillAsync, which also covers printing.
         var wasNew = editor.ID == 0;
         long savedMemoId = 0;
+        var originalPatientId = editor.PatientID;
         try
         {
             var userId = await CurrentUserIdAsync();
@@ -2769,6 +2774,7 @@
             {
                 // A retry must insert again, not update the IDs a rolled-back attempt assigned.
                 if (wasNew) ClearUnsavedIds();
+                editor.PatientID = originalPatientId;
                 lastDueCollected = null;
                 await using var db = await DbFactory.CreateDbContextAsync();
                 await using var tx = await db.Database.BeginTransactionAsync();
@@ -2792,6 +2798,8 @@
                     if (!ordered.SequenceEqual(billed)) throw new InvalidOperationException("Doctor-ordered tests cannot be added or removed at the billing counter.");
                     editor.EncounterID = diagnosticOrder.EncounterID;
                 }
+
+                if (!isIpdMode) await WalkInPatientRegistration.EnsureAsync(db, editor, userId);
 
                 var selectedMethod = CurrentPaymentMethod;
                 var selectedRef = AccountingSetup.IsCashMethod(selectedMethod) || string.IsNullOrWhiteSpace(editor.PaymentRef) ? null : editor.PaymentRef.Trim();
@@ -2995,6 +3003,7 @@
         {
             // The transaction rolled back, so a new bill must not keep its IDs (no phantom "#B…" number).
             if (wasNew) ClearUnsavedIds();
+            editor.PatientID = originalPatientId;
             var baseMsg = ex.GetBaseException().Message;
             var friendlyMsg = I18n.IsBangla
                 ? "বিল সংরক্ষণ বা আপডেট করার সময় সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।"

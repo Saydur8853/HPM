@@ -15,7 +15,7 @@
 <PageTitle>@I18n.T("Sample Collection") | @Branding.HospitalName</PageTitle>
 <div class="alert alert-info">New collections use <a href="/diagnostic/specimens">Specimen tubes / unique barcodes</a>. Allocate the tube, then record collection and laboratory receipt. SMP codes below are legacy order references.</div>
 
-<div class="worklist-classic-fit">
+<div class="worklist-classic-fit sample-history-workspace">
     <!-- Topbar -->
     <div class="worklist-classic-topbar">
         <div class="tickets-top-left">
@@ -30,16 +30,20 @@
             }
         </div>
         <div class="tickets-top-actions">
-            <select class="classic-input tickets-select" @bind="statusFilter" @bind:after="FilterItems">
+            <select class="classic-input tickets-select" @bind="statusFilter" @bind:after="ResetAndLoadAsync" disabled="@loading">
                 <option value="all">@I18n.T("All Statuses")</option>
                 <option value="Pending">@I18n.T("Pending Collection")</option>
                 <option value="Collected">@I18n.T("Collected")</option>
+                <option value="Received">@I18n.T("Received in lab")</option>
+                <option value="Completed">@I18n.T("Completed / Published")</option>
             </select>
+            <label class="sample-history-date">@I18n.T("From")<input type="date" class="classic-input" @bind="dateFrom" @bind:after="ResetAndLoadAsync" disabled="@loading" /></label>
+            <label class="sample-history-date">@I18n.T("To")<input type="date" class="classic-input" @bind="dateTo" @bind:after="ResetAndLoadAsync" disabled="@loading" /></label>
             <div class="tickets-search-wrap">
                 <input class="classic-input"
                        @bind="search"
                        @bind:event="oninput"
-                       @bind:after="FilterItems"
+                       disabled="@loading"
                        @onkeydown="HandleSearchKeyDown"
                        placeholder="@I18n.T("Bill ID, PID, Phone, Name...")" />
                 <span class="tickets-search-icon">🔍</span>
@@ -51,7 +55,7 @@
                             title="@I18n.T("Clear Search")">✕</button>
                 }
             </div>
-            <button type="button" class="btn btn-secondary tickets-btn" @onclick="SearchOrRefreshAsync" title="@I18n.T("Search / Refresh list")">
+            <button type="button" class="btn btn-secondary tickets-btn" @onclick="SearchOrRefreshAsync" disabled="@loading" title="@I18n.T("Search / Refresh list")">
                 🔄 @I18n.T("Refresh")
             </button>
         </div>
@@ -62,7 +66,8 @@
         <div class="worklist-card">
             <div class="worklist-header" style="display: flex; justify-content: space-between; align-items: center;">
                 <div>
-                    <h2>@I18n.T("Collection Queue")</h2>
+                    <h2>@I18n.T("Collection queue & history")</h2>
+                    <small class="sample-history-hint">@I18n.T("Collected includes received and completed samples. Dates use collection date, or bill date when uncollected.")</small>
                     @if (filteredItems.Count > 0 && !string.IsNullOrWhiteSpace(search))
                     {
                         <small style="color: #64748b; margin-left: 8px;">(Found @filteredItems.Count match@(filteredItems.Count > 1 ? "es" : ""))</small>
@@ -73,7 +78,7 @@
                         ⏳ @items.Count(x => x.Status == "Pending") @I18n.T("Waiting")
                     </span>
                     <span class="pill pill-success">
-                        ✓ @items.Count(x => x.Status == "Collected") @I18n.T("Collected")
+                        ✓ @items.Count(x => SampleCollectionHistoryQuery.MatchesStatus("Collected", x.Status, x.CollectedAt)) @I18n.T("Collected")
                     </span>
                 </div>
             </div>
@@ -85,32 +90,28 @@
                             <th style="width: 110px;">@I18n.T("Bill No")</th>
                             <th>@I18n.T("Patient Details")</th>
                             <th>@I18n.T("Ordered Test")</th>
-                            <th style="width: 140px;">Legacy order reference</th>
+                            <th style="width: 140px;">@I18n.T("Sample ID / reference")</th>
                             <th style="width: 130px;">@I18n.T("Sample Type")</th>
                             <th style="width: 110px;">@I18n.T("Status")</th>
                             <th style="text-align: right; min-width: 260px;">@I18n.T("Actions")</th>
                         </tr>
                     </thead>
                     <tbody>
-                        @if (filteredItems.Count == 0)
+                        @if (loading)
+                        {
+                            <tr><td colspan="7" class="sample-history-loading" role="status"><span class="sample-history-spinner"></span>@I18n.T("Loading samples...")</td></tr>
+                        }
+                        else if (filteredItems.Count == 0)
                         {
                             <tr>
                                 <td colspan="7" class="dtm-empty" style="padding: 32px 16px; text-align: center;">
                                     <div style="font-size: 28px; margin-bottom: 6px;">🧪</div>
                                     <div style="font-weight: 600; color: #475569;">@I18n.T("No pathology samples found.")</div>
-                                    @if (!string.IsNullOrWhiteSpace(search))
-                                    {
-                                        <div style="font-size: 12px; color: #64748b; margin-top: 6px;">
-                                            @I18n.T("No match in loaded recent records.")
-                                            <button type="button" class="btn btn-sm btn-outline-primary" style="margin-left: 6px;" @onclick="SearchDatabaseAsync">
-                                                🔍 @I18n.T("Search Entire Database")
-                                            </button>
-                                        </div>
-                                    }
+                                    <div class="sample-history-hint">@I18n.T("Try another status, date range or patient.")</div>
                                 </td>
                             </tr>
                         }
-                        @foreach (var item in filteredItems)
+                        @foreach (var item in loading ? Enumerable.Empty<CollectionItem>() : filteredItems)
                         {
                             <tr>
                                 <td>
@@ -135,12 +136,22 @@
                                     <small style="color: #64748b;">Test ID: #@item.ServiceID</small>
                                 </td>
                                 <td>
-                                    <code style="font-size: 11px; background: #f1f5f9; padding: 2px 5px; border-radius: 4px; border: 1px solid #e2e8f0;">SMP-@item.MemoID-@item.ServiceID</code>
+                                    @if (item.TubeCodes.Length > 0)
+                                    {
+                                        <a href="@($"/diagnostic/specimens?bill={item.MemoID}")" class="sample-history-codes">@item.TubeCodes</a>
+                                    }
+                                    else { <code>SMP-@item.MemoID-@item.ServiceID</code> }
                                 </td>
                                 <td>
+                                    @if (item.Status != "Pending" || item.TubeCodes.Length > 0)
+                                    {
+                                        <span>@item.SpecimenType</span>
+                                    }
+                                    else
+                                    {
                                     <select class="classic-input tickets-select"
                                             value="@item.SpecimenType"
-                                            disabled="@(item.Status != "Pending")"
+                                            disabled="@(item.Status != "Pending" || item.TubeCodes.Length > 0)"
                                             @onchange="e => UpdateSpecimenAsync(item, e.Value?.ToString())"
                                             style="font-size: 11px; padding: 2px 6px; height: 26px;">
                                         <option>Blood</option>
@@ -152,11 +163,15 @@
                                         <option>Sputum</option>
                                         <option>Other</option>
                                     </select>
+                                    }
                                 </td>
                                 <td>
                                     <span class="pill @(item.Status == "Collected" ? "pill-success" : "")" style="font-size: 11px; padding: 2px 7px;">
-                                        @(item.Status == "Collected" ? "✓ " : "⏳ ")@I18n.T(item.Status)
+                                        @I18n.T(item.Status)
                                     </span>
+                                    @if (item.CollectedAt is { } collected) { <small class="sample-history-time">@I18n.T("Collected"): @collected.ToString("dd MMM yyyy hh:mm tt")</small> }
+                                    @if (item.ReceivedAt is { } received) { <small class="sample-history-time">@I18n.T("Received"): @received.ToString("dd MMM yyyy hh:mm tt")</small> }
+                                    @if (item.CompletedAt is { } completed) { <small class="sample-history-time">@I18n.T("Completed"): @completed.ToString("dd MMM yyyy hh:mm tt")</small> }
                                 </td>
                                 <td style="text-align: right;">
                                     <div class="sample-actions-wrap">
@@ -186,7 +201,7 @@
                                                 🧪 @I18n.T("Collect Sample")
                                             </button>
                                         }
-                                        else
+                                        else if (item.Status == "Collected")
                                         {
                                             <div class="collected-group">
                                                 <span class="sample-collected-badge" title="@(item.CollectedAt.HasValue ? $"{I18n.T("Collected at")}: {item.CollectedAt.Value:dd MMM, hh:mm tt}" : I18n.T("Sample Collected"))">
@@ -204,12 +219,20 @@
                                                 </button>
                                             </div>
                                         }
+                                        else
+                                        {
+                                            <a class="btn btn-secondary sample-action-btn" href="@($"/diagnostic/specimens?bill={item.MemoID}")">@I18n.T("Collection history")</a>
+                                        }
                                     </div>
                                 </td>
                             </tr>
                         }
                     </tbody>
                 </table>
+            </div>
+            <div class="sample-history-pagination">
+                <span>@I18n.T("Matching bills"): @totalBills · @I18n.T("Page") @(page) / @PageCount</span>
+                <div><button type="button" class="btn btn-secondary" disabled="@(loading || page <= 1)" @onclick="PreviousPageAsync">@I18n.T("Previous")</button><button type="button" class="btn btn-secondary" disabled="@(loading || page >= PageCount)" @onclick="NextPageAsync">@I18n.T("Next")</button></div>
             </div>
         </div>
     </div>
@@ -565,11 +588,16 @@
     private List<CollectionItem> filteredItems = [];
     private Dictionary<int, Service> cachedServices = [];
     private Dictionary<int, ServiceCategory> cachedCategories = [];
-    private string statusFilter = "all";
+    private string statusFilter = "Pending";
     private string search = "";
     private string message = "";
     private string messageClass = "success";
     private string currentUserName = "User";
+    private DateTime? dateFrom, dateTo;
+    private int page = 1, totalBills;
+    private const int PageSize = 50;
+    private int PageCount => Math.Max(1, (int)Math.Ceiling(totalBills / (double)PageSize));
+    private bool loading;
 
     // Sticker Modal State
     private bool showStickerModal = false;
@@ -597,27 +625,39 @@
 
     private async Task LoadAsync()
     {
+        if (loading) return;
+        if (dateFrom > dateTo) { Fail(I18n.T("From date must be before or equal to To date.")); return; }
+        loading = true;
+        await InvokeAsync(StateHasChanged);
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
             cachedCategories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(x => x.ID);
             cachedServices = await db.Services.AsNoTracking().ToDictionaryAsync(x => x.ID);
 
-            var memos = await db.EmergencyMemos
+            var pathologyIds = cachedServices.Values.Where(s => DiagnosticTestRouting.IsPathology(s,
+                s.CategoryID.HasValue ? cachedCategories.GetValueOrDefault(s.CategoryID.Value) : null)).Select(s => s.ID).ToArray();
+            var query = SampleCollectionHistoryQuery.Apply(db, pathologyIds, statusFilter, search, dateFrom, dateTo);
+            totalBills = await query.CountAsync();
+            page = Math.Clamp(page, 1, PageCount);
+            var memos = await query
                 .Include(x => x.Items)
                 .AsNoTracking()
-                .Where(x => x.ModuleID == 2)
                 .OrderByDescending(x => x.ID)
-                .Take(300)
+                .Skip((page - 1) * PageSize).Take(PageSize)
                 .ToListAsync();
 
-            BuildCollectionItems(memos, await GetTrackingMapAsync(db, memos.Select(x => x.ID).ToArray()));
+            var memoIds = memos.Select(x => x.ID).ToArray();
+            var tubes = await db.LabSpecimens.AsNoTracking().Include(x => x.Tests).Where(x => memoIds.Contains(x.MemoID)).ToListAsync();
+            BuildCollectionItems(memos, await GetTrackingMapAsync(db, memoIds), tubes);
             FilterItems();
+            message = "";
         }
         catch (Exception ex)
         {
             Fail(ex.GetBaseException().Message);
         }
+        finally { loading = false; }
     }
 
     private async Task<Dictionary<(long MemoID, int ServiceID), LabSampleCollection>> GetTrackingMapAsync(HpmDbContext db, long[] memoIds)
@@ -629,13 +669,15 @@
             .ToDictionaryAsync(x => (x.MemoID, x.ServiceID));
     }
 
-    private void BuildCollectionItems(List<CashMemoDInvestigation> memos, Dictionary<(long MemoID, int ServiceID), LabSampleCollection> tracking)
+    private void BuildCollectionItems(List<CashMemoDInvestigation> memos, Dictionary<(long MemoID, int ServiceID), LabSampleCollection> tracking, List<LabSpecimen> tubes)
     {
         items = memos.SelectMany(m => m.Items.GroupBy(x => x.TestID).Select(g => (Memo: m, ServiceID: g.Key)))
             .Where(x => cachedServices.TryGetValue(x.ServiceID, out var s) && DiagnosticTestRouting.IsPathology(s, s.CategoryID.HasValue ? cachedCategories.GetValueOrDefault(s.CategoryID.Value) : null))
             .Select(x =>
             {
                 tracking.TryGetValue((x.Memo.ID, x.ServiceID), out var t);
+                var linkedTubes = tubes.Where(tube => tube.MemoID == x.Memo.ID && tube.Tests.Any(test => test.ServiceID == x.ServiceID)).OrderByDescending(tube => tube.ID).ToList();
+                var latestTube = linkedTubes.FirstOrDefault();
                 return new CollectionItem
                 {
                     MemoID = x.Memo.ID,
@@ -650,22 +692,23 @@
                     RegNo = x.Memo.RegNo,
                     Bed = x.Memo.Bed,
                     TestName = cachedServices[x.ServiceID].Name ?? $"Test #{x.ServiceID}",
-                    SpecimenType = t?.SpecimenType is null or "Blood / Specimen" ? "Blood" : t.SpecimenType,
-                    Status = t?.Status ?? "Pending",
-                    CollectedAt = t?.CollectedAt
+                    SpecimenType = (t?.SpecimenType ?? latestTube?.SpecimenType) is null or "Blood / Specimen" ? "Blood" : (t?.SpecimenType ?? latestTube!.SpecimenType),
+                    Status = t?.Status ?? latestTube?.Status ?? "Pending",
+                    CollectedAt = t?.CollectedAt ?? latestTube?.CollectedAt,
+                    ReceivedAt = t?.ReceivedAt ?? latestTube?.ReceivedAt,
+                    CompletedAt = t?.CompletedAt,
+                    TubeCodes = string.Join(", ", linkedTubes.Select(tube => tube.Barcode))
                 };
             })
-            .Where(x => x.Status is "Pending" or "Collected")
             .ToList();
     }
 
     private void FilterItems()
     {
         var q = items.AsEnumerable();
-        if (statusFilter != "all")
-        {
-            q = q.Where(x => x.Status == statusFilter);
-        }
+        q = q.Where(x => SampleCollectionHistoryQuery.MatchesStatus(statusFilter, x.Status, x.CollectedAt));
+        if (dateFrom.HasValue) q = q.Where(x => (x.CollectedAt ?? x.TransDate).Date >= dateFrom.Value.Date);
+        if (dateTo.HasValue) q = q.Where(x => (x.CollectedAt ?? x.TransDate).Date <= dateTo.Value.Date);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -676,23 +719,18 @@
                 (x.Contact?.Contains(s, StringComparison.OrdinalIgnoreCase) ?? false) ||
                 x.PatientName.Contains(s, StringComparison.OrdinalIgnoreCase) ||
                 x.TestName.Contains(s, StringComparison.OrdinalIgnoreCase) ||
+                x.TubeCodes.Contains(s, StringComparison.OrdinalIgnoreCase) ||
+                $"D{x.MemoID}".Equals(s, StringComparison.OrdinalIgnoreCase) ||
                 $"SMP-{x.MemoID}-{x.ServiceID}".Contains(s, StringComparison.OrdinalIgnoreCase));
         }
 
         filteredItems = q.ToList();
     }
 
-    private async Task SearchOrRefreshAsync()
-    {
-        if (!string.IsNullOrWhiteSpace(search) && filteredItems.Count == 0)
-        {
-            await SearchDatabaseAsync();
-        }
-        else
-        {
-            await LoadAsync();
-        }
-    }
+    private Task SearchOrRefreshAsync() => ResetAndLoadAsync();
+    private Task ResetAndLoadAsync() { page = 1; return LoadAsync(); }
+    private Task PreviousPageAsync() { if (!loading) page = Math.Max(1, page - 1); return LoadAsync(); }
+    private Task NextPageAsync() { if (!loading) page = Math.Min(PageCount, page + 1); return LoadAsync(); }
 
     private async Task HandleSearchKeyDown(KeyboardEventArgs e)
     {
@@ -702,58 +740,10 @@
         }
     }
 
-    private void ClearSearch()
+    private async Task ClearSearch()
     {
         search = "";
-        FilterItems();
-    }
-
-    private async Task SearchDatabaseAsync()
-    {
-        if (string.IsNullOrWhiteSpace(search))
-        {
-            await LoadAsync();
-            return;
-        }
-
-        try
-        {
-            await using var db = await DbFactory.CreateDbContextAsync();
-            var s = search.Trim();
-
-            var query = db.EmergencyMemos
-                .Include(x => x.Items)
-                .AsNoTracking()
-                .Where(x => x.ModuleID == 2);
-
-            if (long.TryParse(s, out var billId))
-            {
-                query = query.Where(x => x.ID == billId || (x.Contact != null && x.Contact.Contains(s)) || (x.PatientID != null && x.PatientID.Contains(s)));
-            }
-            else
-            {
-                query = query.Where(x =>
-                    (x.PatientID != null && x.PatientID.Contains(s)) ||
-                    (x.Contact != null && x.Contact.Contains(s)) ||
-                    x.PatientName.Contains(s));
-            }
-
-            var memos = await query.OrderByDescending(x => x.ID).Take(100).ToListAsync();
-
-            if (memos.Count == 0)
-            {
-                Fail(I18n.IsBangla ? "ডাটাবেজে কোনো স্যাম্পল ম্যাচ পাওয়া যায়নি।" : "No matching samples found in database.");
-                return;
-            }
-
-            BuildCollectionItems(memos, await GetTrackingMapAsync(db, memos.Select(x => x.ID).ToArray()));
-            FilterItems();
-            Success(I18n.IsBangla ? $"ডাটাবেজ থেকে {memos.Count} টি বিলের স্যাম্পল লোড হয়েছে।" : $"Loaded samples from {memos.Count} matching bill(s).");
-        }
-        catch (Exception ex)
-        {
-            Fail(ex.GetBaseException().Message);
-        }
+        await ResetAndLoadAsync();
     }
 
     private async Task UpdateSpecimenAsync(CollectionItem item, string? specimen)
@@ -883,5 +873,8 @@
         public string SpecimenType { get; set; } = "Blood";
         public string Status { get; set; } = "Pending";
         public DateTime? CollectedAt { get; set; }
+        public DateTime? ReceivedAt { get; set; }
+        public DateTime? CompletedAt { get; set; }
+        public string TubeCodes { get; set; } = "";
     }
 }

@@ -1077,6 +1077,9 @@ window.hpm = {
         const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt'))));
         const isA5 = !isTubeLabel && ((source && (source.classList.contains('a5-memo-sheet') || source.classList.contains('print-a5-sheet'))) || (elementId === 'diagnostic-print' && source && !source.classList.contains('print-a4-sheet')));
         const isLabReport = elementId === 'lab-report-print';
+        const isPadReport = !!source.querySelector('.delta-pad-mode');
+        const padFooterGapCm = isPadReport ? Math.min(5, Math.max(0,
+            parseFloat(getComputedStyle(source.querySelector('.delta-pad-mode')).getPropertyValue('--lab-pad-footer-gap')) || 0)) : 0;
         const needsDevFooter = !isTubeLabel && !source.querySelector('.print-dev-brand-footer');
         const devFooterHtml = needsDevFooter ? this.getDeveloperFooterHtml(isThermal) : '';
         printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${safeTitle}</title>
@@ -1232,6 +1235,14 @@ window.hpm = {
             .delta-paged-report > tbody { display: table-row-group !important; }
             .delta-paged-report > tfoot { display: table-footer-group !important; }
             .delta-report-sheet { page-break-inside: auto !important; }
+            ` : ''}
+            ${isPadReport ? `
+            @page { margin-top: 0; margin-bottom: ${padFooterGapCm}cm; }
+            .delta-report-sheet.delta-pad-mode, #department-reports-print .delta-report-sheet.delta-pad-mode {
+                padding-top: 0 !important; padding-bottom: 0 !important;
+                min-height: calc(297mm - ${padFooterGapCm}cm) !important;
+            }
+            .print-document:has(.delta-pad-mode), .print-sheet:has(.delta-pad-mode) { min-height: 0 !important; }
             ` : ''}
             button, .btn, .no-print { display: none !important; }
         </style></head><body>${source.outerHTML}</body></html>`);
