@@ -539,7 +539,7 @@
         var hasSearch = q.Length > 0;
 
         // Summary
-        var storeRows = selectedStoreFilter > 0 ? rows.Where(x => x.StoreID == selectedStoreFilter).ToList() : rows;
+        var storeRows = selectedStoreFilter > 0 ? rows.Where(x => x.StoreID == selectedStoreFilter || x.StoreID == 0).ToList() : rows;
         var list = storeRows.Where(x => MatchesRowFilter(x, stockFilter));
         if (hasSearch)
         {
@@ -613,24 +613,34 @@
                     .Where(x => !string.IsNullOrWhiteSpace(x.Name))
                     .GroupBy(x => x.ID).ToDictionary(g => g.Key, g => g.First().Name!);
 
-            var grouped = batches.ToLookup(x => (x.ServiceID, x.MedicineStoreID));
-            rows = (from medicine in medicines from store in stores select (medicine, store)).Select(pair =>
+            // One row per medicine/store pair that has stock records, plus one "all stores" row (StoreID 0)
+            // for each medicine with no records anywhere, so never-stocked medicines still show as out of stock.
+            // (A full medicine x store cross join produced hundreds of thousands of rows and froze the page.)
+            var grouped = batches.GroupBy(x => (x.ServiceID, x.MedicineStoreID));
+            var stockedIds = batches.Select(x => x.ServiceID).ToHashSet();
+            var stockRows = grouped.Select(group =>
             {
-                var (medicine, store) = pair;
-                var group = grouped[(medicine.ID, store.ID)];
+                var (serviceId, storeId) = group.Key;
+                var medicine = medicineById.GetValueOrDefault(serviceId);
                 var summary = PharmacyStockAvailability.Summarize(group, Today);
-                return new StockRow(store.ID, MedicineName(medicine.ID), StoreName(store.ID),
-                    summary.Available, medicine.ReOrderLevel ?? 0, summary.NearestExpiry,
+                return new StockRow(storeId, MedicineName(serviceId), StoreName(storeId),
+                    summary.Available, medicine?.ReOrderLevel ?? 0, summary.NearestExpiry,
                     string.Join(", ", group.Where(x => x.Balance > 0 && !string.IsNullOrWhiteSpace(x.BatchNo)).Select(x => x.BatchNo).Distinct()),
-                    (medicine.BuyRate ?? 0) * summary.Available)
+                    (medicine?.BuyRate ?? 0) * summary.Available)
                 {
-                    ServiceID = medicine.ID, NameKind = NameKindOf(medicine.ID),
+                    ServiceID = serviceId, NameKind = NameKindOf(serviceId),
                     ExpiredBalance = summary.Expired,
                     MissingExpiry = group.Any(x => x.Balance > 0 && x.ExpireDate == null)
                 };
-            }).OrderBy(x => x.MedicineName).ToList();
+            });
+            var emptyRows = medicines.Where(m => !stockedIds.Contains(m.ID)).Select(m =>
+                new StockRow(0, MedicineName(m.ID), I18n.T("All stores"), 0, m.ReOrderLevel ?? 0, null, "", 0)
+                {
+                    ServiceID = m.ID, NameKind = NameKindOf(m.ID)
+                });
+            rows = stockRows.Concat(emptyRows).OrderBy(x => x.MedicineName).ToList();
 
-            storeCount = rows.Select(x => x.StoreID).Distinct().Count();
+            storeCount = rows.Where(x => x.StoreID > 0).Select(x => x.StoreID).Distinct().Count();
             kpiLowOut = rows.Count(x => x.Balance <= x.ReOrderLevel);
             kpiExpired = rows.Count(x => RowStatus(x) == "exp");
             kpiValue = rows.Sum(x => x.StockValue);
