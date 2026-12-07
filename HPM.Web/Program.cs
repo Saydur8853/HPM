@@ -67,6 +67,7 @@ builder.Services.AddScoped<HospitalLicenseService>();
 builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, RolePermissionAuthorizationHandler>();
 builder.Services.AddScoped<I18nService>();
 builder.Services.AddScoped<PatientSelectionState>();
+builder.Services.AddScoped<PublicAppointmentBooking>();
 builder.Services.AddSingleton<UserWorkspacePreferences>();
 builder.Services.AddSingleton<StoreInventoryService>();
 builder.Services.AddSingleton<LedgerReportingService>();
@@ -76,6 +77,9 @@ builder.Services.AddSingleton<LabSpecimenService>();
 builder.Services.AddSingleton<LabReportReleaseService>();
 builder.Services.AddRateLimiter(options =>
 {
+    options.AddPolicy("public-booking", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(10), QueueLimit = 0 }));
     options.AddPolicy("lab-gateway", context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 2400, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
@@ -89,6 +93,13 @@ builder.Services.AddRateLimiter(options =>
     options.OnRejected = async (context, cancellationToken) =>
     {
         var path = context.HttpContext.Request.Path;
+        if (path.Equals("/book-appointment/submit", StringComparison.OrdinalIgnoreCase))
+        {
+            context.HttpContext.Response.Headers.RetryAfter = "600";
+            context.HttpContext.Response.StatusCode = StatusCodes.Status303SeeOther;
+            context.HttpContext.Response.Headers.Location = "/book-appointment?error=rate-limit";
+            return;
+        }
         var isStaffLogin = path.Equals("/account/login", StringComparison.OrdinalIgnoreCase);
         var isPatientLogin = path.Equals("/patient/login-submit", StringComparison.OrdinalIgnoreCase);
         var fallback = isPatientLogin ? TimeSpan.FromMinutes(5) : TimeSpan.FromMinutes(1);
@@ -451,6 +462,8 @@ app.MapPost("/account/update-profile-submit", async (HttpContext http, IAntiforg
     await db.SaveChangesAsync();
     return Results.LocalRedirect("/account/change-password?profileSaved=1");
 }).RequireAuthorization("PasswordChangeAllowed");
+
+app.MapPublicAppointmentBooking();
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();

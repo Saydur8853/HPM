@@ -41,6 +41,7 @@ public sealed class DoctorAppointment
     [StringLength(50)] public string? Sex { get; set; }
     [StringLength(20)] public string? Weight { get; set; }
     [StringLength(20)] public string? ContactNo { get; set; }
+    [StringLength(500)] public string? Address { get; set; }
     [StringLength(11)] public string? PatientID { get; set; }
     [Required, StringLength(30)] public string Status { get; set; } = "Booked";
     public int EnteredBy { get; set; } = 1;

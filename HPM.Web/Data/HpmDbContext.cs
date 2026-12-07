@@ -673,6 +673,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     {
         var e = b.Entity<DoctorAppointment>();
         e.ToTable("Doctor_Appointment");
+        e.Property(x => x.Address).HasMaxLength(500);
         e.HasKey(x => x.ID);
         e.Property(x => x.DoctorID).HasColumnName("Doctor_ID");
         e.Property(x => x.ApptSLNO).HasColumnName("Appt_SLNO");
