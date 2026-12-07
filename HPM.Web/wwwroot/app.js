@@ -1702,3 +1702,40 @@ window.hpmPublicBookingToken = async function () {
     if (!data.requestToken) throw new Error('Appointment form token is missing');
     return data.requestToken;
 };
+
+window.hpmPatientDocuments = {
+    preview(id) {
+        const sheet = document.getElementById(id);
+        if (!sheet) return;
+        const heading = sheet.closest('.pd-preview')?.querySelector('h3');
+        if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+        sheet.closest('.pd-preview')?.scrollIntoView({ block: 'start', behavior: 'instant' });
+    },
+    open() {
+        this.close();
+        const modal = document.getElementById('patient-documents-modal');
+        if (!modal) return;
+        this.previousFocus = document.activeElement;
+        this.overflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        this.trap = event => {
+            if (event.key !== 'Tab') return;
+            const items = [...modal.querySelectorAll('button:not(:disabled), a[href], input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')].filter(x => x.getClientRects().length);
+            const first = items[0], last = items[items.length - 1];
+            if (!first) { event.preventDefault(); modal.focus(); return; }
+            if (event.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) { event.preventDefault(); last.focus(); }
+            else if (!event.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) { event.preventDefault(); first.focus(); }
+        };
+        document.addEventListener('keydown', this.trap);
+        (modal.querySelector('#pd-query') || modal).focus();
+    },
+    close() {
+        if (this.trap) {
+            document.removeEventListener('keydown', this.trap);
+            document.body.style.overflow = this.overflow || '';
+            if (this.previousFocus?.isConnected) this.previousFocus.focus();
+        }
+        this.trap = null;
+        this.previousFocus = null;
+    }
+};

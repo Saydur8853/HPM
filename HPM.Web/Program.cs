@@ -68,6 +68,7 @@ builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationH
 builder.Services.AddScoped<I18nService>();
 builder.Services.AddScoped<PatientSelectionState>();
 builder.Services.AddScoped<PublicAppointmentBooking>();
+builder.Services.AddScoped<PatientDocumentService>();
 builder.Services.AddSingleton<UserWorkspacePreferences>();
 builder.Services.AddSingleton<StoreInventoryService>();
 builder.Services.AddSingleton<LedgerReportingService>();
