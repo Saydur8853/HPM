@@ -1,0 +1,306 @@
+@inject PatientDocumentService Documents
+@inject IJSRuntime JS
+@inject ILogger<PatientDocumentsModal> Logger
+@implements IAsyncDisposable
+
+<AuthorizeView Roles="Administrator,Reception">
+<div class="pd-backdrop" @onclick="CloseAsync">
+    <section id="patient-documents-modal" class="pd-modal" role="dialog" aria-modal="true" aria-labelledby="pd-title" tabindex="-1" @onclick="HideSuggestions" @onclick:stopPropagation @onkeydown="HandleKeyAsync">
+        <header class="pd-header"><div><h2 id="pd-title">@I18n.T("Patient's document")</h2><p>@I18n.T("Find a patient to view and print their documents.")</p></div><button class="pd-close" type="button" aria-label="@I18n.T("Close")" @onclick="CloseAsync">×</button></header>
+        <div class="pd-body" aria-busy="@(busy || searching ? "true" : "false")">
+            <form class="pd-search" @onsubmit="SearchAsync" @onsubmit:preventDefault @onclick:stopPropagation>
+                <div class="pd-search-field">
+                    <label for="pd-query">@I18n.T("Patient ID, name or contact number")</label><input id="pd-query" @bind="query" @bind:event="oninput" @bind:after="OnQueryChangedAsync" @onfocus="ShowSuggestions" disabled="@busy" maxlength="100" placeholder="@I18n.T("Enter Patient ID, name or phone number")" autocomplete="off" aria-controls="pd-patient-suggestions" aria-expanded="@(suggestionsOpen && matches.Count > 0 ? "true" : "false")" />
+                    @if (!busy && suggestionsOpen && matches.Count > 0)
+                    {
+                        <div id="pd-patient-suggestions" class="pd-results" aria-label="@I18n.T("Matching patients")">
+                            @foreach (var p in matches.Take(20))
+                            {
+                                <button type="button" @onclick="() => SelectPatientAsync(p)"><strong>@p.Name</strong><span>@p.PatientID · @p.Contact</span><small>@I18n.T(p.Sex) · @(p.DateOfBirth?.ToString("dd MMM yyyy") ?? "—")</small></button>
+                            }
+                            @if (matches.Count > 20) { <p class="pd-result-hint">@I18n.T("Showing the first 20 matches. Refine the ID, name or phone number.")</p> }
+                        </div>
+                    }
+                </div>
+                <button class="btn btn-primary" type="submit" disabled="@busy">@I18n.T("Search")</button>
+            </form>
+            @if (message is not null) { <p class="pd-message" role="status">@I18n.T(message)</p> }
+            @if (searching) { <p class="pd-search-loading" role="status"><span class="pd-spinner pd-spinner-small" aria-hidden="true"></span>@I18n.T("Searching patients...")</p> }
+            @if (selectedPatient is { } selected)
+            {
+                <div class="pd-patient"><div><h3>@selected.Name</h3><p><strong>@selected.PatientID</strong> · @selected.Contact · @I18n.T(selected.Sex)</p></div><button type="button" class="btn btn-secondary" disabled="@(busy || tab.Length == 0)" @onclick="RefreshAsync">@I18n.T("Refresh")</button></div>
+            }
+            <div class="pd-tabs" role="group" aria-label="@I18n.T("Patient documents")">
+                <button type="button" disabled="@(busy || selectedPatient is null)" aria-pressed="@(tab == "info" ? "true" : "false")" @onclick='() => ChangeTabAsync("info")'>@I18n.T("Patient info") @CountBadge("info")</button>
+                <button type="button" disabled="@(busy || selectedPatient is null)" aria-pressed="@(tab == "bills" ? "true" : "false")" @onclick='() => ChangeTabAsync("bills")'>@I18n.T("Patient bills") @CountBadge("bills")</button>
+                <button type="button" disabled="@(busy || selectedPatient is null)" aria-pressed="@(tab == "samples" ? "true" : "false")" @onclick='() => ChangeTabAsync("samples")'>@I18n.T("Sample collection IDs") @CountBadge("samples")</button>
+                <button type="button" disabled="@(busy || selectedPatient is null)" aria-pressed="@(tab == "reports" ? "true" : "false")" @onclick='() => ChangeTabAsync("reports")'>@I18n.T("Diagnostic reports") @CountBadge("reports")</button>
+            </div>
+            @if (busy)
+            {
+                <div class="pd-loading" role="status" aria-live="polite"><span class="pd-spinner" aria-hidden="true"></span><span>@I18n.T("Loading documents...")</span></div>
+            }
+            @if (countsFailed) { <p class="pd-help" role="status">@I18n.T("Counts could not be loaded.") <button type="button" class="pd-count-retry" @onclick="LoadCountsAsync">@I18n.T("Try again")</button></p> }
+            @if (!busy && bundle is { } data)
+            {
+                @if (tab == "info")
+                {
+                    <div class="pd-section-heading"><h3>@I18n.T("Patient info")</h3><button type="button" class="btn btn-primary" @onclick='() => PrintAsync("pd-patient-info", "Patient information")'>@I18n.T("Print A5")</button></div>
+                    <article id="pd-patient-info" class="pd-sheet print-document print-a5-sheet">
+                        <PrintDocumentHeader Title="@I18n.T("Patient information")" DocumentNo="@data.Patient.PatientID" BarcodeCode="@($"PAT-{data.Patient.PatientID}")" QrPayload="@BarcodeQr.GeneratePatientQrPayload(data.Patient.ID, data.Patient.PatientID, data.Patient.Name, data.Patient.Contact)" />
+                        <div class="pd-info-heading">@if (!string.IsNullOrWhiteSpace(data.Patient.PhotoData)) { <img src="@data.Patient.PhotoData" alt="@I18n.T("Patient photo")" /> }<h2>@data.Patient.Name</h2></div>
+                        <dl class="pd-info-grid">
+                            <div><dt>@I18n.T("Patient ID")</dt><dd>@data.Patient.PatientID</dd></div>
+                            <div><dt>@I18n.T("Date of birth")</dt><dd>@(data.Patient.DateOfBirth?.ToString("dd MMM yyyy") ?? "—")</dd></div>
+                            <div><dt>@I18n.T("Age") / @I18n.T("Sex")</dt><dd>@Age(data.Patient.DateOfBirth) / @I18n.T(data.Patient.Sex)</dd></div>
+                            <div><dt>@I18n.T("Blood Group")</dt><dd>@(data.Patient.BloodGroup ?? "—")</dd></div>
+                            <div><dt>@I18n.T("Contact No")</dt><dd>@(data.Patient.Contact ?? "—")</dd></div>
+                            <div><dt>@I18n.T("Email")</dt><dd>@(data.Patient.Email ?? "—")</dd></div>
+                            <div><dt>@I18n.T("Father's Name")</dt><dd>@(data.Patient.FatherName ?? "—")</dd></div>
+                            <div><dt>@I18n.T("Mother's Name")</dt><dd>@(data.Patient.MotherName ?? "—")</dd></div>
+                            <div><dt>@I18n.T("Registration date")</dt><dd>@data.Patient.TransDate.ToString("dd MMM yyyy")</dd></div>
+                            <div><dt>@I18n.T("Weight")</dt><dd>@(data.Patient.Weight ?? "—")</dd></div>
+                            <div class="pd-wide"><dt>@I18n.T("Present address")</dt><dd>@Address(data.Patient, false)</dd></div>
+                            <div class="pd-wide"><dt>@I18n.T("Permanent address")</dt><dd>@Address(data.Patient, true)</dd></div>
+                        </dl>
+                        <PrintDeveloperFooter />
+                    </article>
+                }
+                else
+                {
+                    <div class="pd-tools"><label for="pd-date">@I18n.T("Filter by date")<input id="pd-date" type="date" @bind="filterDate" @bind:after="ResetList" /></label><button type="button" class="btn btn-secondary" @onclick="ClearDate">@I18n.T("All dates")</button></div>
+                    @if (tab == "bills")
+                    {
+                        <div class="pd-types"><button type="button" aria-pressed="@(kind == "All" ? "true" : "false")" @onclick='() => SetKind("All")'>@I18n.T("All bills")</button>@foreach (var type in data.Bills.Select(x => x.Kind).Distinct()) { <button type="button" aria-pressed="@(kind == type ? "true" : "false")" @onclick="() => SetKind(type)">@I18n.T(type)</button> }</div>
+                        @foreach (var day in FilteredBills.Take(limit).GroupBy(x => x.Date.Date))
+                        {
+                            <h4 class="pd-date-heading">@day.Key.ToString("dd MMM yyyy")</h4>
+                            @foreach (var bill in day) { <div class="pd-row"><div><strong>@I18n.T(bill.Kind) · @bill.Reference</strong><small>@bill.Date.ToString("hh:mm tt") · @I18n.FormatCurrency(bill.Gross - bill.Discount)</small></div><button type="button" class="btn btn-secondary" @onclick="() => OpenBill(bill)">@I18n.T("View / Print")</button></div> }
+                        }
+                        @if (!FilteredBills.Any()) { <p class="pd-empty">@I18n.T("No bills found for this patient and filter.")</p> }
+                        @if (FilteredBills.Count() > limit) { <button type="button" class="btn btn-secondary" @onclick="LoadMore">@I18n.T("Load more")</button> }
+                        <p class="pd-help">@I18n.T("Only linked records are shown. Walk-in pharmacy bills require matching name and contact.")</p>
+                    }
+                    else if (tab == "samples")
+                    {
+                        @foreach (var day in FilteredSamples.Take(limit).GroupBy(x => x.Date.Date))
+                        {
+                            <h4 class="pd-date-heading">@day.Key.ToString("dd MMM yyyy")</h4>
+                            @foreach (var sample in day) { <div class="pd-row"><div><strong>@sample.Code</strong><small>@sample.Specimen · @I18n.T(sample.Status)</small><small>@(sample.Legacy ? I18n.T("Legacy order reference — not a tube barcode") : I18n.T("Specimen tube")) · @I18n.T("Bill") #@sample.MemoId</small></div>@if (!sample.Legacy) { <button type="button" class="btn btn-secondary" disabled="@(sample.Status is "Rejected" or "Replaced")" @onclick="() => OpenSample(sample)">@I18n.T("Sticker")</button> }</div> }
+                        }
+                        @if (!FilteredSamples.Any()) { <p class="pd-empty">@I18n.T("No sample collection IDs found for this patient and filter.")</p> }
+                        @if (FilteredSamples.Count() > limit) { <button type="button" class="btn btn-secondary" @onclick="LoadMore">@I18n.T("Load more")</button> }
+                    }
+                    else if (tab == "reports")
+                    {
+                        <div class="pd-types"><button type="button" aria-pressed="@(kind == "All" ? "true" : "false")" @onclick='() => SetKind("All")'>@I18n.T("All reports")</button>@foreach (var type in data.Reports.Select(x => x.Kind).Distinct()) { <button type="button" aria-pressed="@(kind == type ? "true" : "false")" @onclick="() => SetKind(type)">@I18n.T(type)</button> }</div>
+                        @foreach (var day in FilteredReports.Take(limit).GroupBy(x => x.Date.Date))
+                        {
+                            <h4 class="pd-date-heading">@day.Key.ToString("dd MMM yyyy")</h4>
+                            @foreach (var report in day) { <div class="pd-row"><div><strong>@I18n.T(report.Kind) · D@(report.MemoId)</strong><small>@report.Tests</small><small>@I18n.T(report.Status)</small></div>@if (report.Available) { <a class="btn btn-primary" href="/portal/report/@report.MemoId" target="_blank" rel="noopener">@I18n.T("View / Print") ↗</a> }</div> }
+                        }
+                        @if (!FilteredReports.Any()) { <p class="pd-empty">@I18n.T("No diagnostic reports found for this patient and filter.")</p> }
+                        @if (FilteredReports.Count() > limit) { <button type="button" class="btn btn-secondary" @onclick="LoadMore">@I18n.T("Load more")</button> }
+                    }
+                }
+                @if (activeBill is { } invoice)
+                {
+                    <section class="pd-preview" aria-label="@I18n.T("Bill preview")"><div class="pd-section-heading"><h3>@invoice.Reference</h3><div><button type="button" class="btn btn-secondary" @onclick="() => activeBill = null">@I18n.T("Close preview")</button><button type="button" class="btn btn-primary" @onclick='() => PrintAsync("pd-invoice", invoice.Reference)'>@I18n.T("Print")</button></div></div>
+                        <article id="pd-invoice" class="pd-sheet print-document print-a5-sheet">
+                            <PrintDocumentHeader Title="@I18n.T(invoice.Kind)" DocumentNo="@invoice.Reference" BarcodeCode="@invoice.Reference" />
+                            <div class="print-grid"><div>@I18n.T("Patient"): <b>@data.Patient.Name</b></div><div>@I18n.T("Patient ID"): <b>@data.Patient.PatientID</b></div><div>@I18n.T("Contact No"): @data.Patient.Contact</div><div>@I18n.T("Date"): @invoice.Date.ToString("dd MMM yyyy hh:mm tt")</div></div>
+                            <table class="data-table"><thead><tr><th>@I18n.T("Description")</th><th>@I18n.T("Qty")</th><th>@I18n.T("Rate")</th><th>@I18n.T("Amount")</th></tr></thead><tbody>@foreach (var line in invoice.Lines) { <tr><td>@I18n.T(line.Description)</td><td>@line.Quantity.ToString("0.##")</td><td>@I18n.FormatCurrency(line.Rate)</td><td>@I18n.FormatCurrency(line.Quantity * line.Rate)</td></tr> }</tbody></table>
+                            <dl class="pd-totals"><div><dt>@I18n.T("Total")</dt><dd>@I18n.FormatCurrency(invoice.Gross)</dd></div><div><dt>@I18n.T("Discount")</dt><dd>@I18n.FormatCurrency(invoice.Discount)</dd></div><div><dt>@I18n.T("Net amount")</dt><dd>@I18n.FormatCurrency(invoice.Gross - invoice.Discount)</dd></div>@if (invoice.Paid.HasValue) { <div><dt>@I18n.T("Paid")</dt><dd>@I18n.FormatCurrency(invoice.Paid.Value)</dd></div> }@if (invoice.Due.HasValue) { <div><dt>@I18n.T("Due")</dt><dd>@I18n.FormatCurrency(invoice.Due.Value)</dd></div> }</dl>
+                            @if (!string.IsNullOrWhiteSpace(invoice.Note)) { <p>@I18n.T(invoice.Note)</p> }
+                            <p>@I18n.T("Copy of the recorded bill. Contact billing for returns or later adjustments.")</p><PrintDeveloperFooter />
+                        </article>
+                    </section>
+                }
+                @if (activeSample is { } sticker)
+                {
+                    <section class="pd-preview"><div class="pd-section-heading"><h3>@I18n.T("Sticker")</h3><div><button type="button" class="btn btn-secondary" @onclick="() => activeSample = null">@I18n.T("Close preview")</button><button type="button" class="btn btn-primary" @onclick='() => PrintAsync("unique-tube-label", sticker.Code)'>@I18n.T("Print Sticker")</button></div></div>
+                        <div id="unique-tube-label" class="lab-unique-tube-label" data-label-width="50" data-label-height="32"><strong>@data.Patient.Name</strong><br />PID: @data.Patient.PatientID · Bill: @sticker.MemoId<br />@sticker.Specimen<br />@((MarkupString)BarcodeQr.GenerateBarcodeSvg(sticker.Code, 38, false))<div><strong>@sticker.Code</strong></div><small>@I18n.T("Collected"): @(sticker.CollectedAt?.ToString("dd/MM/yyyy HH:mm") ?? I18n.T("Not collected"))</small></div>
+                    </section>
+                }
+            }
+            else if (!busy && !searching && matches.Count == 0 && message is null) { <p class="pd-empty">@I18n.T(selectedPatient is null ? "Search by Patient ID, name or contact number to get started." : "Choose a document button to load its data.")</p> }
+        </div>
+        <footer class="pd-footer"><span>@I18n.T("Patient records and printable documents")</span><button type="button" class="btn btn-secondary" @onclick="CloseAsync">@I18n.T("Close")</button></footer>
+    </section>
+</div>
+</AuthorizeView>
+
+@code {
+    [Parameter] public string? InitialPatientId { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    private string query = "", tab = "", kind = "All";
+    private string? message;
+    private bool busy, searching, suggestionsOpen, disposed;
+    private void HideSuggestions() => suggestionsOpen = false;
+    private void ShowSuggestions() => suggestionsOpen = matches.Count > 0;
+    private int searchVersion;
+    private CancellationTokenSource? searchCancellation;
+    private string? focusPreview;
+    private int limit = 20;
+    private DateTime? filterDate;
+    private List<Registration> matches = [];
+    private Registration? selectedPatient;
+    private PatientDocumentBundle? bundle;
+    private readonly Dictionary<string, int> documentCounts = [];
+    private string CountLabel(string section) => documentCounts.TryGetValue(section, out var count) ? count.ToString() : "—";
+    private bool countsLoading, countsFailed;
+    private int countsVersion;
+    private CancellationTokenSource? countsCancellation;
+    private RenderFragment CountBadge(string section) => @<span class="pd-count" aria-live="polite">@if (countsLoading && !documentCounts.ContainsKey(section)) { <span class="pd-spinner pd-spinner-small" role="img" aria-label="@I18n.T("Loading counts...")"></span> } else { @CountLabel(section) }</span>;
+    private void CancelCounts()
+    {
+        countsVersion++; countsCancellation?.Cancel(); countsCancellation?.Dispose(); countsCancellation = null;
+        countsLoading = false; countsFailed = false;
+    }
+    private async Task LoadCountsAsync()
+    {
+        if (selectedPatient is null || disposed) return;
+        var id = selectedPatient.PatientID;
+        CancelCounts();
+        var version = countsVersion;
+        countsCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+        var ct = countsCancellation.Token;
+        countsLoading = true;
+        try
+        {
+            var counts = await Documents.CountAsync(id, ct);
+            if (!disposed && version == countsVersion && selectedPatient?.PatientID == id)
+            {
+                if (counts is null) { countsFailed = true; return; }
+                documentCounts.TryAdd("info", counts.Info); documentCounts.TryAdd("bills", counts.Bills);
+                documentCounts.TryAdd("samples", counts.Samples); documentCounts.TryAdd("reports", counts.Reports);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Unable to load patient document counts");
+            if (!disposed && version == countsVersion) countsFailed = true;
+        }
+        finally { if (!disposed && version == countsVersion) countsLoading = false; }
+    }
+    private PatientDocumentBill? activeBill;
+    private PatientDocumentSample? activeSample;
+    private readonly CancellationTokenSource cancellation = new();
+    private IEnumerable<PatientDocumentBill> FilteredBills => bundle!.Bills.Where(x => (kind == "All" || x.Kind == kind) && MatchesDate(x.Date));
+    private IEnumerable<PatientDocumentSample> FilteredSamples => bundle!.Samples.Where(x => MatchesDate(x.Date));
+    private IEnumerable<PatientDocumentReport> FilteredReports => bundle!.Reports.Where(x => (kind == "All" || x.Kind == kind) && MatchesDate(x.Date));
+    private bool MatchesDate(DateTime date) => filterDate is null || date.Date == filterDate.Value.Date;
+    protected override void OnInitialized() => query = InitialPatientId ?? "";
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) await JS.InvokeVoidAsync("hpmPatientDocuments.open");
+        if (focusPreview is { } id) { focusPreview = null; await JS.InvokeVoidAsync("hpmPatientDocuments.preview", id); }
+    }
+    private void OpenBill(PatientDocumentBill bill) { activeBill = bill; activeSample = null; focusPreview = "pd-invoice"; }
+    private void OpenSample(PatientDocumentSample sample) { activeSample = sample; activeBill = null; focusPreview = "unique-tube-label"; }
+    private Task SearchAsync() => FindPatientsAsync(false);
+    private Task OnQueryChangedAsync() => FindPatientsAsync(true);
+    private void CancelSearch()
+    {
+        searchVersion++;
+        searchCancellation?.Cancel(); searchCancellation?.Dispose(); searchCancellation = null;
+        searching = false;
+        suggestionsOpen = false;
+    }
+    private async Task FindPatientsAsync(bool debounce)
+    {
+        if (busy || disposed) return;
+        CancelSearch();
+        CancelCounts();
+        var version = searchVersion;
+        bundle = null; selectedPatient = null; matches = []; message = null; documentCounts.Clear(); ChangeTab("");
+        var term = query.Trim();
+        if (term.Length < 2) { if (!debounce) message = "Enter at least 2 characters of a Patient ID, name or contact number."; return; }
+        searchCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+        var ct = searchCancellation.Token;
+        searching = true;
+        try
+        {
+            if (debounce) await Task.Delay(300, ct);
+            var result = await Documents.SearchAsync(term, ct);
+            if (!disposed && version == searchVersion)
+            {
+                matches = result;
+                suggestionsOpen = matches.Count > 0;
+                if (matches.Count == 0) message = "No matching patient found.";
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Unable to search patient document suggestions");
+            if (!disposed && version == searchVersion) message = "Documents could not be loaded. Please try again.";
+        }
+        finally { if (!disposed && version == searchVersion) searching = false; }
+    }
+    private async Task SelectPatientAsync(Registration patient)
+    {
+        if (busy) return;
+        CancelSearch();
+        documentCounts.Clear(); documentCounts["info"] = 1;
+        selectedPatient = patient; bundle = null; matches = []; message = null; ChangeTab("");
+        await LoadCountsAsync();
+    }
+    private async Task ChangeTabAsync(string value)
+    {
+        if (busy || selectedPatient is null) return;
+        var id = selectedPatient.PatientID;
+        bundle = null; message = null; ChangeTab(value);
+        await RunAsync(async () =>
+        {
+            bundle = await Documents.LoadAsync(id, cancellation.Token, section: value);
+            if (bundle is null) { message = "Patient record not found."; return; }
+            documentCounts[value] = value switch
+            {
+                "info" => 1, "bills" => bundle.Bills.Count, "samples" => bundle.Samples.Count,
+                "reports" => bundle.Reports.Count(x => x.Available), _ => 0
+            };
+        });
+    }
+    private Task RefreshAsync() => tab.Length == 0 ? Task.CompletedTask : ChangeTabAsync(tab);
+    private async Task RunAsync(Func<Task> action)
+    {
+        busy = true;
+        await InvokeAsync(StateHasChanged);
+        await Task.Yield();
+        try { await action(); }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception ex) { Logger.LogError(ex, "Unable to load patient document modal"); message = "Documents could not be loaded. Please try again."; }
+        finally { busy = false; }
+    }
+    private void ChangeTab(string value) { tab = value; kind = "All"; filterDate = null; ResetList(); }
+    private void SetKind(string value) { kind = value; ResetList(); }
+    private void ClearDate() { filterDate = null; ResetList(); }
+    private void ResetList() { limit = 20; activeBill = null; activeSample = null; }
+    private void LoadMore() => limit += 20;
+    private async Task PrintAsync(string id, string title)
+    {
+        try { await JS.InvokeVoidAsync("hpm.printElement", id, title); }
+        catch (JSException ex) { Logger.LogWarning(ex, "Unable to print patient document"); message = "Printing failed. Please try again."; }
+    }
+    private Task HandleKeyAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CloseAsync() : Task.CompletedTask;
+    private Task CloseAsync() => OnClose.InvokeAsync();
+    private static string Address(Registration p, bool permanent)
+    {
+        var parts = permanent ? new[] { p.PermanentVillage, p.PermanentPO, p.PermanentPS, p.PermanentDistrict } : new[] { p.PresentVillage, p.PresentPO, p.PresentPS, p.PresentDistrict };
+        return string.Join(", ", parts.Where(x => !string.IsNullOrWhiteSpace(x))) is { Length: > 0 } address ? address : "—";
+    }
+    private static string Age(DateTime? birth)
+    {
+        if (birth is null || birth > PublicAppointmentBooking.Today) return "—";
+        var years = PublicAppointmentBooking.Today.Year - birth.Value.Year;
+        if (birth.Value.Date > PublicAppointmentBooking.Today.AddYears(-years)) years--;
+        return years.ToString();
+    }
+    public async ValueTask DisposeAsync()
+    {
+        if (disposed) return; disposed = true; CancelSearch(); CancelCounts(); cancellation.Cancel(); cancellation.Dispose();
+        try { await JS.InvokeVoidAsync("hpmPatientDocuments.close"); } catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException) { }
+    }
+}
