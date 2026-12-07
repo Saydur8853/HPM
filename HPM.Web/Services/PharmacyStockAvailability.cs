@@ -16,8 +16,11 @@ public static class PharmacyStockAvailability
 
     public static Summary Summarize(IEnumerable<MedicineStoreBalance> balances, DateTime today)
     {
+        // Plain predicate (same rule as AvailableOn). Compiling the expression here cost milliseconds per call
+        // and the stock page calls this once per medicine/store row, which froze the page on real data.
+        var day = today.Date;
         var positive = balances.Where(x => x.Balance > 0).ToList();
-        var available = positive.Where(AvailableOn(today).Compile()).ToList();
+        var available = positive.Where(x => x.ExpireDate == null || x.ExpireDate >= day).ToList();
         return new Summary(available.Sum(x => x.Balance),
             positive.Where(x => x.ExpireDate < today.Date).Sum(x => x.Balance),
             available.Select(x => x.ExpireDate).DefaultIfEmpty().Min());
