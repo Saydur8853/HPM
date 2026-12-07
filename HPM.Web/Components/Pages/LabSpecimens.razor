@@ -44,7 +44,7 @@
                 </div>
             </section>
             <div class="specimen-content-grid">
-                <section class="specimen-panel specimen-allocation-panel">
+                <section id="specimen-allocation" tabindex="-1" class="specimen-panel specimen-allocation-panel">
                     <div class="specimen-panel-heading"><h3>@(parentId != null ? "Create aliquot" : replacesId != null ? "Recollect sample" : "Create sample tube")</h3></div>
                     @if (parentId != null || replacesId != null)
                     {
@@ -95,7 +95,7 @@
                         <div class="specimen-table-scroll"><table class="specimen-table"><thead><tr><th>Tube / specimen</th><th>Tests</th><th>Status / times</th><th>Actions</th></tr></thead><tbody>
                         @foreach (var tube in tubes)
                         {
-                            <tr @key="tube.ID"><td><strong class="specimen-barcode">@tube.Barcode</strong><span class="specimen-cell-detail">@tube.SpecimenType</span>
+                            <tr @key="tube.ID" id="@($"specimen-tube-{tube.ID}")" tabindex="-1" class="@(TubeId == tube.ID ? "specimen-tube-selected" : "")"><td><strong class="specimen-barcode">@tube.Barcode</strong><span class="specimen-cell-detail">@tube.SpecimenType</span>
                                 @if (tube.ParentID != null) { <small class="specimen-cell-detail">Parent: @LabTubeCode.Encode(tube.ParentID.Value)</small> }
                                 @if (tube.ReplacesID != null) { <small class="specimen-cell-detail">Replaces: @LabTubeCode.Encode(tube.ReplacesID.Value)</small> }
                             </td><td><ul class="specimen-tube-tests">@foreach (var test in tube.Tests) { <li>@Name(test.ServiceID) @if (test.Occurrence > 1) { <small> · Sample @test.Occurrence</small> }</li> }</ul></td>
@@ -119,7 +119,7 @@
             </div>
             @if (label != null)
             {
-                <section class="specimen-panel specimen-label-panel">
+                <section id="specimen-label-history" tabindex="-1" class="specimen-panel specimen-label-panel">
                     <div class="specimen-panel-heading"><h3>Label &amp; history</h3><span class="specimen-barcode">@label.Barcode</span></div>
                     <div class="specimen-label-grid">
                         <div class="specimen-label-controls">
@@ -153,6 +153,8 @@
 
 @code {
     [SupplyParameterFromQuery(Name = "bill")] public long? BillId { get; set; }
+    [SupplyParameterFromQuery(Name = "tube")] public long? TubeId { get; set; }
+    [SupplyParameterFromQuery(Name = "view")] public string? ViewMode { get; set; }
     private string query = "", message = "", specimenType = "", reason = "", rejectReason = "";
     private CashMemoDInvestigation? bill;
     private List<LabSpecimen> tubes = [];
@@ -182,7 +184,21 @@
     private long? parentId, replacesId;
     private bool busy;
     private int labelWidth = 50, labelHeight = 32;
-    protected override async Task OnInitializedAsync() { if (BillId != null) { query = BillId.ToString()!; await SearchAsync(); } }
+    private string? pendingFocus;
+    private (long? Bill, long? Tube, string? View)? loadedRoute;
+    protected override async Task OnParametersSetAsync()
+    {
+        var route = (BillId, TubeId, ViewMode);
+        if (loadedRoute == route) return;
+        loadedRoute = route;
+        if (BillId != null) { query = BillId.ToString()!; await SearchAsync(); }
+    }
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (pendingFocus is not { } target) return;
+        pendingFocus = null;
+        await JS.InvokeVoidAsync("hpm.focusElementById", target);
+    }
     private string Name(int id) => names.GetValueOrDefault(id, $"Test {id}");
     private Task SearchKey(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs e) => e.Key == "Enter" ? SearchAsync() : Task.CompletedTask;
     private async Task<int> UserAsync() => int.Parse((await Authentication.GetAuthenticationStateAsync()).User.FindFirstValue(ClaimTypes.NameIdentifier)!);
@@ -218,6 +234,19 @@
         if (choices.Count == 1 && !tubes.Any(t => t.Status is not ("Rejected" or "Replaced") &&
             t.Tests.Any(x => x.MemoItemID == choices[0].ItemID && x.Occurrence == choices[0].Occurrence))) choices[0].Selected = true;
         ApplyContainerDefault(); message = "";
+        if (TubeId is { } selectedId)
+        {
+            var selected = tubes.SingleOrDefault(x => x.ID == selectedId);
+            if (selected == null) throw new InvalidOperationException("The selected tube was not found on this bill.");
+            await ShowLabel(selected);
+            pendingFocus = ViewMode == "label" ? "specimen-label-history" : $"specimen-tube-{selected.ID}";
+            if (ViewMode == "recollect")
+            {
+                if (selected.Status != "Rejected") throw new InvalidOperationException("Only a rejected tube can be recollected. Refresh its status.");
+                Prepare(selected, true);
+                pendingFocus = "specimen-allocation";
+            }
+        }
     });
     private async Task ReloadAsync()
     {

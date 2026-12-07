@@ -1070,7 +1070,7 @@ window.hpm = {
         frame.style.border = '0';
         document.body.appendChild(frame);
         const printWindow = frame.contentWindow;
-        const isUniqueTubeLabel = elementId === 'unique-tube-label';
+        const isUniqueTubeLabel = elementId === 'unique-tube-label' || (source && source.classList.contains('lab-unique-tube-label'));
         const labelWidth = Math.min(75, Math.max(40, Number(source.dataset.labelWidth) || 50));
         const labelHeight = Math.min(60, Math.max(25, Number(source.dataset.labelHeight) || 32));
         const isTubeLabel = isUniqueTubeLabel || elementId === 'sample-sticker-print' || elementId === 'tube-label-print' || elementId === 'imaging-tag-print' || (source && (source.classList.contains('specimen-tube-label') || source.classList.contains('tube-labels-container') || source.classList.contains('sample-sticker-label') || source.classList.contains('imaging-study-tag')));
@@ -1089,9 +1089,9 @@ window.hpm = {
             ${isUniqueTubeLabel ? `
             @page { size: ${labelWidth}mm ${labelHeight}mm; margin: 0; }
             * { box-sizing: border-box; }
-            html, body { margin: 0 !important; padding: 0 !important; width: ${labelWidth}mm !important; background: white; color: black; font-family: Arial, sans-serif; }
-            .lab-unique-tube-label { width: ${labelWidth}mm !important; min-height: 0 !important; padding: 1.5mm; border: none; font-size: 8px; line-height: 1.2; overflow-wrap: anywhere; }
-            .lab-unique-tube-label svg { display: block; width: 100%; height: 7mm; margin: 1mm 0; }
+            html, body { margin: 0 !important; padding: 0 !important; width: ${labelWidth}mm !important; height: ${labelHeight}mm !important; background: white; color: black; font-family: Arial, sans-serif; }
+            .lab-unique-tube-label { width: ${labelWidth}mm !important; min-height: ${labelHeight}mm !important; padding: 1.5mm !important; border: none !important; box-shadow: none !important; font-size: 8.5px; line-height: 1.2; overflow-wrap: anywhere; }
+            .lab-unique-tube-label svg { display: block; width: 100%; max-width: 100%; height: 9mm; margin: 0.8mm auto; }
             ` : isTubeLabel ? `
             @page { size: 40mm 20mm; margin: 0; }
             * { box-sizing: border-box !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }

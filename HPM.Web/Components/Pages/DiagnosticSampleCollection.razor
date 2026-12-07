@@ -5,48 +5,49 @@
 @inject IJSRuntime JS
 @inject NavigationManager NavigationManager
 @inject IBarcodeQrService BarcodeQr
+@inject LabSpecimenService Specimens
+@inject IServiceProvider ServiceProvider
+@using CollectionItem = HPM.Web.Services.SampleCollectionQueueItem
 @implements IDisposable
 @using System.Security.Claims
 @using HPM.Web.Components.Common
 @using HPM.Web.Data
 @using HPM.Web.Data.Entities
 @using HPM.Web.Services
+@using Microsoft.Extensions.DependencyInjection
 
 <PageTitle>@I18n.T("Sample Collection") | @Branding.HospitalName</PageTitle>
-<div class="alert alert-info">New collections use <a href="/diagnostic/specimens">Specimen tubes / unique barcodes</a>. Allocate the tube, then record collection and laboratory receipt. SMP codes below are legacy order references.</div>
+
 
 <div class="worklist-classic-fit sample-history-workspace">
     <!-- Topbar -->
     <div class="worklist-classic-topbar">
         <div class="tickets-top-left">
             <h1 class="tickets-page-title">
-                <span>🩸</span>
-                <span>@I18n.T("Pathology Sample Collection")</span>
+                <span>@I18n.T("Sample Collection Queue")</span>
             </h1>
-            <span class="tickets-count-pill">@filteredItems.Count @I18n.T("Samples")</span>
+            <div class="sample-queue-counts">
+                <span class="tickets-count-pill">@filteredItems.Select(x => x.MemoID).Distinct().Count() @I18n.T("Bills")</span>
+                <span class="tickets-count-pill">@filteredItems.SelectMany(x => x.Tests.Select(t => (x.MemoID, t.ItemID, t.Occurrence))).Distinct().Count() @I18n.T("Tests")</span>
+                <span class="tickets-count-pill">@filteredItems.Count(x => x.TubeID != null) @I18n.T("Tubes")</span>
+            </div>
             @if (!string.IsNullOrWhiteSpace(message))
             {
                 <span class="tickets-inline-alert @messageClass">@message</span>
             }
         </div>
         <div class="tickets-top-actions">
-            <select class="classic-input tickets-select" @bind="statusFilter" @bind:after="ResetAndLoadAsync" disabled="@loading">
-                <option value="all">@I18n.T("All Statuses")</option>
-                <option value="Pending">@I18n.T("Pending Collection")</option>
-                <option value="Collected">@I18n.T("Collected")</option>
-                <option value="Received">@I18n.T("Received in lab")</option>
-                <option value="Completed">@I18n.T("Completed / Published")</option>
-            </select>
-            <label class="sample-history-date">@I18n.T("From")<input type="date" class="classic-input" @bind="dateFrom" @bind:after="ResetAndLoadAsync" disabled="@loading" /></label>
-            <label class="sample-history-date">@I18n.T("To")<input type="date" class="classic-input" @bind="dateTo" @bind:after="ResetAndLoadAsync" disabled="@loading" /></label>
+            <label class="sample-history-date"><span>@I18n.T("From")</span><input type="date" class="classic-input" @bind="dateFrom" @bind:after="ResetAndLoadAsync" disabled="@loading" /></label>
+            <label class="sample-history-date"><span>@I18n.T("To")</span><input type="date" class="classic-input" @bind="dateTo" @bind:after="ResetAndLoadAsync" disabled="@loading" /></label>
             <div class="tickets-search-wrap">
                 <input class="classic-input"
                        @bind="search"
                        @bind:event="oninput"
                        disabled="@loading"
                        @onkeydown="HandleSearchKeyDown"
-                       placeholder="@I18n.T("Bill ID, PID, Phone, Name...")" />
-                <span class="tickets-search-icon">🔍</span>
+                       aria-label="@I18n.T("Search samples")"
+                       placeholder="@I18n.T("Scan tube / Bill / PID / Phone / Name")" />
+                <span class="tickets-search-icon" aria-hidden="true"><SearchIcon /></span>
                 @if (!string.IsNullOrWhiteSpace(search))
                 {
                     <button type="button"
@@ -56,7 +57,7 @@
                 }
             </div>
             <button type="button" class="btn btn-secondary tickets-btn" @onclick="SearchOrRefreshAsync" disabled="@loading" title="@I18n.T("Search / Refresh list")">
-                🔄 @I18n.T("Refresh")
+                @I18n.T("Refresh")
             </button>
         </div>
     </div>
@@ -64,36 +65,32 @@
     <!-- Main Workspace -->
     <div class="worklist-classic-workspace">
         <div class="worklist-card">
-            <div class="worklist-header" style="display: flex; justify-content: space-between; align-items: center;">
-                <div>
-                    <h2>@I18n.T("Collection queue & history")</h2>
-                    <small class="sample-history-hint">@I18n.T("Collected includes received and completed samples. Dates use collection date, or bill date when uncollected.")</small>
-                    @if (filteredItems.Count > 0 && !string.IsNullOrWhiteSpace(search))
+            <div class="sample-queue-toolbar">
+                <nav class="sample-queue-tabs" aria-label="@I18n.T("Collection queue filters")">
+                    @foreach (var tab in QueueTabs)
                     {
-                        <small style="color: #64748b; margin-left: 8px;">(Found @filteredItems.Count match@(filteredItems.Count > 1 ? "es" : ""))</small>
+                        <button type="button" class="sample-queue-tab @(statusFilter == tab.Status ? "active" : "")"
+                                aria-pressed="@(statusFilter == tab.Status ? "true" : "false")" disabled="@loading"
+                                @onclick="() => SetStatusAsync(tab.Status)">@I18n.T(tab.Label)</button>
                     }
-                </div>
-                <div style="display: flex; gap: 8px; align-items: center;">
-                    <span class="pill" style="background: #fef3c7; color: #92400e; border: 1px solid #fde68a;">
-                        ⏳ @items.Count(x => x.Status == "Pending") @I18n.T("Waiting")
-                    </span>
-                    <span class="pill pill-success">
-                        ✓ @items.Count(x => SampleCollectionHistoryQuery.MatchesStatus("Collected", x.Status, x.CollectedAt)) @I18n.T("Collected")
-                    </span>
-                </div>
+                </nav>
+                @if (filteredItems.Count > 0 && !string.IsNullOrWhiteSpace(search))
+                {
+                    <span class="sample-match-count">@filteredItems.Count match@(filteredItems.Count > 1 ? "es" : "")</span>
+                }
             </div>
 
             <div class="worklist-table-scroll data-table-wrap">
                 <table class="data-table">
                     <thead>
                         <tr>
-                            <th style="width: 110px;">@I18n.T("Bill No")</th>
-                            <th>@I18n.T("Patient Details")</th>
+                            <th style="width: 150px;">@I18n.T("Bill No")</th>
+                            <th style="min-width: 165px;">@I18n.T("Patient Details")</th>
                             <th>@I18n.T("Ordered Test")</th>
-                            <th style="width: 140px;">@I18n.T("Sample ID / reference")</th>
+                            <th style="width: 130px;">@I18n.T("Tube barcode")</th>
                             <th style="width: 130px;">@I18n.T("Sample Type")</th>
-                            <th style="width: 110px;">@I18n.T("Status")</th>
-                            <th style="text-align: right; min-width: 260px;">@I18n.T("Actions")</th>
+                            <th style="width: 145px;">@I18n.T("Status")</th>
+                            <th style="text-align: right; min-width: 220px;">@I18n.T("Next action")</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -104,128 +101,124 @@
                         else if (filteredItems.Count == 0)
                         {
                             <tr>
-                                <td colspan="7" class="dtm-empty" style="padding: 32px 16px; text-align: center;">
-                                    <div style="font-size: 28px; margin-bottom: 6px;">🧪</div>
+                                <td colspan="7" class="dtm-empty" style="padding: 36px 16px; text-align: center;">
                                     <div style="font-weight: 600; color: #475569;">@I18n.T("No pathology samples found.")</div>
                                     <div class="sample-history-hint">@I18n.T("Try another status, date range or patient.")</div>
                                 </td>
                             </tr>
                         }
-                        @foreach (var item in loading ? Enumerable.Empty<CollectionItem>() : filteredItems)
+                        @if (!loading)
                         {
-                            <tr>
-                                <td>
-                                    <strong style="color: #0284c7; font-size: 12.5px;">#@item.MemoID</strong>
-                                    <br />
-                                    <small style="color: #64748b; font-weight: 600;">@(string.IsNullOrWhiteSpace(item.PatientID) ? I18n.T("Walk-in") : item.PatientID)</small>
-                                </td>
-                                <td>
-                                    <strong>@item.PatientName</strong>
-                                    <br />
-                                    <small style="color: #64748b;">
-                                        @item.Age / @item.Sex
-                                        @if (!string.IsNullOrWhiteSpace(item.Contact))
-                                        {
-                                            <span> &bull; 📞 @item.Contact</span>
-                                        }
-                                    </small>
-                                </td>
-                                <td>
-                                    <strong>@item.TestName</strong>
-                                    <br />
-                                    <small style="color: #64748b;">Test ID: #@item.ServiceID</small>
-                                </td>
-                                <td>
-                                    @if (item.TubeCodes.Length > 0)
+                            for (var i = 0; i < filteredItems.Count; i++)
+                            {
+                                var item = filteredItems[i];
+                                var sameAsPrev = i > 0 && filteredItems[i - 1].MemoID == item.MemoID;
+                                var sameAsNext = i + 1 < filteredItems.Count && filteredItems[i + 1].MemoID == item.MemoID;
+                                var groupSize = 1;
+                                if (!sameAsPrev)
+                                {
+                                    while (i + groupSize < filteredItems.Count && filteredItems[i + groupSize].MemoID == item.MemoID)
                                     {
-                                        <a href="@($"/diagnostic/specimens?bill={item.MemoID}")" class="sample-history-codes">@item.TubeCodes</a>
+                                        groupSize++;
                                     }
-                                    else { <code>SMP-@item.MemoID-@item.ServiceID</code> }
-                                </td>
-                                <td>
-                                    @if (item.Status != "Pending" || item.TubeCodes.Length > 0)
+                                }
+                                var rowClass = sameAsPrev
+                                    ? (sameAsNext ? "sample-bill-subrow" : "sample-bill-subrow sample-bill-group-end")
+                                    : (sameAsNext ? "sample-bill-group-head" : "");
+                                var mergedClass = groupSize > 1 ? "sample-bill-merged-cell" : null;
+                                var patientMeta = sameAsPrev ? "" : FormatPatientMeta(item);
+                                var latestStage = GetLatestStatusTimestamp(item);
+                                <tr class="@rowClass">
+                                    @if (!sameAsPrev)
                                     {
-                                        <span>@item.SpecimenType</span>
-                                    }
-                                    else
-                                    {
-                                    <select class="classic-input tickets-select"
-                                            value="@item.SpecimenType"
-                                            disabled="@(item.Status != "Pending" || item.TubeCodes.Length > 0)"
-                                            @onchange="e => UpdateSpecimenAsync(item, e.Value?.ToString())"
-                                            style="font-size: 11px; padding: 2px 6px; height: 26px;">
-                                        <option>Blood</option>
-                                        <option>Serum</option>
-                                        <option>Plasma</option>
-                                        <option>Urine</option>
-                                        <option>Stool</option>
-                                        <option>Swab</option>
-                                        <option>Sputum</option>
-                                        <option>Other</option>
-                                    </select>
-                                    }
-                                </td>
-                                <td>
-                                    <span class="pill @(item.Status == "Collected" ? "pill-success" : "")" style="font-size: 11px; padding: 2px 7px;">
-                                        @I18n.T(item.Status)
-                                    </span>
-                                    @if (item.CollectedAt is { } collected) { <small class="sample-history-time">@I18n.T("Collected"): @collected.ToString("dd MMM yyyy hh:mm tt")</small> }
-                                    @if (item.ReceivedAt is { } received) { <small class="sample-history-time">@I18n.T("Received"): @received.ToString("dd MMM yyyy hh:mm tt")</small> }
-                                    @if (item.CompletedAt is { } completed) { <small class="sample-history-time">@I18n.T("Completed"): @completed.ToString("dd MMM yyyy hh:mm tt")</small> }
-                                </td>
-                                <td style="text-align: right;">
-                                    <div class="sample-actions-wrap">
-                                        <!-- View Bill Button -->
-                                        <button type="button"
-                                                class="btn btn-secondary sample-action-btn"
-                                                @onclick="() => ViewBillAsync(item)"
-                                                title="@I18n.T("View Cash Memo / Bill Paper")">
-                                            📄 @I18n.T("View Bill")
-                                        </button>
-
-                                        <!-- Barcode Sticker Print Button -->
-                                        <button type="button"
-                                                class="btn btn-secondary sample-action-btn"
-                                                @onclick="() => OpenBarcodeSticker(item)"
-                                                title="@I18n.T("Print Barcode Sticker for this test tube")">
-                                            🏷️ @I18n.T("Sticker")
-                                        </button>
-
-                                        <!-- Collect / Collected + Recollect Button Flow -->
-                                        @if (item.Status == "Pending")
-                                        {
+                                        <td rowspan="@groupSize" class="@mergedClass">
+                                            <strong class="sample-bill-id">#@item.MemoID</strong>
+                                            <time class="sample-queue-bill-date" datetime="@item.TransDate.ToString("yyyy-MM-ddTHH:mm:ss")">@item.TransDate.ToString("dd MMM yyyy") · @item.TransDate.ToString("hh:mm tt")</time>
                                             <button type="button"
-                                                    class="btn btn-primary sample-collect-btn"
-                                                    @onclick="() => CollectAsync(item)"
-                                                    title="@I18n.T("Collect Sample Now")">
-                                                🧪 @I18n.T("Collect Sample")
+                                                    class="btn sample-action-btn sample-bill-inline-btn @(item.IsPaid ? "sample-bill-btn-paid" : item.IsIpdBill ? "sample-bill-btn-ipd" : "sample-bill-btn-due")"
+                                                    @onclick="() => ViewBillAsync(item)"
+                                                    title="@I18n.T("View Cash Memo / Bill Paper")">
+                                                @(item.IsPaid ? I18n.T("View Bill - Paid") : item.IsIpdBill ? I18n.T("View Bill - IPD") : I18n.T("View Bill - Due"))
                                             </button>
-                                        }
-                                        else if (item.Status == "Collected")
+                                        </td>
+                                        <td rowspan="@groupSize" class="@mergedClass">
+                                            <strong class="sample-patient-name">@item.PatientName</strong>
+                                            <small class="sample-history-time">PID: @(string.IsNullOrWhiteSpace(item.PatientID) ? I18n.T("Walk-in") : item.PatientID)</small>
+                                            @if (!string.IsNullOrWhiteSpace(patientMeta))
+                                            {
+                                                <small class="sample-history-time">@patientMeta</small>
+                                            }
+                                        </td>
+                                    }
+                                    <td>
+                                        <ul class="sample-queue-tests">
+                                            @foreach (var test in item.Tests)
+                                            {
+                                                <li><span class="sample-test-name">@test.Name</span>@if (test.Occurrence > 1) { <small> · @I18n.T("Sample") @test.Occurrence</small> }</li>
+                                            }
+                                        </ul>
+                                    </td>
+                                    <td>
+                                        @if (item.TubeID != null)
                                         {
-                                            <div class="collected-group">
-                                                <span class="sample-collected-badge" title="@(item.CollectedAt.HasValue ? $"{I18n.T("Collected at")}: {item.CollectedAt.Value:dd MMM, hh:mm tt}" : I18n.T("Sample Collected"))">
-                                                    ✓ @I18n.T("Collected")
-                                                    @if (item.CollectedAt.HasValue)
-                                                    {
-                                                        <small>@item.CollectedAt.Value.ToString("hh:mm tt")</small>
-                                                    }
-                                                </span>
-                                                <button type="button"
-                                                        class="btn-recollect-pill"
-                                                        @onclick="() => RecollectAsync(item)"
-                                                        title="@I18n.T("Recollect sample if damaged, insufficient or hemolyzed")">
-                                                    🔄 @I18n.T("Recollect")
-                                                </button>
-                                            </div>
+                                            <a href="@item.DetailsUrl"
+                                               class="sample-history-codes"
+                                               @onclick:preventDefault="true"
+                                               @onclick="() => OpenCollectionModalAsync(item, labelTubeId: item.TubeID)">@item.TubeCodes</a>
                                         }
                                         else
                                         {
-                                            <a class="btn btn-secondary sample-action-btn" href="@($"/diagnostic/specimens?bill={item.MemoID}")">@I18n.T("Collection history")</a>
+                                            <span class="sample-history-hint">@I18n.T(item.Status == "Pending" ? "Tube not created" : "Legacy collection")</span>
                                         }
-                                    </div>
-                                </td>
-                            </tr>
+                                    </td>
+                                    <td><span class="sample-type-text">@I18n.T(item.SpecimenType)</span></td>
+                                    <td title="@FormatStatusTimeline(item)">
+                                        <span class="pill sample-queue-status-@item.Status.ToLowerInvariant() sample-status-pill">
+                                            @I18n.T(item.Status)
+                                        </span>
+                                        @if (latestStage is { } stage)
+                                        {
+                                            <small class="sample-history-time">@stage.Label · @stage.At.ToString("dd MMM, hh:mm tt")</small>
+                                        }
+                                    </td>
+                                    <td style="text-align: right;">
+                                        <div class="sample-actions-wrap">
+                                            @if (item.TubeID != null && item.Status is not ("Rejected" or "Replaced"))
+                                            {
+                                                <a class="btn btn-secondary sample-action-btn"
+                                                   href="@item.LabelUrl"
+                                                   @onclick:preventDefault="true"
+                                                   @onclick="() => OpenCollectionModalAsync(item, labelTubeId: item.TubeID, labelOnly: true)">@I18n.T("Label")</a>
+                                            }
+                                            @if (item.Status == "Pending")
+                                            {
+                                                <button type="button"
+                                                        class="btn btn-primary sample-action-btn"
+                                                        @onclick="() => OpenCollectionModalAsync(item, focusTubeId: item.TubeID)">
+                                                    @I18n.T(item.TubeID == null ? "Create tubes / collect" : "Collect sample")
+                                                </button>
+                                            }
+                                            else if (item.Status == "Collected" && item.TubeID != null)
+                                            {
+                                                <button type="button" class="btn btn-primary sample-action-btn" disabled="@(receiving || loading)"
+                                                        @onclick="() => ReceiveAsync(item)">@I18n.T("Receive in lab")</button>
+                                            }
+                                            else if (item.Status == "Rejected" && item.TubeID != null)
+                                            {
+                                                <button type="button"
+                                                        class="btn btn-primary sample-action-btn"
+                                                        @onclick="() => OpenCollectionModalAsync(item, recollectTubeId: item.TubeID, focusTubeId: item.TubeID)">
+                                                    @I18n.T("Recollect")
+                                                </button>
+                                            }
+                                            <a class="btn btn-secondary sample-action-btn"
+                                               href="@item.DetailsUrl"
+                                               @onclick:preventDefault="true"
+                                               @onclick="() => OpenCollectionModalAsync(item, focusTubeId: item.TubeID)">@I18n.T("Details")</a>
+                                        </div>
+                                    </td>
+                                </tr>
+                            }
                         }
                     </tbody>
                 </table>
@@ -238,64 +231,6 @@
     </div>
 </div>
 
-<!-- ==========================================================================
-     Modal 1: Barcode Sticker Preview & Direct Print Modal Dialog
-     ========================================================================== -->
-@if (showStickerModal && stickerItem != null)
-{
-    <div class="diag-modal-backdrop" @onclick="CloseStickerModal" style="z-index: 2100;">
-        <div class="sample-sticker-modal-dialog" @onclick:stopPropagation="true">
-            <div class="diag-modal-header" style="display: flex; justify-content: space-between; align-items: center; padding: 12px 18px; border-bottom: 1px solid #e2e8f0; background: #f8fafc;">
-                <div style="display: flex; align-items: center; gap: 8px;">
-                    <span style="font-size: 18px;">🏷️</span>
-                    <div>
-                        <h3 style="margin: 0; font-size: 14px; font-weight: 800; color: #0f172a;">@I18n.T("Specimen Tube Barcode Sticker")</h3>
-                        <small style="color: #64748b;">@stickerItem.TestName &bull; Bill #@stickerItem.MemoID</small>
-                    </div>
-                </div>
-                <button type="button" class="diag-modal-close" @onclick="CloseStickerModal" style="background:none; border:none; font-size:16px; cursor:pointer;">✕</button>
-            </div>
-
-            <div class="sample-sticker-box-wrap">
-                <!-- Real Vacutainer Specimen Tube Label: 40mm x 20mm (1.5" x 0.8") -->
-                <div id="sample-sticker-print" class="sample-sticker-label">
-                    <div class="tube-row-1">
-                        <strong class="tube-patient-name" title="@stickerItem.PatientName">@stickerItem.PatientName.ToUpper()</strong>
-                        <span class="tube-meta-tag">(@stickerItem.Age/@stickerItem.Sex) &bull; #@stickerItem.MemoID</span>
-                    </div>
-                    <div class="tube-row-2">
-                        <span>PID: <b>@(string.IsNullOrWhiteSpace(stickerItem.PatientID) ? "Walk-in" : stickerItem.PatientID)</b></span>
-                        <span class="tube-test-badge" title="@stickerItem.TestName">@stickerItem.TestName</span>
-                    </div>
-                    <div class="tube-barcode-wrap">
-                        @((MarkupString)BarcodeQr.GenerateBarcodeSvg($"SMP-{stickerItem.MemoID}-{stickerItem.ServiceID}", 14, false))
-                        <div class="tube-barcode-code">SMP-@stickerItem.MemoID-@stickerItem.ServiceID</div>
-                    </div>
-                    <div class="tube-row-sub">
-                        <span>@stickerItem.SpecimenType</span>
-                        <span>@stickerItem.TransDate.ToString("dd/MM HH:mm")</span>
-                    </div>
-                </div>
-            </div>
-
-            <div class="diag-modal-footer" style="display: flex; justify-content: space-between; align-items: center; padding: 12px 18px; border-top: 1px solid #e2e8f0; background: #f8fafc;">
-                <span style="font-size: 11px; color: #64748b;">🧪 Standard Vacutainer Tube: 40mm &times; 20mm</span>
-                <div style="display: flex; gap: 8px;">
-                    <button type="button" class="btn btn-secondary tickets-btn" @onclick="CloseStickerModal">
-                        @I18n.T("Close")
-                    </button>
-                    <button type="button" class="btn btn-primary tickets-btn" @onclick="PrintStickerAsync" style="background: #0284c7; border-color: #0284c7;">
-                        🖨️ @I18n.T("Print Sticker")
-                    </button>
-                </div>
-            </div>
-        </div>
-    </div>
-}
-
-<!-- ==========================================================================
-     Modal 2: View Cash Memo / Official Bill Paper Modal Dialog
-     ========================================================================== -->
 @if (showBillModal && selectedBillMemo != null)
 {
     var grossTotal = selectedBillItems.Sum(x => x.Rate * x.Quantity);
@@ -305,16 +240,13 @@
     <div class="diag-modal-backdrop" @onclick="CloseBillModal" style="z-index: 2050;">
         <div class="sample-bill-modal-dialog" @onclick:stopPropagation="true">
             <div class="diag-modal-header" style="display: flex; justify-content: space-between; align-items: center; padding: 12px 18px; border-bottom: 1px solid #e2e8f0; background: #f8fafc;">
-                <div style="display: flex; align-items: center; gap: 8px;">
-                    <span style="font-size: 18px;">📄</span>
-                    <div>
-                        <h3 style="margin: 0; font-size: 14px; font-weight: 800; color: #0f172a;">
-                            @I18n.T("Diagnostic Cash Memo / Bill Paper") #B@(selectedBillMemo.ID)
-                        </h3>
-                        <small style="color: #64748b;">
-                            @selectedBillMemo.PatientName &bull; @selectedBillMemo.TransDate.ToString("dd MMM yyyy, hh:mm tt")
-                        </small>
-                    </div>
+                <div>
+                    <h3 style="margin: 0; font-size: 14px; font-weight: 800; color: #0f172a;">
+                        @I18n.T("Diagnostic Cash Memo / Bill Paper") #B@(selectedBillMemo.ID)
+                    </h3>
+                    <small style="color: #64748b;">
+                        @selectedBillMemo.PatientName &bull; @selectedBillMemo.TransDate.ToString("dd MMM yyyy, hh:mm tt")
+                    </small>
                 </div>
                 <button type="button" class="diag-modal-close" @onclick="CloseBillModal" style="background:none; border:none; font-size:16px; cursor:pointer;" title="@I18n.T("Close")">✕</button>
             </div>
@@ -576,8 +508,225 @@
                     @I18n.T("Close")
                 </button>
                 <button type="button" class="btn btn-primary tickets-btn" @onclick="PrintBillAsync" style="background: #0284c7; border-color: #0284c7;">
-                    🖨️ @I18n.T("Print Bill")
+                    @I18n.T("Print Bill")
                 </button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (showCollectionModal && modalBill != null && modalLabelOnly && modalLabelTube != null)
+{
+    <div class="diag-modal-backdrop" @onclick="CloseCollectionModal" style="z-index: 2050;">
+        <div class="sample-label-modal-dialog" @onclick:stopPropagation="true">
+            <div class="sample-modal-header">
+                <div class="sample-modal-title-wrap">
+                    <div class="sample-modal-title-row">
+                        <h3>@I18n.T("Barcode Label")</h3>
+                    </div>
+                </div>
+                <button type="button" class="sample-modal-close" @onclick="CloseCollectionModal" title="@I18n.T("Close")">✕</button>
+            </div>
+            <div class="sample-modal-body" style="align-items: center; background: #ffffff; padding: 20px;">
+                @if (!string.IsNullOrWhiteSpace(modalMessage))
+                {
+                    <div class="sample-modal-alert @(modalMessageIsError ? "danger" : "success")" role="status" style="width: 100%; box-sizing: border-box;">
+                        @modalMessage
+                    </div>
+                }
+                @RenderModalSticker(modalBill, modalLabelTube)
+            </div>
+            <div class="sample-modal-footer">
+                <button type="button" class="btn btn-secondary tickets-btn" @onclick="CloseCollectionModal">@I18n.T("Close")</button>
+                <button type="button"
+                        class="btn btn-primary tickets-btn"
+                        disabled="@(modalBusy || modalLabelTube.Status is "Rejected" or "Replaced")"
+                        @onclick="PrintModalLabelAsync">
+                    @I18n.T("Print Label")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+else if (showCollectionModal && modalBill != null)
+{
+    var modalGross = modalBill.Items.Count > 0 ? modalBill.Items.Sum(x => x.Rate * x.Quantity) : modalBill.Total;
+    var modalNet = Math.Max(0, modalGross - modalBill.Discount);
+    var modalDue = Math.Max(0, modalNet - modalBill.Paid);
+    var modalIsIpd = modalBill.PatientType == "2";
+    var modalIsPaid = !modalIsIpd && modalDue <= 0;
+    var activeModalChoices = modalReplacesTubeId != null ? modalReplacesChoices : modalUnallocatedChoices;
+    var selectedModalCount = activeModalChoices.Count(x => x.Selected);
+
+    <div class="diag-modal-backdrop" @onclick="CloseCollectionModal" style="z-index: 2050;">
+        <div class="sample-collection-modal-dialog" @onclick:stopPropagation="true">
+            <div class="sample-modal-header">
+                <div class="sample-modal-title-wrap">
+                    <div class="sample-modal-title-row">
+                        <strong class="sample-bill-id">#@modalBill.ID</strong>
+                        <h3>@modalBill.PatientName</h3>
+                        <span class="pill @(modalIsPaid ? "sample-bill-pill-paid" : modalIsIpd ? "sample-bill-pill-ipd" : "sample-bill-pill-due")">
+                            @(modalIsPaid ? I18n.T("Paid") : modalIsIpd ? I18n.T("IPD") : $"{I18n.T("Due")}: {I18n.FormatCurrency(modalDue)}")
+                        </span>
+                    </div>
+                    <small class="sample-modal-sub">
+                        PID: @(string.IsNullOrWhiteSpace(modalBill.PatientID) ? I18n.T("Walk-in") : modalBill.PatientID)
+                        @if (!string.IsNullOrWhiteSpace(modalBill.Age) || !string.IsNullOrWhiteSpace(modalBill.Sex))
+                        {
+                            <span> · @string.Join(" / ", new[] { modalBill.Age, modalBill.Sex }.Where(x => !string.IsNullOrWhiteSpace(x)))</span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(modalBill.Contact))
+                        {
+                            <span> · @modalBill.Contact</span>
+                        }
+                    </small>
+                </div>
+                <button type="button" class="sample-modal-close" @onclick="CloseCollectionModal" title="@I18n.T("Close")">✕</button>
+            </div>
+
+            <div class="sample-modal-body">
+                @if (!string.IsNullOrWhiteSpace(modalMessage))
+                {
+                    <div class="sample-modal-alert @(modalMessageIsError ? "danger" : "success")" role="status">
+                        @modalMessage
+                    </div>
+                }
+
+                @if (modalFocusTubeId != null && modalReplacesTubeId == null && modalTubes.Count > 0)
+                {
+                    @RenderModalTubesCard()
+                }
+
+                @if (activeModalChoices.Count > 0)
+                {
+                    <section class="sample-modal-card">
+                        <div class="sample-modal-card-head">
+                            <div>
+                                <h4>@(modalReplacesTubeId != null ? $"{I18n.T("Recollect")} ({LabTubeCode.Encode(modalReplacesTubeId.Value)})" : I18n.T("Create tube & collect"))</h4>
+                                <small>@I18n.T("Select tests and sample type, then create & collect in one step.")</small>
+                            </div>
+                            @if (modalReplacesTubeId != null)
+                            {
+                                <button type="button" class="btn btn-secondary sample-action-btn" @onclick="CancelModalRecollect" disabled="@modalBusy">@I18n.T("Cancel")</button>
+                            }
+                            else if (activeModalChoices.Count > 1)
+                            {
+                                <div class="sample-modal-select-links">
+                                    <button type="button" class="sample-link-btn" @onclick="() => ToggleAllModalChoices(true)" disabled="@modalBusy">@I18n.T("Select all")</button>
+                                    <span>·</span>
+                                    <button type="button" class="sample-link-btn" @onclick="() => ToggleAllModalChoices(false)" disabled="@modalBusy">@I18n.T("Clear")</button>
+                                </div>
+                            }
+                        </div>
+
+                        <div class="sample-modal-tests-grid">
+                            @foreach (var choice in activeModalChoices)
+                            {
+                                <label class="sample-modal-test-item @(choice.Selected ? "selected" : "")">
+                                    <input type="checkbox"
+                                           @bind="choice.Selected"
+                                           @bind:after="ApplyModalContainerDefault"
+                                           disabled="@modalBusy" />
+                                    <span>
+                                        @choice.Name
+                                        @if (choice.Occurrence > 1)
+                                        {
+                                            <small> · @I18n.T("Sample") @choice.Occurrence</small>
+                                        }
+                                    </span>
+                                </label>
+                            }
+                        </div>
+
+                        <div class="sample-modal-container-block">
+                            <label class="sample-modal-field-label" for="modal-specimen-type">@I18n.T("Sample Type")</label>
+                            <div class="sample-modal-container-row">
+                                <input id="modal-specimen-type"
+                                       class="classic-input"
+                                       list="sample-modal-containers"
+                                       @bind="modalSpecimenType"
+                                       @bind:event="oninput"
+                                       maxlength="100"
+                                       disabled="@modalBusy"
+                                       placeholder="@I18n.T("e.g. Serum, EDTA, Urine")" />
+                                <datalist id="sample-modal-containers">
+                                    @foreach (var opt in ModalContainerOptions)
+                                    {
+                                        <option value="@opt" />
+                                    }
+                                </datalist>
+                            </div>
+                            <div class="sample-modal-chips">
+                                @foreach (var opt in ModalContainerOptions.Take(8))
+                                {
+                                    var activeChip = string.Equals(modalSpecimenType?.Trim(), opt, StringComparison.OrdinalIgnoreCase);
+                                    <button type="button"
+                                            class="sample-modal-chip @(activeChip ? "active" : "")"
+                                            disabled="@modalBusy"
+                                            @onclick="() => modalSpecimenType = opt">
+                                        @opt
+                                    </button>
+                                }
+                            </div>
+                        </div>
+
+                        @if (modalReplacesTubeId != null)
+                        {
+                            <div class="sample-modal-container-block">
+                                <label class="sample-modal-field-label" for="modal-recollect-note">@I18n.T("Note") <small>(@I18n.T("Optional"))</small></label>
+                                <input id="modal-recollect-note"
+                                       class="classic-input"
+                                       @bind="modalReason"
+                                       maxlength="300"
+                                       disabled="@modalBusy"
+                                       placeholder="@I18n.T("Reason for recollection")" />
+                            </div>
+                        }
+
+                        <div class="sample-modal-create-actions">
+                            <button type="button"
+                                    class="btn btn-secondary tickets-btn"
+                                    disabled="@(modalBusy || selectedModalCount == 0 || string.IsNullOrWhiteSpace(modalSpecimenType))"
+                                    @onclick="() => CreateTubeInModalAsync(collectNow: false)">
+                                @I18n.T("Create tube only")
+                            </button>
+                            <button type="button"
+                                    class="btn btn-primary tickets-btn"
+                                    disabled="@(modalBusy || selectedModalCount == 0 || string.IsNullOrWhiteSpace(modalSpecimenType))"
+                                    @onclick="() => CreateTubeInModalAsync(collectNow: true)">
+                                @I18n.T("Create & Collect")
+                            </button>
+                        </div>
+                    </section>
+                }
+
+                @if (!(modalFocusTubeId != null && modalReplacesTubeId == null) && modalTubes.Count > 0)
+                {
+                    @RenderModalTubesCard()
+                }
+
+                @if (modalLabelTube != null)
+                {
+                    <section class="sample-modal-card">
+                        <div class="sample-modal-card-head">
+                            <h4>@I18n.T("Barcode Label") · @modalLabelTube.Barcode</h4>
+                            <button type="button" class="btn btn-secondary sample-action-btn" @onclick="() => modalLabelTube = null">@I18n.T("Hide")</button>
+                        </div>
+                        <div class="sample-modal-label-wrap">
+                            @RenderModalSticker(modalBill, modalLabelTube)
+                            <button type="button"
+                                    class="btn btn-primary tickets-btn"
+                                    disabled="@(modalBusy || modalLabelTube.Status is "Rejected" or "Replaced")"
+                                    @onclick="PrintModalLabelAsync">
+                                @I18n.T("Print Label")
+                            </button>
+                        </div>
+                    </section>
+                }
+            </div>
+
+            <div class="sample-modal-footer">
+                <button type="button" class="btn btn-secondary tickets-btn" @onclick="CloseCollectionModal">@I18n.T("Done")</button>
             </div>
         </div>
     </div>
@@ -588,7 +737,14 @@
     private List<CollectionItem> filteredItems = [];
     private Dictionary<int, Service> cachedServices = [];
     private Dictionary<int, ServiceCategory> cachedCategories = [];
-    private string statusFilter = "Pending";
+    private string statusFilter = "all";
+    private bool receiving;
+    private static readonly (string Status, string Label)[] QueueTabs =
+    [
+        ("all", "All Statuses"), ("Pending", "Pending"), ("AwaitingReceipt", "Collected"),
+        ("Received", "Received"), ("Rejected", "Rejected")
+    ];
+    private Task SetStatusAsync(string status) { statusFilter = status; return ResetAndLoadAsync(); }
     private string search = "";
     private string message = "";
     private string messageClass = "success";
@@ -599,15 +755,37 @@
     private int PageCount => Math.Max(1, (int)Math.Ceiling(totalBills / (double)PageSize));
     private bool loading;
 
-    // Sticker Modal State
-    private bool showStickerModal = false;
-    private CollectionItem? stickerItem;
-
     // Bill Modal State
     private bool showBillModal = false;
     private CashMemoDInvestigation? selectedBillMemo;
     private List<CashMemoSubDInvestigation> selectedBillItems = [];
     private string? selectedBillDoctorName;
+
+    // Simple Collection Modal State
+    private bool showCollectionModal;
+    private bool modalLabelOnly;
+    private bool modalBusy;
+    private CashMemoDInvestigation? modalBill;
+    private List<LabSpecimen> modalTubes = [];
+    private List<ModalTestChoice> modalUnallocatedChoices = [];
+    private List<ModalTestChoice> modalReplacesChoices = [];
+    private Dictionary<int, string> modalContainerDefaults = [];
+    private long? modalReplacesTubeId;
+    private long? modalRejectTubeId;
+    private long? modalFocusTubeId;
+    private LabSpecimen? modalLabelTube;
+    private string modalSpecimenType = "";
+    private string modalReason = "";
+    private string modalRejectReason = "";
+    private string modalMessage = "";
+    private bool modalMessageIsError;
+    private static readonly string[] DefaultQuickContainers = ["Serum", "EDTA", "Urine", "Plasma", "Stool"];
+    private IEnumerable<string> ModalContainerOptions => modalContainerDefaults.Values
+        .Concat(modalTubes.Select(x => x.SpecimenType))
+        .Concat(DefaultQuickContainers)
+        .Append(modalSpecimenType)
+        .Where(x => !string.IsNullOrWhiteSpace(x) && !x.StartsWith("TEST ONLY", StringComparison.OrdinalIgnoreCase))
+        .Distinct(StringComparer.OrdinalIgnoreCase);
 
     protected override async Task OnInitializedAsync()
     {
@@ -671,61 +849,13 @@
 
     private void BuildCollectionItems(List<CashMemoDInvestigation> memos, Dictionary<(long MemoID, int ServiceID), LabSampleCollection> tracking, List<LabSpecimen> tubes)
     {
-        items = memos.SelectMany(m => m.Items.GroupBy(x => x.TestID).Select(g => (Memo: m, ServiceID: g.Key)))
-            .Where(x => cachedServices.TryGetValue(x.ServiceID, out var s) && DiagnosticTestRouting.IsPathology(s, s.CategoryID.HasValue ? cachedCategories.GetValueOrDefault(s.CategoryID.Value) : null))
-            .Select(x =>
-            {
-                tracking.TryGetValue((x.Memo.ID, x.ServiceID), out var t);
-                var linkedTubes = tubes.Where(tube => tube.MemoID == x.Memo.ID && tube.Tests.Any(test => test.ServiceID == x.ServiceID)).OrderByDescending(tube => tube.ID).ToList();
-                var latestTube = linkedTubes.FirstOrDefault();
-                return new CollectionItem
-                {
-                    MemoID = x.Memo.ID,
-                    ServiceID = x.ServiceID,
-                    PatientID = x.Memo.PatientID,
-                    PatientName = x.Memo.PatientName,
-                    Age = x.Memo.Age ?? "—",
-                    Sex = x.Memo.Sex ?? "—",
-                    Contact = x.Memo.Contact,
-                    TransDate = x.Memo.TransDate,
-                    PatientType = x.Memo.PatientType,
-                    RegNo = x.Memo.RegNo,
-                    Bed = x.Memo.Bed,
-                    TestName = cachedServices[x.ServiceID].Name ?? $"Test #{x.ServiceID}",
-                    SpecimenType = (t?.SpecimenType ?? latestTube?.SpecimenType) is null or "Blood / Specimen" ? "Blood" : (t?.SpecimenType ?? latestTube!.SpecimenType),
-                    Status = t?.Status ?? latestTube?.Status ?? "Pending",
-                    CollectedAt = t?.CollectedAt ?? latestTube?.CollectedAt,
-                    ReceivedAt = t?.ReceivedAt ?? latestTube?.ReceivedAt,
-                    CompletedAt = t?.CompletedAt,
-                    TubeCodes = string.Join(", ", linkedTubes.Select(tube => tube.Barcode))
-                };
-            })
-            .ToList();
+        var pathologyServices = cachedServices.Where(x => DiagnosticTestRouting.IsPathology(x.Value,
+            x.Value.CategoryID.HasValue ? cachedCategories.GetValueOrDefault(x.Value.CategoryID.Value) : null))
+            .ToDictionary(x => x.Key, x => x.Value);
+        items = SampleCollectionQueue.Build(memos, pathologyServices, tubes, tracking.Values);
     }
 
-    private void FilterItems()
-    {
-        var q = items.AsEnumerable();
-        q = q.Where(x => SampleCollectionHistoryQuery.MatchesStatus(statusFilter, x.Status, x.CollectedAt));
-        if (dateFrom.HasValue) q = q.Where(x => (x.CollectedAt ?? x.TransDate).Date >= dateFrom.Value.Date);
-        if (dateTo.HasValue) q = q.Where(x => (x.CollectedAt ?? x.TransDate).Date <= dateTo.Value.Date);
-
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            var s = search.Trim();
-            q = q.Where(x =>
-                x.MemoID.ToString().Contains(s, StringComparison.OrdinalIgnoreCase) ||
-                (x.PatientID?.Contains(s, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                (x.Contact?.Contains(s, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                x.PatientName.Contains(s, StringComparison.OrdinalIgnoreCase) ||
-                x.TestName.Contains(s, StringComparison.OrdinalIgnoreCase) ||
-                x.TubeCodes.Contains(s, StringComparison.OrdinalIgnoreCase) ||
-                $"D{x.MemoID}".Equals(s, StringComparison.OrdinalIgnoreCase) ||
-                $"SMP-{x.MemoID}-{x.ServiceID}".Contains(s, StringComparison.OrdinalIgnoreCase));
-        }
-
-        filteredItems = q.ToList();
-    }
+    private void FilterItems() => filteredItems = items.Where(x => x.Matches(statusFilter, search, dateFrom, dateTo)).ToList();
 
     private Task SearchOrRefreshAsync() => ResetAndLoadAsync();
     private Task ResetAndLoadAsync() { page = 1; return LoadAsync(); }
@@ -746,30 +876,28 @@
         await ResetAndLoadAsync();
     }
 
-    private async Task UpdateSpecimenAsync(CollectionItem item, string? specimen)
+    private async Task ReceiveAsync(CollectionItem item)
     {
-        if (string.IsNullOrWhiteSpace(specimen) || item.Status != "Pending") return;
+        if (receiving || loading || item.TubeID == null) return;
+        receiving = true;
         try
         {
-            await using var db = await DbFactory.CreateDbContextAsync();
-            var row = await GetOrCreateAsync(db, item);
-            row.SpecimenType = specimen;
-            await db.SaveChangesAsync();
-            item.SpecimenType = specimen;
+            var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            if (!int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var user))
+                throw new InvalidOperationException("Please sign in again.");
+            await Specimens.TransitionAsync(item.TubeID.Value, "Receive", user);
+            await LoadAsync();
+            if (messageClass != "danger" || string.IsNullOrEmpty(message))
+                Success($"{I18n.T("Received in lab")}: {item.TubeCodes}");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            Fail(ex.GetBaseException().Message);
+            await LoadAsync();
+            Fail(ex.Message);
         }
+        catch { Fail(I18n.T("Could not receive tube. Refresh and try again.")); }
+        finally { receiving = false; }
     }
-
-    private Task CollectAsync(CollectionItem item)
-    {
-        NavigationManager.NavigateTo($"/diagnostic/specimens?bill={item.MemoID}");
-        return Task.CompletedTask;
-    }
-
-    private Task RecollectAsync(CollectionItem item) => CollectAsync(item);
 
     private async Task ViewBillAsync(CollectionItem item)
     {
@@ -820,61 +948,391 @@
         await JS.InvokeVoidAsync("hpm.printElement", "diagnostic-sample-bill-print", $"Bill #B{selectedBillMemo?.ID}");
     }
 
-    private void OpenBarcodeSticker(CollectionItem item)
-    {
-        NavigationManager.NavigateTo($"/diagnostic/specimens?bill={item.MemoID}");
-    }
-
-    private void CloseStickerModal()
-    {
-        showStickerModal = false;
-        stickerItem = null;
-    }
-
-    private async Task PrintStickerAsync()
-    {
-        await JS.InvokeVoidAsync("hpm.printElement", "sample-sticker-print", $"Sticker #{stickerItem?.MemoID}-{stickerItem?.ServiceID}");
-    }
-
-    private static async Task<LabSampleCollection> GetOrCreateAsync(HpmDbContext db, CollectionItem item)
-    {
-        var row = await db.LabSampleCollections.FirstOrDefaultAsync(x => x.MemoID == item.MemoID && x.ServiceID == item.ServiceID);
-        if (row is not null) return row;
-        row = new LabSampleCollection
-        {
-            MemoID = item.MemoID,
-            ServiceID = item.ServiceID,
-            SpecimenType = item.SpecimenType,
-            Status = "Pending"
-        };
-        db.LabSampleCollections.Add(row);
-        return row;
-    }
-
     private void Success(string text) { messageClass = "success"; message = text; }
     private void Fail(string text) { messageClass = "danger"; message = text; }
     private void LanguageChanged() => InvokeAsync(StateHasChanged);
     public void Dispose() => I18n.OnLanguageChanged -= LanguageChanged;
 
-    private sealed class CollectionItem
+    private string FormatPatientMeta(CollectionItem item)
     {
-        public long MemoID { get; set; }
-        public int ServiceID { get; set; }
-        public string? PatientID { get; set; }
-        public string PatientName { get; set; } = "";
-        public string Age { get; set; } = "";
-        public string Sex { get; set; } = "";
-        public string? Contact { get; set; }
-        public DateTime TransDate { get; set; } = DateTime.Now;
-        public string? PatientType { get; set; }
-        public string? RegNo { get; set; }
-        public string? Bed { get; set; }
-        public string TestName { get; set; } = "";
-        public string SpecimenType { get; set; } = "Blood";
-        public string Status { get; set; } = "Pending";
-        public DateTime? CollectedAt { get; set; }
-        public DateTime? ReceivedAt { get; set; }
-        public DateTime? CompletedAt { get; set; }
-        public string TubeCodes { get; set; } = "";
+        var parts = new List<string>(2);
+        var ageSex = string.Join(" / ", new[] { item.Age, item.Sex }
+            .Where(v => !string.IsNullOrWhiteSpace(v) && v.Trim() != "—"));
+        if (!string.IsNullOrWhiteSpace(ageSex)) parts.Add(ageSex);
+        if (!string.IsNullOrWhiteSpace(item.Contact)) parts.Add(item.Contact.Trim());
+        return string.Join(" · ", parts);
     }
+
+    private (string Label, DateTime At)? GetLatestStatusTimestamp(CollectionItem item)
+    {
+        if (item.CompletedAt is { } completed) return (I18n.T("Completed"), completed);
+        if (item.ReceivedAt is { } received) return (I18n.T("Received"), received);
+        if (item.CollectedAt is { } collected) return (I18n.T("Collected"), collected);
+        return null;
+    }
+
+    private string FormatStatusTimeline(CollectionItem item)
+    {
+        var parts = new List<string>();
+        if (item.CollectedAt is { } collected) parts.Add($"{I18n.T("Collected")}: {collected:dd MMM yyyy hh:mm tt}");
+        if (item.ReceivedAt is { } received) parts.Add($"{I18n.T("Received")}: {received:dd MMM yyyy hh:mm tt}");
+        if (item.CompletedAt is { } completed) parts.Add($"{I18n.T("Completed")}: {completed:dd MMM yyyy hh:mm tt}");
+        return string.Join(" | ", parts);
+    }
+
+    private async Task OpenCollectionModalAsync(CollectionItem item, long? labelTubeId = null, long? recollectTubeId = null, bool labelOnly = false, long? focusTubeId = null)
+    {
+        modalMessage = "";
+        modalMessageIsError = false;
+        modalRejectTubeId = null;
+        modalRejectReason = "";
+        modalReplacesTubeId = null;
+        modalFocusTubeId = focusTubeId;
+        modalLabelTube = null;
+        modalLabelOnly = labelOnly;
+        modalReason = "";
+        modalSpecimenType = "";
+        showCollectionModal = true;
+        await ReloadModalAsync(item.MemoID, labelTubeId, recollectTubeId);
+    }
+
+    private async Task ReloadModalAsync(long billId, long? labelTubeId = null, long? recollectTubeId = null)
+    {
+        modalBusy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            modalBill = await db.EmergencyMemos.AsNoTracking().Include(x => x.Items).SingleOrDefaultAsync(x => x.ID == billId && x.ModuleID == 2);
+            if (modalBill == null)
+            {
+                CloseCollectionModal();
+                Fail(I18n.T("Bill not found."));
+                return;
+            }
+            if (cachedServices.Count == 0)
+            {
+                cachedCategories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(x => x.ID);
+                cachedServices = await db.Services.AsNoTracking().ToDictionaryAsync(x => x.ID);
+            }
+            var prefs = ServiceProvider.GetService<LabSpecimenPreferences>();
+            modalContainerDefaults = prefs != null ? await prefs.LoadAsync() : [];
+            modalTubes = await db.LabSpecimens.AsNoTracking().Include(x => x.Tests).Where(x => x.MemoID == billId).OrderByDescending(x => x.ID).ToListAsync();
+
+            var allocatedKeys = modalTubes
+                .Where(t => t.Status is not ("Rejected" or "Replaced"))
+                .SelectMany(t => t.Tests.Select(x => (x.MemoItemID, x.Occurrence)))
+                .ToHashSet();
+
+            modalUnallocatedChoices = [];
+            foreach (var order in modalBill.Items)
+            {
+                if (!cachedServices.TryGetValue(order.TestID, out var service)) continue;
+                var cat = service.CategoryID.HasValue ? cachedCategories.GetValueOrDefault(service.CategoryID.Value) : null;
+                if (!DiagnosticTestRouting.IsPathology(service, cat)) continue;
+                for (var n = 1; n <= order.Quantity; n++)
+                {
+                    if (!allocatedKeys.Contains((order.ID, n)))
+                    {
+                        modalUnallocatedChoices.Add(new ModalTestChoice
+                        {
+                            ItemID = order.ID,
+                            ServiceID = order.TestID,
+                            Occurrence = n,
+                            Name = service.Name ?? $"Test #{order.TestID}",
+                            Selected = true
+                        });
+                    }
+                }
+            }
+
+            if (recollectTubeId is { } repId)
+            {
+                var source = modalTubes.SingleOrDefault(x => x.ID == repId);
+                if (source is { Status: "Rejected" })
+                {
+                    StartModalRecollect(source);
+                }
+            }
+            else if (modalReplacesTubeId == null)
+            {
+                ApplyModalContainerDefault();
+            }
+
+            if (labelTubeId is { } lblId)
+            {
+                modalLabelTube = modalTubes.SingleOrDefault(x => x.ID == lblId);
+            }
+        }
+        catch (Exception ex)
+        {
+            modalMessage = ex.GetBaseException().Message;
+            modalMessageIsError = true;
+        }
+        finally
+        {
+            modalBusy = false;
+        }
+    }
+
+    private void CloseCollectionModal()
+    {
+        showCollectionModal = false;
+        modalLabelOnly = false;
+        modalBill = null;
+        modalTubes = [];
+        modalUnallocatedChoices = [];
+        modalReplacesChoices = [];
+        modalReplacesTubeId = null;
+        modalRejectTubeId = null;
+        modalFocusTubeId = null;
+        modalLabelTube = null;
+        modalSpecimenType = "";
+        modalReason = "";
+        modalRejectReason = "";
+        modalMessage = "";
+        modalMessageIsError = false;
+    }
+
+    private void ToggleAllModalChoices(bool selected)
+    {
+        foreach (var c in modalUnallocatedChoices) c.Selected = selected;
+        ApplyModalContainerDefault();
+    }
+
+    private void ApplyModalContainerDefault()
+    {
+        if (modalReplacesTubeId != null) return;
+        var def = LabSpecimenPreferences.DefaultFor(modalUnallocatedChoices.Where(x => x.Selected).Select(x => x.ServiceID), modalContainerDefaults);
+        if (!string.IsNullOrWhiteSpace(def)) modalSpecimenType = def;
+    }
+
+    private void StartModalRecollect(LabSpecimen source)
+    {
+        modalReplacesTubeId = source.ID;
+        modalSpecimenType = source.SpecimenType;
+        modalReplacesChoices = source.Tests
+            .Select(t => new ModalTestChoice
+            {
+                ItemID = t.MemoItemID,
+                ServiceID = t.ServiceID,
+                Occurrence = t.Occurrence,
+                Name = cachedServices.TryGetValue(t.ServiceID, out var s) ? (s.Name ?? $"Test #{t.ServiceID}") : $"Test #{t.ServiceID}",
+                Selected = true
+            })
+            .ToList();
+        modalMessage = "";
+        modalMessageIsError = false;
+    }
+
+    private void CancelModalRecollect()
+    {
+        modalReplacesTubeId = null;
+        modalReplacesChoices = [];
+        modalReason = "";
+        modalSpecimenType = "";
+        ApplyModalContainerDefault();
+    }
+
+    private void ToggleRejectPrompt(long tubeId)
+    {
+        modalRejectTubeId = modalRejectTubeId == tubeId ? null : tubeId;
+        modalRejectReason = "";
+    }
+
+    private Task ShowModalLabelAsync(LabSpecimen tube)
+    {
+        modalLabelTube = tube;
+        return Task.CompletedTask;
+    }
+
+    private async Task CreateTubeInModalAsync(bool collectNow)
+    {
+        if (modalBusy || modalBill == null) return;
+        var activeChoices = modalReplacesTubeId != null ? modalReplacesChoices : modalUnallocatedChoices;
+        var selected = activeChoices.Where(x => x.Selected).Select(x => new LabOrderSelection(x.ItemID, x.Occurrence)).ToList();
+        if (selected.Count == 0 || string.IsNullOrWhiteSpace(modalSpecimenType)) return;
+
+        modalBusy = true;
+        modalMessage = "";
+        modalMessageIsError = false;
+        try
+        {
+            var user = await GetCurrentUserIdAsync();
+            var newId = await Specimens.CreateAsync(modalBill.ID, modalSpecimenType, selected, user, replacesId: modalReplacesTubeId, reason: modalReason);
+            if (collectNow)
+            {
+                await Specimens.TransitionAsync(newId, "Collect", user);
+            }
+            modalReplacesTubeId = null;
+            modalReplacesChoices = [];
+            modalReason = "";
+            modalSpecimenType = "";
+            await ReloadModalAsync(modalBill.ID, labelTubeId: collectNow ? null : newId);
+            await LoadAsync();
+            modalMessage = collectNow
+                ? $"{I18n.T("Tube created & collected")}: {LabTubeCode.Encode(newId)}"
+                : $"{I18n.T("Tube created")}: {LabTubeCode.Encode(newId)}";
+            modalMessageIsError = false;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            modalMessage = ex.Message;
+            modalMessageIsError = true;
+        }
+        catch
+        {
+            modalMessage = I18n.T("Could not create tube. Refresh and try again.");
+            modalMessageIsError = true;
+        }
+        finally
+        {
+            modalBusy = false;
+        }
+    }
+
+    private async Task TransitionInModalAsync(LabSpecimen tube, string action)
+    {
+        if (modalBusy || modalBill == null) return;
+        modalBusy = true;
+        modalMessage = "";
+        modalMessageIsError = false;
+        try
+        {
+            var user = await GetCurrentUserIdAsync();
+            await Specimens.TransitionAsync(tube.ID, action, user, action == "Reject" ? modalRejectReason : "");
+            if (action == "Reject")
+            {
+                modalRejectTubeId = null;
+                modalRejectReason = "";
+            }
+            await ReloadModalAsync(modalBill.ID, labelTubeId: modalLabelTube?.ID == tube.ID ? tube.ID : null);
+            await LoadAsync();
+            modalMessage = $"{I18n.T(action)}: {tube.Barcode}";
+            modalMessageIsError = false;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            modalMessage = ex.Message;
+            modalMessageIsError = true;
+        }
+        catch
+        {
+            modalMessage = I18n.T("Operation failed. Refresh and try again.");
+            modalMessageIsError = true;
+        }
+        finally
+        {
+            modalBusy = false;
+        }
+    }
+
+    private async Task PrintModalLabelAsync()
+    {
+        if (modalLabelTube == null || modalBill == null) return;
+        try
+        {
+            var user = await GetCurrentUserIdAsync();
+            await Specimens.TransitionAsync(modalLabelTube.ID, "Label print requested", user);
+            await JS.InvokeVoidAsync("hpm.printElement", "modal-tube-label", $"Tube {modalLabelTube.Barcode}");
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            modalMessage = ex.Message;
+            modalMessageIsError = true;
+        }
+    }
+
+    private async Task<int> GetCurrentUserIdAsync()
+    {
+        var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        if (!int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var user))
+            throw new InvalidOperationException("Please sign in again.");
+        return user;
+    }
+
+    private RenderFragment RenderModalTubesCard() => __builder =>
+    {
+        <section class="sample-modal-card">
+            <div class="sample-modal-card-head">
+                <h4>@I18n.T("Tubes on this bill") (@modalTubes.Count)</h4>
+            </div>
+            <div class="sample-modal-tube-list">
+                @foreach (var tube in modalTubes)
+                {
+                    var tubeTests = tube.Tests
+                        .Select(t => cachedServices.TryGetValue(t.ServiceID, out var s) ? (s.Name ?? $"Test #{t.ServiceID}") + (t.Occurrence > 1 ? $" (#{t.Occurrence})" : "") : $"Test #{t.ServiceID}")
+                        .ToList();
+                    <div class="sample-modal-tube-row @(modalFocusTubeId == tube.ID ? "focused" : "")">
+                        <div class="sample-modal-tube-info">
+                            <div class="sample-modal-tube-top">
+                                <strong class="sample-history-codes">@tube.Barcode</strong>
+                                <span class="sample-modal-tube-type">@I18n.T(tube.SpecimenType)</span>
+                                <span class="pill sample-queue-status-@tube.Status.ToLowerInvariant() sample-status-pill">@I18n.T(tube.Status)</span>
+                            </div>
+                            <div class="sample-modal-tube-tests">@string.Join(", ", tubeTests)</div>
+                        </div>
+                        <div class="sample-actions-wrap">
+                            @if (tube.Status is not ("Rejected" or "Replaced"))
+                            {
+                                <button type="button" class="btn btn-secondary sample-action-btn" disabled="@modalBusy" @onclick="() => ShowModalLabelAsync(tube)">@I18n.T("Label")</button>
+                            }
+                            @if (tube.Status == "Pending")
+                            {
+                                <button type="button" class="btn btn-primary sample-action-btn" disabled="@modalBusy" @onclick='() => TransitionInModalAsync(tube, "Collect")'>@I18n.T("Collect")</button>
+                            }
+                            else if (tube.Status == "Collected")
+                            {
+                                <button type="button" class="btn btn-primary sample-action-btn" disabled="@modalBusy" @onclick='() => TransitionInModalAsync(tube, "Receive")'>@I18n.T("Receive in lab")</button>
+                            }
+                            else if (tube.Status == "Rejected")
+                            {
+                                <button type="button" class="btn btn-primary sample-action-btn" disabled="@modalBusy" @onclick="() => StartModalRecollect(tube)">@I18n.T("Recollect")</button>
+                            }
+                            @if (tube.Status is "Pending" or "Collected" or "Received")
+                            {
+                                <button type="button" class="btn btn-secondary sample-action-btn sample-reject-btn" disabled="@modalBusy" @onclick="() => ToggleRejectPrompt(tube.ID)">@I18n.T("Reject")</button>
+                            }
+                        </div>
+                    </div>
+                    @if (modalRejectTubeId == tube.ID)
+                    {
+                        <div class="sample-modal-reject-bar">
+                            <input class="classic-input"
+                                   @bind="modalRejectReason"
+                                   maxlength="300"
+                                   disabled="@modalBusy"
+                                   placeholder="@I18n.T("Enter rejection reason...")" />
+                            <button type="button"
+                                    class="btn sample-action-btn sample-reject-confirm-btn"
+                                    disabled="@(modalBusy || string.IsNullOrWhiteSpace(modalRejectReason))"
+                                    @onclick='() => TransitionInModalAsync(tube, "Reject")'>@I18n.T("Confirm Reject")</button>
+                            <button type="button" class="btn btn-secondary sample-action-btn" disabled="@modalBusy" @onclick="() => { modalRejectTubeId = null; modalRejectReason = string.Empty; }">@I18n.T("Cancel")</button>
+                        </div>
+                    }
+                }
+            </div>
+        </section>
+    };
+
+    private RenderFragment RenderModalSticker(CashMemoDInvestigation bill, LabSpecimen tube) => __builder =>
+    {
+        <div id="modal-tube-label"
+             class="lab-unique-tube-label sample-modal-sticker-preview"
+             data-label-width="50"
+             data-label-height="28">
+            <div><strong>PID: @(string.IsNullOrWhiteSpace(bill.PatientID) ? I18n.T("Walk-in") : bill.PatientID)</strong></div>
+            @((MarkupString)BarcodeQr.GenerateBarcodeSvg(tube.Barcode, 42, false))
+            <div class="sample-modal-sticker-code"><strong>@tube.Barcode</strong></div>
+        </div>
+    };
+
+    private sealed class ModalTestChoice
+    {
+        public long ItemID { get; set; }
+        public int ServiceID { get; set; }
+        public int Occurrence { get; set; }
+        public string Name { get; set; } = "";
+        public bool Selected { get; set; }
+    }
+
 }

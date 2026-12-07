@@ -13,6 +13,7 @@
 @inject NavigationManager Navigation
 @inject HospitalSetupService Branding
 @inject IWebHostEnvironment HostEnv
+@inject LabSpecimenService Specimens
 @implements IDisposable
 @using HPM.Web.Components.Common
 
@@ -510,15 +511,30 @@
                     <button type="button" class="results-queue-tab @(queueStatusFilter == "all" ? "active" : "")" @onclick='() => SetQueueFilter("all")'>
                         @I18n.T("All") (@recentOrderDtos.Count)
                     </button>
-                    <button type="button" class="results-queue-tab @(queueStatusFilter == "Pending" ? "active" : "")" @onclick='() => SetQueueFilter("Pending")'>
-                        @I18n.T("Pending") (@recentOrderDtos.Count(x => x.OverallStatus == "Pending"))
-                    </button>
-                    <button type="button" class="results-queue-tab @(queueStatusFilter == "InProcess" ? "active" : "")" @onclick='() => SetQueueFilter("InProcess")'>
-                        @I18n.T("Draft") (@recentOrderDtos.Count(x => x.OverallStatus == "InProcess"))
-                    </button>
-                    <button type="button" class="results-queue-tab @(queueStatusFilter == "Verified" ? "active" : "")" @onclick='() => SetQueueFilter("Verified")'>
-                        @I18n.T(IsImagingMode || IsSpecialMode ? "Ready" : "Published") (@recentOrderDtos.Count(x => x.OverallStatus == "Verified"))
-                    </button>
+                    @if (!IsImagingMode && !IsSpecialMode)
+                    {
+                        <button type="button" class="results-queue-tab @(queueStatusFilter == "AwaitingReceipt" ? "active" : "")" @onclick='() => SetQueueFilter("AwaitingReceipt")'>
+                            1. @I18n.T("Sample Receive") (@recentOrderDtos.Count(x => x.OverallStatus == "AwaitingReceipt"))
+                        </button>
+                        <button type="button" class="results-queue-tab @(queueStatusFilter == "ResultPending" ? "active" : "")" @onclick='() => SetQueueFilter("ResultPending")'>
+                            2. @I18n.T("Result Pending") (@recentOrderDtos.Count(x => x.OverallStatus is "Pending" or "InProcess"))
+                        </button>
+                        <button type="button" class="results-queue-tab @(queueStatusFilter == "Verified" ? "active" : "")" @onclick='() => SetQueueFilter("Verified")'>
+                            3. @I18n.T("Result Published") (@recentOrderDtos.Count(x => x.OverallStatus == "Verified"))
+                        </button>
+                    }
+                    else
+                    {
+                        <button type="button" class="results-queue-tab @(queueStatusFilter == "Pending" ? "active" : "")" @onclick='() => SetQueueFilter("Pending")'>
+                            @I18n.T("Pending") (@recentOrderDtos.Count(x => x.OverallStatus == "Pending"))
+                        </button>
+                        <button type="button" class="results-queue-tab @(queueStatusFilter == "InProcess" ? "active" : "")" @onclick='() => SetQueueFilter("InProcess")'>
+                            @I18n.T("Draft") (@recentOrderDtos.Count(x => x.OverallStatus == "InProcess"))
+                        </button>
+                        <button type="button" class="results-queue-tab @(queueStatusFilter == "Verified" ? "active" : "")" @onclick='() => SetQueueFilter("Verified")'>
+                            @I18n.T("Ready") (@recentOrderDtos.Count(x => x.OverallStatus == "Verified"))
+                        </button>
+                    }
                 </div>
             </div>
 
@@ -535,9 +551,26 @@
                                     <td><strong>@o.PatientName</strong><small>PID: @(o.PatientID ?? "Walk-in") · @o.Age / @o.Sex</small></td>
                                     <td>@o.TransDate.ToString("dd MMM yyyy")<small>@o.TransDate.ToString("hh:mm tt")</small></td>
                                     <td><details class="results-test-summary"><summary>@(o.TestNames.FirstOrDefault() ?? "Tests")@(o.TestNames.Count > 1 ? $" + {o.TestNames.Count - 1} tests" : "")</summary><ul>@foreach (var name in o.TestNames) { <li>@name</li> }</ul></details></td>
-                                    <td><span class="lab-result-status @(o.OverallStatus == "Verified" ? "is-imported" : "is-pending")">@(o.OverallStatus == "Verified" ? "Published" : o.OverallStatus == "InProcess" ? "Draft" : "Pending")</span></td>
+                                    <td>
+                                        <span class="lab-result-status @(o.OverallStatus == "Verified" ? "is-imported" : o.OverallStatus == "AwaitingReceipt" ? "is-awaiting-receipt" : "is-pending")">
+                                            @(o.OverallStatus == "Verified" ? I18n.T("Published") : o.OverallStatus == "AwaitingReceipt" ? I18n.T("Awaiting receipt") : o.OverallStatus == "InProcess" ? I18n.T("Draft") : I18n.T("Result Pending"))
+                                        </span>
+                                        @if (o.OverallStatus == "AwaitingReceipt" && o.AwaitingReceiptTubes.Count > 0)
+                                        {
+                                            <small class="results-awaiting-tubes">@string.Join(", ", o.AwaitingReceiptTubes.Select(t => t.Barcode))</small>
+                                        }
+                                    </td>
                                     <td><div class="results-order-actions">
-                                        <button type="button" class="btn btn-secondary" @onclick="() => SelectOrder(o.ID)">Open results</button>
+                                        @if (o.OverallStatus == "AwaitingReceipt")
+                                        {
+                                            <button type="button" class="btn btn-primary" disabled="@(receivingOrderId != null)" @onclick="() => ReceiveOrderSamplesAsync(o)">
+                                                @(receivingOrderId == o.ID ? I18n.T("Receiving...") : I18n.T("Receive in lab"))
+                                            </button>
+                                        }
+                                        else
+                                        {
+                                            <button type="button" class="btn btn-secondary" @onclick="() => SelectOrder(o.ID)">@I18n.T("Open results")</button>
+                                        }
                                         @if (o.OverallStatus == "Verified") { <button type="button" class="btn btn-primary" disabled="@openingPreview" @onclick="() => OpenPublishedPreviewAsync(o.ID)">Preview / Print</button> }
                                     </div></td>
                                 </tr>
@@ -1229,7 +1262,10 @@
         public int VerifiedTests { get; set; }
         public string OverallStatus { get; set; } = "Pending";
         public List<string> TestNames { get; set; } = [];
+        public List<(long ID, string Barcode)> AwaitingReceiptTubes { get; set; } = [];
     }
+
+    private long? receivingOrderId;
 
     protected override async Task OnInitializedAsync()
     {
@@ -1371,6 +1407,16 @@
             .ToListAsync();
         var resultsGroup = resultsList.GroupBy(x => (x.MemoID, x.ServiceID)).ToDictionary(g => g.Key, g => g.ToList());
 
+        // Collected tubes not yet received in the lab: stage 1 of the pathology workflow.
+        var awaitingTubesByMemo = (IsImagingMode || IsSpecialMode)
+            ? new Dictionary<long, List<(long ID, string Barcode)>>()
+            : (await db.LabSpecimens.AsNoTracking()
+                .Where(t => recentMemoIds.Contains(t.MemoID) && t.Status == "Collected")
+                .Select(t => new { t.ID, t.MemoID })
+                .ToListAsync())
+                .GroupBy(t => t.MemoID)
+                .ToDictionary(g => g.Key, g => g.Select(t => (t.ID, LabTubeCode.Encode(t.ID))).ToList());
+
         var list = new List<RecentOrderDto>();
         foreach (var m in recentCandidates)
         {
@@ -1395,7 +1441,9 @@
             }
 
             string overall = "Pending";
+            awaitingTubesByMemo.TryGetValue(m.ID, out var awaitingTubes);
             if (verifiedTests == totalTests && totalTests > 0) overall = "Verified";
+            else if (awaitingTubes is { Count: > 0 }) overall = "AwaitingReceipt";
             else if (completedTests > 0) overall = "InProcess";
 
             list.Add(new RecentOrderDto
@@ -1411,7 +1459,8 @@
                 CompletedTests = completedTests,
                 VerifiedTests = verifiedTests,
                 OverallStatus = overall,
-                TestNames = validItems.Select(x => ServiceName(x.TestID)).ToList()
+                TestNames = validItems.Select(x => ServiceName(x.TestID)).ToList(),
+                AwaitingReceiptTubes = awaitingTubes ?? []
             });
         }
 
@@ -1422,7 +1471,11 @@
     private void FilterQueueOrders()
     {
         var q = recentOrderDtos.AsEnumerable();
-        if (queueStatusFilter != "all")
+        if (queueStatusFilter == "ResultPending")
+        {
+            q = q.Where(x => x.OverallStatus is "Pending" or "InProcess");
+        }
+        else if (queueStatusFilter != "all")
         {
             q = q.Where(x => x.OverallStatus == queueStatusFilter);
         }
@@ -1436,6 +1489,35 @@
                              x.TestNames.Any(t => t.Contains(s, StringComparison.OrdinalIgnoreCase)));
         }
         filteredQueueOrders = q.ToList();
+    }
+
+    private async Task ReceiveOrderSamplesAsync(RecentOrderDto order)
+    {
+        if (receivingOrderId != null || order.AwaitingReceiptTubes.Count == 0) return;
+        receivingOrderId = order.ID;
+        try
+        {
+            var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            if (!int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var user))
+                throw new InvalidOperationException("Please sign in again.");
+            foreach (var tube in order.AwaitingReceiptTubes)
+                await Specimens.TransitionAsync(tube.ID, "Receive", user);
+            Success($"{I18n.T("Sample received in lab")}: #{order.ID} ({string.Join(", ", order.AwaitingReceiptTubes.Select(t => t.Barcode))})");
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            Fail(ex.Message);
+        }
+        catch
+        {
+            Fail(I18n.T("Could not receive tube. Refresh and try again."));
+        }
+        finally
+        {
+            receivingOrderId = null;
+            await using var db = await DbFactory.CreateDbContextAsync();
+            await LoadRecentOrdersAsync(db);
+        }
     }
 
     private void SetQueueFilter(string filter)

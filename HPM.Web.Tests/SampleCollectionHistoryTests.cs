@@ -55,6 +55,9 @@ public sealed class SampleCollectionHistoryTests
     [InlineData("Collected")]
     [InlineData("Completed")]
     [InlineData("Pending")]
+    [InlineData("AwaitingReceipt")]
+    [InlineData("Rejected")]
+    [InlineData("Replaced")]
     public void History_filters_translate_to_sql_server_without_connecting(string status)
     {
         using var db = new HpmDbContext(new DbContextOptionsBuilder<HpmDbContext>()
@@ -64,4 +67,70 @@ public sealed class SampleCollectionHistoryTests
         Assert.Contains("OFFSET", sql);
         Assert.Contains("EXISTS", sql);
     }
+
+    [Fact]
+    public async Task Queue_groups_tests_per_tube_and_keeps_unallocated_repeats_visible()
+    {
+        await using var db = Database();
+        var bill = Bill(10);
+        bill.Items[0].Quantity = 2;
+        bill.Items.Add(new() { ID = 101, TestID = 2, Quantity = 1 });
+        db.EmergencyMemos.Add(bill);
+        var tube = new LabSpecimen { ID = 20, MemoID = 10, PatientID = "P001", SpecimenType = "Serum", Status = "Collected",
+            CollectedAt = new(2026, 12, 2), Tests = [
+                new() { ID = 1, MemoItemID = 100, ServiceID = 1, Occurrence = 1 },
+                new() { ID = 2, MemoItemID = 101, ServiceID = 2, Occurrence = 1 }] };
+        db.LabSpecimens.Add(tube);
+        db.LabSampleCollections.Add(new() { MemoID = 10, ServiceID = 1, Status = "Collected", CollectedAt = tube.CollectedAt });
+        await db.SaveChangesAsync();
+        var rows = SampleCollectionQueue.Build([bill], Services(), [tube], await db.LabSampleCollections.ToListAsync());
+        Assert.Equal(2, rows.Count);
+        var grouped = Assert.Single(rows.Where(x => x.TubeID != null));
+        Assert.Equal(2, grouped.Tests.Count);
+        Assert.Equal(bill.TransDate, grouped.TransDate);
+        Assert.Contains("tube=20", grouped.DetailsUrl);
+        var pending = Assert.Single(rows.Where(x => x.Status == "Pending"));
+        Assert.Equal(2, Assert.Single(pending.Tests).Occurrence);
+        Assert.Equal(10, (await SampleCollectionHistoryQuery.Apply(db, [1, 2], "Pending", "", null, null).SingleAsync()).ID);
+        Assert.True(grouped.Matches("AwaitingReceipt", tube.Barcode, new(2026, 12, 2), new(2026, 12, 2)));
+        Assert.False(grouped.Matches("all", "", new(2026, 11, 1), new(2026, 11, 1)));
+    }
+
+    [Fact]
+    public async Task Rejected_and_replacement_tubes_override_stale_legacy_status_in_rows_and_sql_filters()
+    {
+        await using var db = Database();
+        var bill = Bill(10);
+        db.EmergencyMemos.Add(bill);
+        var rejected = new LabSpecimen { ID = 20, MemoID = 10, PatientID = "P001", SpecimenType = "Serum", Status = "Rejected",
+            CollectedAt = new(2026, 12, 2), Tests = [new() { ID = 1, MemoItemID = 100, ServiceID = 1, Occurrence = 1 }] };
+        db.LabSpecimens.Add(rejected);
+        var stale = new LabSampleCollection { MemoID = 10, ServiceID = 1, Status = "Completed", CollectedAt = new(2026, 12, 2), CompletedAt = new(2026, 12, 2) };
+        db.LabSampleCollections.Add(stale);
+        await db.SaveChangesAsync();
+        var row = Assert.Single(SampleCollectionQueue.Build([bill], Services(), [rejected], [stale]));
+        Assert.Equal("Rejected", row.Status);
+        Assert.Null(row.CompletedAt);
+        Assert.False(row.Matches("Collected", "", null, null));
+        Assert.False(row.Matches("Completed", "", null, null));
+        Assert.Single(await SampleCollectionHistoryQuery.Apply(db, [1], "Rejected", "", null, null).ToListAsync());
+        Assert.Empty(await SampleCollectionHistoryQuery.Apply(db, [1], "Completed", "", null, null).ToListAsync());
+        Assert.Empty(await SampleCollectionHistoryQuery.Apply(db, [1], "Collected", "", null, null).ToListAsync());
+
+        rejected.Status = "Replaced";
+        var replacement = new LabSpecimen { ID = 21, MemoID = 10, PatientID = "P001", ReplacesID = 20, SpecimenType = "Serum",
+            Tests = [new() { ID = 2, MemoItemID = 100, ServiceID = 1, Occurrence = 1 }] };
+        db.LabSpecimens.Add(replacement);
+        await db.SaveChangesAsync();
+        var rows = SampleCollectionQueue.Build([bill], Services(), [replacement, rejected], [stale]);
+        Assert.Equal("Pending", Assert.Single(rows.Where(x => x.TubeID == 21)).Status);
+        Assert.Single(await SampleCollectionHistoryQuery.Apply(db, [1], "Pending", "", null, null).ToListAsync());
+        Assert.Empty(await SampleCollectionHistoryQuery.Apply(db, [1], "Completed", "", null, null).ToListAsync());
+    }
+
+    private static Dictionary<int, Service> Services() => new()
+    {
+        [1] = new() { ID = 1, Name = "CBC", DiagnosticType = "Pathology" },
+        [2] = new() { ID = 2, Name = "ESR", DiagnosticType = "Pathology" }
+    };
 }

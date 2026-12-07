@@ -7,8 +7,8 @@ public static class SampleCollectionHistoryQuery
 {
     public static bool MatchesStatus(string filter, string status, DateTime? collectedAt) =>
         filter == "all" || (filter == "Collected"
-            ? collectedAt.HasValue || status is "Collected" or "Received" or "Completed"
-            : status == filter);
+            ? status is "Collected" or "Received" or "Completed"
+            : filter == "AwaitingReceipt" ? status == "Collected" : status == filter);
 
     // Filter in SQL before pagination, so old collected records are not lost behind recent orders.
     public static IQueryable<CashMemoDInvestigation> Apply(HpmDbContext db, int[] pathologyIds,
@@ -17,19 +17,29 @@ public static class SampleCollectionHistoryQuery
         var start = from?.Date ?? System.Data.SqlTypes.SqlDateTime.MinValue.Value;
         var end = to.HasValue && to.Value.Date < DateTime.MaxValue.Date
             ? to.Value.Date.AddDays(1) : System.Data.SqlTypes.SqlDateTime.MaxValue.Value;
-        var query = db.EmergencyMemos.Where(m => m.ModuleID == 2 && m.Items.Any(i =>
-            pathologyIds.Contains(i.TestID) && (
-                db.LabSampleCollections.Any(t => t.MemoID == m.ID && t.ServiceID == i.TestID &&
-                    (status == "all" || (status == "Collected"
-                        ? t.CollectedAt != null || t.Status == "Collected" || t.Status == "Received" || t.Status == "Completed"
-                        : t.Status == status)) && (t.CollectedAt ?? m.TransDate) >= start && (t.CollectedAt ?? m.TransDate) < end)
-                || (!db.LabSampleCollections.Any(t => t.MemoID == m.ID && t.ServiceID == i.TestID) && (
-                    db.LabSpecimens.Any(t => t.MemoID == m.ID && t.Tests.Any(test => test.ServiceID == i.TestID) &&
+        var query = db.EmergencyMemos.Where(m => m.ModuleID == 2 && (
+            db.LabSpecimens.Any(t => t.MemoID == m.ID && t.Tests.Any(test => pathologyIds.Contains(test.ServiceID)) &&
+                (status == "all" || (status == "Collected"
+                    ? t.Status == "Collected" || t.Status == "Received" || t.Status == "Completed"
+                    : status == "AwaitingReceipt" ? t.Status == "Collected"
+                    : status == "Completed" ? t.Status == "Completed" || (t.Status == "Received" && t.ReceivedAt != null
+                        && !t.Tests.Any(test => !db.LabSampleCollections.Any(old => old.MemoID == m.ID
+                            && old.ServiceID == test.ServiceID && old.Status == "Completed" && old.CompletedAt >= t.ReceivedAt)))
+                    : t.Status == status)) && (t.CollectedAt ?? m.TransDate) >= start && (t.CollectedAt ?? m.TransDate) < end)
+            || m.Items.Any(i => pathologyIds.Contains(i.TestID) && (
+                (!db.LabSpecimens.Any(t => t.MemoID == m.ID && t.Tests.Any(test => test.ServiceID == i.TestID)) && (
+                    db.LabSampleCollections.Any(t => t.MemoID == m.ID && t.ServiceID == i.TestID &&
                         (status == "all" || (status == "Collected"
-                            ? t.CollectedAt != null || t.Status == "Collected" || t.Status == "Received" || t.Status == "Completed"
-                            : t.Status == status)) && (t.CollectedAt ?? m.TransDate) >= start && (t.CollectedAt ?? m.TransDate) < end)
-                    || ((status == "all" || status == "Pending") && m.TransDate >= start && m.TransDate < end &&
-                        !db.LabSpecimens.Any(t => t.MemoID == m.ID && t.Tests.Any(test => test.ServiceID == i.TestID))))))));
+                            ? t.Status == "Collected" || t.Status == "Received" || t.Status == "Completed"
+                            : status == "AwaitingReceipt" ? t.Status == "Collected" : t.Status == status))
+                        && (t.CollectedAt ?? m.TransDate) >= start && (t.CollectedAt ?? m.TransDate) < end)
+                    || (!db.LabSampleCollections.Any(t => t.MemoID == m.ID && t.ServiceID == i.TestID)
+                        && (status == "all" || status == "Pending") && m.TransDate >= start && m.TransDate < end)))
+                // Keep partially allocated orders in the collection queue, including repeated occurrences.
+                || ((status == "all" || status == "Pending") && m.TransDate >= start && m.TransDate < end
+                    && db.LabSpecimens.Any(t => t.MemoID == m.ID && t.Tests.Any(test => test.ServiceID == i.TestID))
+                    && db.LabSpecimenTests.Where(test => test.Specimen!.MemoID == m.ID && test.MemoItemID == i.ID)
+                        .Select(test => test.Occurrence).Distinct().Count() < i.Quantity)))));
         var term = search.Trim();
         if (term.Length == 0) return query;
         var upper = term.ToUpper();
