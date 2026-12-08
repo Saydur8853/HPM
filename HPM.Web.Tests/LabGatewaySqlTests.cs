@@ -119,13 +119,13 @@ public sealed class LabGatewaySqlTests
             var specimens = new LabSpecimenService(factory);
             var tubeId = await specimens.CreateAsync(tubeBill, "Whole blood fixture", [new(itemId, 1)], 7);
             await specimens.TransitionAsync(tubeId, "Collect", 7); await specimens.TransitionAsync(tubeId, "Receive", 8);
-            payload.EventId = Guid.NewGuid(); payload.SampleId = LabTubeCode.Encode(tubeId);
+            payload.EventId = Guid.NewGuid(); await using (var db = factory.CreateDbContext()) payload.SampleId = await db.LabSpecimens.Where(x => x.ID == tubeId).Select(x => x.Barcode).SingleAsync();
             using (var numericAccepted = await http.PostAsJsonAsync(endpoint, payload)) Assert.Equal(HttpStatusCode.OK, numericAccepted.StatusCode);
             await using (var db = factory.CreateDbContext())
             {
                 incomingId = await db.LabGatewayIncomingResults.Where(x => x.EventID == payload.EventId).Select(x => x.ID).SingleAsync();
                 var term = "TEST0000002";
-                Assert.Single(await db.LabGatewayIncomingResults.Where(x => db.LabSpecimens.Any(t => x.SampleID == (100000000000L + t.ID).ToString() && t.PatientID == term)).ToListAsync());
+                Assert.Single(await db.LabGatewayIncomingResults.Where(x => db.LabSpecimens.Any(t => x.SampleID == t.Barcode && t.PatientID == term)).ToListAsync());
             }
             Assert.Contains("Imported as unverified", await service.ImportAsync(incomingId, 7));
             await using (var db = factory.CreateDbContext())

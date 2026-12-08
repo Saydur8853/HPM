@@ -3930,6 +3930,14 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("int")
                         .HasColumnName("Sort_Order");
 
+                    b.Property<bool>("IsHeading")
+                        .HasColumnType("bit")
+                        .HasColumnName("Is_Heading");
+
+                    b.Property<bool>("IsOptional")
+                        .HasColumnType("bit")
+                        .HasColumnName("Is_Optional");
+
                     b.Property<string>("Unit")
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
@@ -8179,6 +8187,10 @@ namespace HPM.Web.Data.Migrations
                     b.Property<int>("ParameterID")
                         .HasColumnType("int");
 
+                    b.Property<string>("ReportUnit")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
                     b.Property<int>("ServiceID")
                         .HasColumnType("int");
 
@@ -8186,6 +8198,16 @@ namespace HPM.Web.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
+
+                    b.Property<decimal>("ValueFactor")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(18, 6)
+                        .HasColumnType("decimal(18,6)")
+                        .HasDefaultValue(1m);
+
+                    b.Property<string>("ValueFormat")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
 
                     b.HasKey("ID");
 
@@ -8243,6 +8265,11 @@ namespace HPM.Web.Data.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("ID"));
 
+                    b.Property<string>("Barcode")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("nvarchar(12)");
+
                     b.Property<DateTime?>("CollectedAt")
                         .HasColumnType("datetime2");
 
@@ -8283,6 +8310,9 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("nvarchar(30)");
 
                     b.HasKey("ID");
+
+                    b.HasIndex("Barcode")
+                        .IsUnique();
 
                     b.HasIndex("ParentID");
 

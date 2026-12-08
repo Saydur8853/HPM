@@ -1385,7 +1385,7 @@ namespace HPM.Web.Localization
             ["Tube not created"] = "টিউব তৈরি হয়নি",
             ["Legacy collection"] = "পুরোনো সংগ্রহের রেকর্ড",
             ["Not assigned"] = "নির্ধারিত হয়নি",
-            ["Create tubes / collect"] = "টিউব তৈরি / সংগ্রহ",
+            ["Create tube"] = "টিউব তৈরি",
             ["Collect sample"] = "নমুনা সংগ্রহ",
             ["Collected"] = "সংগৃহীত",
             ["View Bill - Paid"] = "বিল দেখুন - পরিশোধিত",

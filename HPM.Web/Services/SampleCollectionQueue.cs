@@ -25,7 +25,7 @@ public sealed class SampleCollectionQueueItem
     public decimal DueAmount { get; init; }
     public bool IsIpdBill { get; init; }
     public bool IsPaid => !IsIpdBill && DueAmount <= 0;
-    public string TubeCodes => TubeID is { } id ? LabTubeCode.Encode(id) : "";
+    public string TubeCodes { get; init; } = "";
     public string DetailsUrl => $"/diagnostic/specimens?bill={MemoID}" + (TubeID is { } id ? $"&tube={id}" : "");
     public string LabelUrl => DetailsUrl + "&view=label";
 
@@ -75,7 +75,7 @@ public static class SampleCollectionQueue
                     ? tests.Select(x => tracking[(bill.ID, x.ServiceID)].CompletedAt).Max() : (DateTime?)null;
                 return new()
                 {
-                    MemoID = bill.ID, TubeID = tube?.ID, PatientID = bill.PatientID, PatientName = bill.PatientName,
+                    MemoID = bill.ID, TubeID = tube?.ID, TubeCodes = tube?.Barcode ?? "", PatientID = bill.PatientID, PatientName = bill.PatientName,
                     Age = bill.Age ?? "—", Sex = bill.Sex ?? "—", Contact = bill.Contact, TransDate = bill.TransDate,
                     Tests = tests, SpecimenType = tube?.SpecimenType ?? old?.SpecimenType ?? "Not assigned",
                     Status = tube?.Status ?? old?.Status ?? "Pending", CollectedAt = tube?.CollectedAt ?? old?.CollectedAt,

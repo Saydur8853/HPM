@@ -9,18 +9,22 @@ public static class LabReportRules
 {
     public static readonly string[] Departments = ["Hematology", "Biochemistry", "Immunoassay", "Clinical Pathology", "Microbiology", "Serology", "Histopathology"];
 
-    public static string? CheckComplete(IEnumerable<LabTestParameter> parameters, IEnumerable<LabTestResult> results)
+    /// <param name="checkUnits">False for printing an already verified report: its saved unit is what was verified,
+    /// so a later change of the parameter setup must not block reprinting it.</param>
+    public static string? CheckComplete(IEnumerable<LabTestParameter> parameters, IEnumerable<LabTestResult> results, bool checkUnits = true)
     {
         var rows = results.Where(x => !string.Equals(x.Flag, "Header", StringComparison.OrdinalIgnoreCase)).ToList();
-        var expected = parameters.ToList();
+        var expected = parameters.Where(x => !x.IsHeading).ToList();
         if (expected.Count == 0) return "Configure report parameters before verifying this test.";
         foreach (var parameter in expected)
         {
             var matches = rows.Where(x => x.ParameterID == parameter.ID || (x.ParameterID == null && x.ParameterName.Trim() == parameter.ParameterName.Trim())).ToList();
+            if (parameter.IsOptional && (matches.Count == 0 || matches.All(x => string.IsNullOrWhiteSpace(x.ResultValue)))) continue;
             if (matches.Count != 1 || string.IsNullOrWhiteSpace(matches[0].ResultValue)) return "Missing or conflicting required parameter: " + parameter.ParameterName;
-            if ((matches[0].Unit?.Trim() ?? "") != (parameter.Unit?.Trim() ?? "")) return "Review parameter unit: " + parameter.ParameterName;
+            if (checkUnits && (matches[0].Unit?.Trim() ?? "") != (parameter.Unit?.Trim() ?? "")) return "Review parameter unit: " + parameter.ParameterName;
         }
-        if (rows.Any(x => string.IsNullOrWhiteSpace(x.ResultValue))) return "A report parameter has no result.";
+        var optionalIds = parameters.Where(x => x.IsOptional).Select(x => x.ID).ToHashSet();
+        if (rows.Any(x => string.IsNullOrWhiteSpace(x.ResultValue) && !(x.ParameterID is { } id && optionalIds.Contains(id)))) return "A report parameter has no result.";
         return null;
     }
 }
@@ -71,7 +75,7 @@ public sealed class LabReportReleaseService(IDbContextFactory<HpmDbContext> fact
             {
                 var result = rows.Where(x => x.ServiceID == service && ((x.MemoItemID == item.ID && x.Occurrence == occurrence)
                     || (!repeated && x.MemoItemID == null))).ToList();
-                var missing = LabReportRules.CheckComplete(parameters, result);
+                var missing = LabReportRules.CheckComplete(parameters, result, checkUnits: !requireVerified);
                 if (missing != null) throw new InvalidOperationException($"Test {service}, occurrence {occurrence}: {missing}");
                 if (requireVerified && result.Any(x => !x.IsVerified)) throw new InvalidOperationException("Final report requires verification of every result.");
                 foreach (var id in result.Where(x => x.SpecimenID != null).Select(x => x.SpecimenID!.Value).Distinct())

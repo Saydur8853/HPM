@@ -52,15 +52,28 @@ public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
                 tube.CollectedAt = source!.CollectedAt; tube.CollectedBy = source.CollectedBy;
                 tube.Status = "Collected";
             }
+            tube.Barcode = await NextBarcodeAsync(db, ct);
             db.LabSpecimens.Add(tube);
             await db.SaveChangesAsync(ct);
-            if (tube.Barcode.Length != 12) throw new InvalidOperationException("Tube identifier capacity exceeded.");
             if (replacesId != null) source!.Status = "Replaced";
             db.LabSpecimenEvents.Add(new() { SpecimenID = tube.ID, Action = parentId != null ? "Aliquot created" : replacesId != null ? "Replacement created" : "Allocated", UserID = user, Reason = Clean(reason) });
             if (replacesId != null) db.LabSpecimenEvents.Add(new() { SpecimenID = source!.ID, Action = "Replaced", UserID = user, Reason = "Replacement tube: " + tube.Barcode });
             await db.SaveChangesAsync(ct);
             return tube.ID;
         }, IsolationLevel.Serializable, ct);
+
+    // yyMMdd + next serial of the day. The app lock keeps two counters from taking the same number.
+    private static async Task<string> NextBarcodeAsync(HpmDbContext db, CancellationToken ct)
+    {
+        if (db.Database.IsSqlServer()) await SqlServerConcurrency.AcquireTransactionLockAsync(db, "HPM:LabTubeBarcode", ct);
+        var today = DateTime.Now;
+        var prefix = LabTubeCode.DayPrefix(today);
+        var last = await db.LabSpecimens
+            .Where(x => x.Barcode.StartsWith(prefix) && x.Barcode.Length == 10)
+            .MaxAsync(x => (string?)x.Barcode, ct);
+        var serial = last is not null && int.TryParse(last[prefix.Length..], out var lastSerial) ? lastSerial + 1 : 1;
+        return LabTubeCode.Dated(today, serial);
+    }
 
     public Task<bool> TransitionAsync(long id, string action, int user, string reason = "", CancellationToken ct = default) =>
         ResilientTransaction.ExecuteAsync(factory, async db =>

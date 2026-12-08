@@ -47,19 +47,25 @@
     </fieldset>
     <fieldset id="gateway-mapping" disabled="@busy" class="card p-3">
         <legend>Machine test mapping</legend>
-        <p>Use the exact code shown in Incoming results. The report parameter unit must match the analyzer unit; no unit conversion is performed.</p>
+        <p>Use the exact code shown in Incoming results. To print in another unit (e.g. 10^3/uL → /Cmm), enter the analyzer unit, a factor and a number format; the report parameter's unit is printed. The analyzer's original value stays in Incoming results.</p>
         <div class="row g-2">
             <label class="col-md-4">Gateway<select class="form-select" @bind="selectedGateway"><option value="@Guid.Empty">Select gateway</option>@foreach (var g in gateways) { <option value="@g.ID">@g.Name</option> }</select></label>
             <label class="col-md-4">Analyzer<select class="form-select" @bind="device"><option>MAGLUMI800</option><option>BS240</option><option>BC760</option></select></label>
             <label class="col-md-4">Analyzer test code<input class="form-control" @bind="testCode" maxlength="100" /></label>
-            <label class="col-md-12">HPM test / report parameter<select class="form-select" @bind="parameterId"><option value="0">Select parameter</option>@foreach (var p in parameters) { <option value="@p.ID">@ServiceName(p.ServiceID) — @p.ParameterName (@p.Unit)</option> }</select></label>
+            <label class="col-md-12">HPM test / report parameter<select class="form-select" @bind="parameterId"><option value="0">Select parameter</option>@foreach (var p in parameters.Where(x => !x.IsHeading)) { <option value="@p.ID">@ServiceName(p.ServiceID) — @p.ParameterName (@p.Unit)</option> }</select></label>
+            <label class="col-md-3">Analyzer unit<input class="form-control" @bind="analyzerUnit" maxlength="50" placeholder="Same as report unit" /></label>
+            <label class="col-md-3">Multiply by<input type="number" step="any" class="form-control" @bind="valueFactor" /></label>
+            <label class="col-md-3">Number format<select class="form-select" @bind="valueFormat">
+                <option value="">As sent</option><option value="0">0 (whole)</option><option value="0.0">0.0</option><option value="0.00">0.00</option><option value="0.000">0.000</option>
+                <option value="00">00 (two digits)</option><option value="#,##0">4,330</option><option value="#,##,##0">3,52,000</option></select></label>
+            <div class="col-md-3 align-self-end"><small>e.g. WBC: unit 10^3/uL, × 1000, format 4,330 → report /Cmm</small></div>
         </div>
         <button class="btn btn-primary mt-2" @onclick="SaveMappingAsync">Save mapping</button>
-        <div class="table-responsive mt-3"><table class="table"><thead><tr><th>Gateway</th><th>Analyzer / code</th><th>HPM parameter</th><th>Unit</th><th>Action</th></tr></thead><tbody>
+        <div class="table-responsive mt-3"><table class="table"><thead><tr><th>Gateway</th><th>Analyzer / code</th><th>HPM parameter</th><th>Unit / conversion</th><th>Action</th></tr></thead><tbody>
         @foreach (var m in mappings)
         {
             <tr><td>@gateways.FirstOrDefault(x => x.ID == m.GatewayID)?.Name</td><td>@m.DeviceID / @m.TestCode</td>
-                <td>@ServiceName(m.ServiceID) / @parameters.FirstOrDefault(x => x.ID == m.ParameterID)?.ParameterName</td><td>@m.ExpectedUnit</td>
+                <td>@ServiceName(m.ServiceID) / @parameters.FirstOrDefault(x => x.ID == m.ParameterID)?.ParameterName</td><td>@m.ExpectedUnit@(string.IsNullOrWhiteSpace(m.ReportUnit) ? "" : $" × {m.ValueFactor:0.######} → {m.ReportUnit}")@(string.IsNullOrWhiteSpace(m.ValueFormat) ? "" : $" ({m.ValueFormat})")</td>
                 <td><button class="btn btn-sm btn-outline-danger" @onclick="() => RemoveMappingAsync(m.ID)">Remove</button></td></tr>
         }
         </tbody></table></div>
@@ -76,6 +82,8 @@
     private Guid selectedGateway;
     private Guid issuedGateway;
     private int parameterId;
+    private string analyzerUnit = "", valueFormat = "";
+    private decimal valueFactor = 1;
     private bool busy;
     private int reportService;
     private string reportDepartment = "Hematology";
@@ -139,7 +147,13 @@
         var code = testCode.Trim();
         var map = await db.LabGatewayMappings.SingleOrDefaultAsync(x => x.GatewayID == selectedGateway && x.DeviceID == device && x.ServiceID == parameter.ServiceID && x.TestCode == code);
         if (map == null) { map = new() { GatewayID = selectedGateway, DeviceID = device, TestCode = code, ServiceID = parameter.ServiceID }; db.LabGatewayMappings.Add(map); }
-        map.ParameterID = parameter.ID; map.ExpectedUnit = parameter.Unit?.Trim() ?? "";
+        if (valueFactor <= 0) throw new ArgumentException("Multiply by must be greater than zero.");
+        if (!LabValueConversion.Formats.Contains(valueFormat)) throw new ArgumentException("Choose a listed number format.");
+        var reportUnit = parameter.Unit?.Trim() ?? "";
+        var machineUnit = string.IsNullOrWhiteSpace(analyzerUnit) ? reportUnit : analyzerUnit.Trim();
+        var converts = valueFactor != 1m || valueFormat != "" || machineUnit != reportUnit;
+        map.ParameterID = parameter.ID; map.ExpectedUnit = machineUnit;
+        map.ValueFactor = valueFactor; map.ValueFormat = valueFormat == "" ? null : valueFormat; map.ReportUnit = converts ? reportUnit : null;
         await db.SaveChangesAsync(); message = "Mapping saved. Retry any waiting results from the inbox."; await LoadAsync();
     });
     private Task RemoveMappingAsync(int id) => RunAsync(async () =>

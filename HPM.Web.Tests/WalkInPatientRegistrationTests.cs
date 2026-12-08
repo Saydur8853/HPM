@@ -74,7 +74,7 @@ public sealed class WalkInPatientRegistrationTests
         var tube = await check.LabSpecimens.SingleAsync(x => x.ID == tubeId);
         Assert.False(string.IsNullOrWhiteSpace(savedBill.PatientID));
         Assert.Equal(savedBill.PatientID, tube.PatientID);
-        Assert.Equal(12, tube.Barcode.Length);
+        Assert.Equal(LabTubeCode.DayPrefix(DateTime.Now) + "0001", tube.Barcode);
         Assert.True(await check.Registrations.AnyAsync(x => x.PatientID == tube.PatientID));
         Assert.Equal(2, await check.Registrations.CountAsync());
         await service.TransitionAsync(tube.ID, "Label print requested", 7);
