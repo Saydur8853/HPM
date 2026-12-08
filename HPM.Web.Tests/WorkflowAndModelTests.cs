@@ -38,6 +38,55 @@ public sealed class WorkflowAndModelTests
     }
 
     [Fact]
+    public void Bill_discount_skips_tests_with_own_discount_or_not_applicable()
+    {
+        // ABG 1200 with its own 10%, CBC 400 and 600 take the bill's 5%, a Not Applicable test 1000 takes nothing.
+        var lines = new List<DiagnosticBillDiscount.Line>
+        {
+            new(1200m, false, 10m),
+            new(400m, false, null),
+            new(600m, false, null),
+            new(1000m, true, 15m),
+        };
+        var r = DiagnosticBillDiscount.Calculate(lines, billPercent: 5m, billFixed: 0m);
+        Assert.Equal(120m, r.ItemDiscountTotal);
+        Assert.Equal(1000m, r.DiscountableTotal);
+        Assert.Equal(50m, r.BillDiscount);
+        Assert.Equal(170m, r.TotalDiscount);
+        Assert.Equal(new[] { 120m, 20m, 30m, 0m }, r.LineDiscounts);
+        Assert.Equal(r.TotalDiscount, r.LineDiscounts.Sum());
+    }
+
+    [Fact]
+    public void Bill_discount_spreads_rounding_to_the_last_line()
+    {
+        var lines = new List<DiagnosticBillDiscount.Line> { new(100m, false, null), new(100m, false, null), new(100m, false, null) };
+        var r = DiagnosticBillDiscount.Calculate(lines, 0m, 100m);
+        Assert.Equal(100m, r.LineDiscounts.Sum());
+        Assert.Equal(33.34m, r.LineDiscounts[2]);
+    }
+
+    [Fact]
+    public void Return_refunds_what_was_paid_for_the_test()
+    {
+        // CBC 400 got the 10% bill discount (40); the Not Applicable test 1000 got none.
+        var cbc = new CashMemoSubDInvestigation { TestID = 1, Rate = 400m, Quantity = 1, DiscountAmount = 40m };
+        var na = new CashMemoSubDInvestigation { TestID = 2, Rate = 1000m, Quantity = 1, DiscountAmount = 0m };
+        var items = new[] { cbc, na };
+        Assert.Equal(1000m, DiagnosticBillDiscount.ReturnValue(items, 40m, new[] { (na, 1) }));
+        Assert.Equal(360m, DiagnosticBillDiscount.ReturnValue(items, 40m, new[] { (cbc, 1) }));
+
+        // Older bill without line discounts keeps the proportional rule: 1360 * 1000 / 1400.
+        var oldCbc = new CashMemoSubDInvestigation { Rate = 400m, Quantity = 1 };
+        var oldNa = new CashMemoSubDInvestigation { Rate = 1000m, Quantity = 1 };
+        Assert.Equal(971.43m, DiagnosticBillDiscount.ReturnValue(new[] { oldCbc, oldNa }, 40m, new[] { (oldNa, 1) }));
+
+        // Part of a multi-quantity line.
+        var multi = new CashMemoSubDInvestigation { Rate = 500m, Quantity = 2, DiscountAmount = 100m };
+        Assert.Equal(450m, DiagnosticBillDiscount.ReturnValue(new[] { multi }, 100m, new[] { (multi, 1) }));
+    }
+
+    [Fact]
     public void Not_applicable_discount_type_excludes_test_from_discounts()
     {
         var excluded = new Service { SaleRate = 1000m, DiscountType = DiagnosticTestRouting.DiscountNotApplicable, DiscountValue = 10m };
