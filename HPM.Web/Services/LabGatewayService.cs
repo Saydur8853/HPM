@@ -60,9 +60,9 @@ public sealed class LabGatewayService(IDbContextFactory<HpmDbContext> factory)
         if (!await db.LabGatewayClients.AnyAsync(x => x.ID == row.GatewayID && x.Enabled, ct)) return "Gateway is disabled.";
         long memo; int service; LabSpecimen? tube = null; LabSpecimenTest? order = null;
         LabGatewayMapping? mapping;
-        if (LabTubeCode.TryParse(row.SampleID, out var tubeId))
+        if (LabTubeCode.IsTubeCode(row.SampleID))
         {
-            tube = await db.LabSpecimens.Include(x => x.Tests).SingleOrDefaultAsync(x => x.ID == tubeId, ct);
+            tube = await db.LabSpecimens.Include(x => x.Tests).SingleOrDefaultAsync(x => x.Barcode == row.SampleID, ct);
             if (tube == null) return "Unknown tube ID. Scan the complete HPM tube barcode.";
             if (tube.Status != "Received" || !await LabSpecimenService.AncestorsUsableAsync(db, tube, ct))
                 return "Specimen is not received, or it/its parent was rejected or replaced. Review specimen history.";
@@ -100,7 +100,11 @@ public sealed class LabGatewayService(IDbContextFactory<HpmDbContext> factory)
         var parameter = await db.LabTestParameters.SingleOrDefaultAsync(x => x.ID == mapping.ParameterID && x.ServiceID == service, ct);
         if (parameter == null) return "Mapped report parameter no longer exists for this test.";
         if (!string.Equals(row.Unit.Trim(), mapping.ExpectedUnit.Trim(), StringComparison.Ordinal)) return "Analyzer unit differs from the configured mapping. No conversion was performed.";
-        if (!string.Equals(parameter.Unit?.Trim() ?? "", mapping.ExpectedUnit.Trim(), StringComparison.Ordinal)) return "Report parameter unit changed. Update the mapping before importing.";
+        var reportUnit = string.IsNullOrWhiteSpace(mapping.ReportUnit) ? mapping.ExpectedUnit : mapping.ReportUnit;
+        if (!string.Equals(parameter.Unit?.Trim() ?? "", reportUnit.Trim(), StringComparison.Ordinal)) return "Report parameter unit changed. Update the mapping before importing.";
+        if (parameter.IsHeading) return "Mapped report parameter is a section heading. Map the analyzer code to a result parameter.";
+        if (!LabValueConversion.TryConvert(row.Value, mapping.ValueFactor, mapping.ValueFormat, out var reportValue))
+            return "Analyzer value is not a number, so the configured unit conversion could not be applied.";
         if (!string.IsNullOrEmpty(row.SourceStatus) && row.SourceStatus != "F") return "Analyzer result is not final (F). Review or wait for a final result.";
         if (tube != null && string.IsNullOrEmpty(row.SourceStatus) && !confirmMissingStatus)
             return "Analyzer did not supply final status. Confirm result suitability on the analyzer and explicitly acknowledge review before importing.";
@@ -115,10 +119,12 @@ public sealed class LabGatewayService(IDbContextFactory<HpmDbContext> factory)
         if (existing.Count > 1 || existing.Any(x => !string.IsNullOrWhiteSpace(x.ResultValue))) return "A result already exists for this parameter. Review the rerun manually; existing values were preserved.";
         var result = existing.SingleOrDefault() ?? new LabTestResult { MemoID = memo, ServiceID = service, ParameterName = parameter.ParameterName };
         if (result.ID == 0) db.LabTestResults.Add(result);
-        result.ResultValue = row.Value;
+        result.ResultValue = reportValue;
         result.ParameterID = parameter.ID; result.ParameterName = parameter.ParameterName;
         result.SpecimenID = tube?.ID; result.MemoItemID = order?.MemoItemID; result.Occurrence = order?.Occurrence;
-        result.Unit = parameter.Unit; result.ReferenceRange = parameter.ReferenceRange;
+        // Report unit and reference value come only from the parameter setup, never from the analyzer.
+        result.Unit = parameter.Unit;
+        result.ReferenceRange = parameter.ReferenceRange;
         result.Flag = row.Flag.Split('^')[0].Trim().ToUpperInvariant() switch
         {
             "" or "N" or "NORMAL" => "Normal",

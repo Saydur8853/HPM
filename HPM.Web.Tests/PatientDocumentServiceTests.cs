@@ -66,8 +66,8 @@ public sealed class PatientDocumentServiceTests
             db.Registrations.AddRange(Patient(1), other);
             db.EmergencyMemos.AddRange(Memo(1, "P001"), Memo(2, "P002"), Memo(3, null));
             db.OPDTickets.AddRange(new() { ID = 1, RegNo = "P001", Name = "Patient One" }, new() { ID = 2, RegNo = "P002", Name = "Patient One" });
-            db.LabSpecimens.AddRange(new() { ID = 1, MemoID = 1, PatientID = "P001", SpecimenType = "Blood" },
-                new() { ID = 2, MemoID = 1, PatientID = "P002", SpecimenType = "Blood" });
+            db.LabSpecimens.AddRange(new() { ID = 1, Barcode = LabTubeCode.Legacy(1), MemoID = 1, PatientID = "P001", SpecimenType = "Blood" },
+                new() { ID = 2, Barcode = LabTubeCode.Legacy(2), MemoID = 1, PatientID = "P002", SpecimenType = "Blood" });
             db.PharmacyCashMemos.Add(new() { ID = 1, Name = "Patient One", Contact = "01712345678", PatientType = "1" });
             await db.SaveChangesAsync();
         }
@@ -76,7 +76,7 @@ public sealed class PatientDocumentServiceTests
         Assert.NotNull(data);
         Assert.Equal("photo", data.Patient.PhotoData);
         Assert.Equal(new[] { "D1", "OPD-1" }, data.Bills.Select(x => x.Reference).Order().ToArray());
-        Assert.Equal(LabTubeCode.Encode(1), Assert.Single(data.Samples).Code);
+        Assert.Equal(LabTubeCode.Legacy(1), Assert.Single(data.Samples).Code);
         Assert.Null(await service.LoadAsync("UNKNOWN"));
         var counts = await service.CountAsync("P001");
         Assert.Equal(data.Bills.Count, counts!.Bills); Assert.Equal(data.Samples.Count, counts.Samples);
@@ -176,10 +176,10 @@ public sealed class PatientDocumentServiceTests
             db.LabTestResults.AddRange(new() { ID = 20, MemoID = 20, ServiceID = 1, ResultValue = "12", ParameterName = "Hb", IsVerified = true },
                 new() { ID = 21, MemoID = 1, ServiceID = 2, ResultValue = "Normal", ParameterName = "Findings", IsVerified = true },
                 new() { ID = 22, MemoID = 1, ServiceID = 1, ResultValue = "8", ParameterName = "WBC", IsVerified = true });
-            db.LabSpecimens.AddRange(new() { ID = 1, PatientID = "P001", MemoID = 1, SpecimenType = "Blood" },
-                new() { ID = 2, PatientID = "P001", MemoID = 1, SpecimenType = "Serum" },
-                new() { ID = 3, PatientID = "P002", MemoID = 1, SpecimenType = "Blood" },
-                new() { ID = 4, PatientID = "P001", MemoID = 7, SpecimenType = "TEST ONLY replay" });
+            db.LabSpecimens.AddRange(new() { ID = 1, Barcode = LabTubeCode.Legacy(1), PatientID = "P001", MemoID = 1, SpecimenType = "Blood" },
+                new() { ID = 2, Barcode = LabTubeCode.Legacy(2), PatientID = "P001", MemoID = 1, SpecimenType = "Serum" },
+                new() { ID = 3, Barcode = LabTubeCode.Legacy(3), PatientID = "P002", MemoID = 1, SpecimenType = "Blood" },
+                new() { ID = 4, Barcode = LabTubeCode.Legacy(4), PatientID = "P001", MemoID = 7, SpecimenType = "TEST ONLY replay" });
             db.LabSampleCollections.AddRange(new() { ID = 1, MemoID = 1, ServiceID = 1 }, new() { ID = 2, MemoID = 4, ServiceID = 1 });
             db.SaveChanges();
         }
@@ -205,7 +205,7 @@ public sealed class PatientDocumentServiceTests
             db.Registrations.Add(patient);
             db.Services.Add(new() { ID = 1, Name = "CBC", DiagnosticType = "Pathology" });
             db.EmergencyMemos.AddRange(Memo(1, "P001"), Memo(2, "P001"));
-            db.LabSpecimens.Add(new() { ID = 1, MemoID = 1, PatientID = "P001", SpecimenType = "Blood", Status = "Collected", CollectedAt = DateTime.Today });
+            db.LabSpecimens.Add(new() { ID = 1, Barcode = LabTubeCode.Legacy(1), MemoID = 1, PatientID = "P001", SpecimenType = "Blood", Status = "Collected", CollectedAt = DateTime.Today });
             db.LabTestResults.AddRange(new() { ID = 1, MemoID = 1, ServiceID = 1, ResultValue = "12", ParameterName = "Hb", IsVerified = true },
                 new() { ID = 2, MemoID = 2, ServiceID = 1, ResultValue = "13", ParameterName = "Hb", IsVerified = false });
             db.SaveChanges();
@@ -283,7 +283,7 @@ public sealed class PatientDocumentServiceTests
             await InvokeAsync("ChangeTabAsync", "samples");
             Assert.Empty(Bundle().Bills); Assert.Empty(Bundle().Reports);
             Invoke("OpenSample", Bundle().Samples.First());
-            var sample = Save("sample"); Assert.Contains("unique-tube-label", sample); Assert.Contains(LabTubeCode.Encode(1), sample);
+            var sample = Save("sample"); Assert.Contains("unique-tube-label", sample); Assert.Contains(LabTubeCode.Legacy(1), sample);
             await InvokeAsync("ChangeTabAsync", "reports");
             Assert.Empty(Bundle().Bills); Assert.Empty(Bundle().Samples);
             var reports = Save("reports"); Assert.Contains("/portal/report/1", reports); Assert.DoesNotContain("/portal/report/2", reports);

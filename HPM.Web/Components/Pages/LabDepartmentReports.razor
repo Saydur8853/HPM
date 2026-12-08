@@ -40,12 +40,15 @@
             <div id="department-reports-print" class="delta-department-document">
             @foreach (var group in SelectedGroups())
             {
+                // Haematology prints the classic 3-column layout: Parameter | Result with unit | Reference Value.
+                var combined = string.Equals(group.Key, "Hematology", StringComparison.OrdinalIgnoreCase);
+                var cols = combined ? 3 : 4;
                 <section class="lab-department-sheet">
                 <div class="delta-report-sheet @(UsePreprintedPad ? "delta-pad-mode" : "")" style="@LabPrintPreferences.CssValue(PadHeaderGapCm, PadFooterGapCm)">
                     @if (training) { <div class="lab-training-warning">@LabTrainingGuard.Warning</div> }
                     <table class="delta-paged-report delta-results-table" role="presentation">
                         <thead class="delta-repeat-header">
-                            <tr><td colspan="4" class="delta-report-header-cell">
+                            <tr><td colspan="@cols" class="delta-report-header-cell">
                                 @if (!UsePreprintedPad)
                                 {
                                     <div class="delta-report-header"><div class="delta-hosp-banner">
@@ -77,10 +80,13 @@
                                     <div class="delta-cell delta-summary-divider"><span class="delta-lbl">Collected</span><span class="delta-sep">:</span><span class="delta-val">@SampleTime(group.Value, false)</span></div>
                                     <div class="delta-cell delta-summary-divider"><span class="delta-lbl">Received</span><span class="delta-sep">:</span><span class="delta-val">@SampleTime(group.Value, true)</span></div>
                                     <div class="delta-cell delta-summary-wide"><span class="delta-lbl">Investigation</span><span class="delta-sep">:</span><strong class="delta-val">@string.Join(", ", group.Value.Select(Name))</strong></div>
-                                    @if (!string.IsNullOrWhiteSpace(MethodNote)) { <div class="delta-analyzer-note delta-summary-wide">@MethodNote</div> }
                                 </div>
+                                @if (GroupMethodNote(group.Value) is { Length: > 0 } methodNote) { <div class="delta-method-line">@methodNote</div> }
                             </td></tr>
-                            <tr class="delta-results-column-head"><th style="width:36%">Test</th><th class="text-center" style="width:18%">Result</th><th class="text-center" style="width:14%">Unit</th><th style="width:32%">Reference Value</th></tr>
+                            @if (combined)
+                            { <tr class="delta-results-column-head"><th style="width:38%">Parameter</th><th style="width:24%">Result</th><th style="width:38%">Reference Value</th></tr> }
+                            else
+                            { <tr class="delta-results-column-head"><th style="width:36%">Parameter</th><th class="text-center" style="width:18%">Result</th><th class="text-center" style="width:14%">Unit</th><th style="width:32%">Reference Value</th></tr> }
                         </thead>
                         <tbody class="delta-repeat-content">
                     @foreach (var item in bill.Items.Where(x => group.Value.Contains(x.TestID)))
@@ -88,23 +94,48 @@
                         @for (var occurrence = 1; occurrence <= item.Quantity; occurrence++)
                         {
                             var result = ForOccurrence(item, occurrence);
-                            @if (group.Value.Length > 1 || item.Quantity > 1 || bill.Items.Count(x => x.TestID == item.TestID) > 1)
+                            @if (item.Quantity > 1 || bill.Items.Count(x => x.TestID == item.TestID) > 1 || (group.Value.Length > 1 && !IsSingleRowTest(item.TestID)))
                             {
-                                <tr class="delta-test-separator-row"><td colspan="4">@Name(item.TestID)
+                                <tr class="delta-test-separator-row"><td colspan="@cols">@Name(item.TestID)
                                     @if (item.Quantity > 1 || bill.Items.Count(x => x.TestID == item.TestID) > 1)
-                                    { <span> · Sample @occurrence · @string.Join(", ", result.Where(x => x.SpecimenID != null).Select(x => LabTubeCode.Encode(x.SpecimenID!.Value)).Distinct())</span> }
+                                    { <span> · Sample @occurrence · @string.Join(", ", result.Where(x => x.SpecimenID != null).Select(x => TubeCode(x.SpecimenID!.Value)).Distinct())</span> }
                                 </td></tr>
                             }
-                            @foreach (var parameter in parameters.Where(x => x.ServiceID == item.TestID).OrderBy(x => x.SortOrder))
+                            var layout = parameters.Where(x => x.ServiceID == item.TestID).OrderBy(x => x.SortOrder).ToList();
+                            @for (var index = 0; index < layout.Count; index++)
                             {
+                                var parameter = layout[index];
                                 var matches = result.Where(x => x.ParameterID == parameter.ID || (x.ParameterID == null && x.ParameterName.Trim() == parameter.ParameterName.Trim())).ToList();
                                 var row = matches.Count == 1 ? matches[0] : null;
-                                @if (string.Equals(row?.Flag, "Header", StringComparison.OrdinalIgnoreCase))
-                                { <tr class="delta-group-heading"><td colspan="4">@parameter.ParameterName</td></tr> }
+                                // Reference value comes from the parameter setup; an analyzer row never supplies it.
+                                var range = !string.IsNullOrWhiteSpace(parameter.ReferenceRange) ? parameter.ReferenceRange
+                                    : row?.SpecimenID == null && !string.IsNullOrWhiteSpace(row?.ReferenceRange) ? row.ReferenceRange : "—";
+                                var unit = row?.Unit ?? parameter.Unit;
+                                @if (parameter.IsHeading || string.Equals(row?.Flag, "Header", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    @if (HeadingHasContent(layout, index, result)) { <tr class="delta-group-heading"><td colspan="@cols">@parameter.ParameterName</td></tr> }
+                                }
+                                else if (IsRemark(parameter))
+                                {
+                                    @* Blood Film lines (RBCs, WBCs, Comment, Advice ...): text written by the lab, printed only when filled. *@
+                                    @if (!string.IsNullOrWhiteSpace(row?.ResultValue))
+                                    { <tr class="delta-remark-row"><td colspan="@cols"><span class="delta-remark-label">@parameter.ParameterName</span><span class="delta-remark-sep">:</span><span class="delta-remark-text">@row.ResultValue</span></td></tr> }
+                                }
+                                else if (parameter.IsOptional && string.IsNullOrWhiteSpace(row?.ResultValue) && matches.Count <= 1)
+                                {
+                                    @if (combined)
+                                    { <tr class="delta-department-result"><td class="delta-param-name">@parameter.ParameterName</td><td class="delta-val-cell"><b>Nil</b></td><td class="delta-ref-cell"><div style="white-space:pre-line">@range</div></td></tr> }
+                                    else
+                                    { <tr class="delta-department-result"><td class="delta-param-name">@parameter.ParameterName</td><td class="text-center delta-val-cell"><b>Nil</b></td><td class="text-center delta-unit-cell">@(parameter.Unit ?? "—")</td><td class="delta-ref-cell"><div style="white-space:pre-line">@range</div></td></tr> }
+                                }
                                 else
                                 {
-                                    <tr class="delta-department-result"><td class="delta-param-name">@parameter.ParameterName</td><td class="text-center delta-val-cell"><b>@(matches.Count > 1 ? "CONFLICT — REVIEW" : row?.ResultValue ?? "PENDING")</b></td><td class="text-center delta-unit-cell">@(row?.Unit ?? parameter.Unit ?? "—")</td><td class="delta-ref-cell"><div style="white-space:pre-line">@(row?.ReferenceRange ?? parameter.ReferenceRange ?? "—")</div></td></tr>
-                                    @if (!string.IsNullOrWhiteSpace(row?.Interpretation)) { <tr class="delta-interpretation-row"><td colspan="4"><small><em>Note: @row.Interpretation</em></small></td></tr> }
+                                    var value = matches.Count > 1 ? "CONFLICT — REVIEW" : row?.ResultValue ?? "PENDING";
+                                    @if (combined)
+                                    { <tr class="delta-department-result"><td class="delta-param-name">@parameter.ParameterName</td><td class="delta-val-cell"><b>@value</b>@if (row != null && !string.IsNullOrWhiteSpace(unit)) { <span class="delta-inline-unit">@unit</span> }</td><td class="delta-ref-cell"><div style="white-space:pre-line">@range</div></td></tr> }
+                                    else
+                                    { <tr class="delta-department-result"><td class="delta-param-name">@parameter.ParameterName</td><td class="text-center delta-val-cell"><b>@value</b></td><td class="text-center delta-unit-cell">@(unit ?? "—")</td><td class="delta-ref-cell"><div style="white-space:pre-line">@range</div></td></tr> }
+                                    @if (!string.IsNullOrWhiteSpace(row?.Interpretation)) { <tr class="delta-interpretation-row"><td colspan="@cols"><small><em>Note: @row.Interpretation</em></small></td></tr> }
                                 }
                             }
                         }
@@ -209,6 +240,35 @@
         message = "";
     }
     private string Name(int service) => names.GetValueOrDefault(service, $"Test {service}");
+    // A test whose only row repeats the test's own name (e.g. Urea) needs no separate test title.
+    private bool IsSingleRowTest(int service)
+    {
+        var rows = parameters.Where(x => x.ServiceID == service && !x.IsHeading).ToList();
+        return rows.Count == 1 && string.Equals(rows[0].ParameterName.Trim(), Name(service).Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+    // Optional text line without unit or range, e.g. Blood Film "RBCs" or "Advice".
+    private static bool IsRemark(LabTestParameter p) => p.IsOptional && !p.IsHeading && string.IsNullOrWhiteSpace(p.Unit) && string.IsNullOrWhiteSpace(p.ReferenceRange);
+    // A section heading prints only when something under it prints (an unfilled Blood Film is left out).
+    private static bool HeadingHasContent(List<LabTestParameter> layout, int index, IEnumerable<LabTestResult> result)
+    {
+        for (var i = index + 1; i < layout.Count && !layout[i].IsHeading; i++)
+        {
+            var p = layout[i];
+            if (!IsRemark(p)) return true;
+            if (result.Any(x => (x.ParameterID == p.ID || (x.ParameterID == null && x.ParameterName.Trim() == p.ParameterName.Trim())) && !string.IsNullOrWhiteSpace(x.ResultValue))) return true;
+        }
+        return false;
+    }
+    // Each department page shows the method saved with its own tests (Method note in Pathology Results).
+    private string GroupMethodNote(int[] services)
+    {
+        // Remarks also records returns ("Returned on voucher #n"); that is not a method.
+        var notes = sampleCollections.Where(x => services.Contains(x.ServiceID) && !string.IsNullOrWhiteSpace(x.Remarks)
+                && !x.Remarks.TrimStart().StartsWith("Returned on voucher", StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.Remarks!.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        return string.Join(" ", notes);
+    }
+    private string TubeCode(long id) => specimens.FirstOrDefault(x => x.ID == id)?.Barcode ?? $"#{id}";
     private void ResetOutput() => finalOutput = false;
     private string VerifierName(int? id) => id > 0 ? doctors.FirstOrDefault(x => x.ID == id)?.Name ?? "Unknown doctor" : consultants.FirstOrDefault(x => x.ID == -id)?.Name ?? "Unknown consultant";
     private string? VerifierDegree(int? id) => id > 0 ? doctors.FirstOrDefault(x => x.ID == id)?.Degree : consultants.FirstOrDefault(x => x.ID == -id)?.Degree;
@@ -224,7 +284,7 @@
         var address = Branding.Address?.Trim() ?? ""; var city = Branding.CityDistrict?.Trim() ?? "";
         return string.IsNullOrWhiteSpace(city) || address.Contains(city.Split(',')[0].Trim(), StringComparison.OrdinalIgnoreCase) ? address : string.Join(", ", new[] { address, city }.Where(x => x != ""));
     }
-    private string GroupTubeCodes(int[] services) => string.Join(", ", results.Where(x => services.Contains(x.ServiceID) && x.SpecimenID != null).Select(x => LabTubeCode.Encode(x.SpecimenID!.Value)).Distinct());
+    private string GroupTubeCodes(int[] services) => string.Join(", ", results.Where(x => services.Contains(x.ServiceID) && x.SpecimenID != null).Select(x => TubeCode(x.SpecimenID!.Value)).Distinct());
     private string SampleTime(int[] services, bool received)
     {
         var ids = results.Where(x => services.Contains(x.ServiceID)).Select(x => x.SpecimenID).ToArray();

@@ -102,6 +102,10 @@ public sealed class CashMemoSubDInvestigation
     public int TestID { get; set; }
     [Range(0, 9999999999999999d)] public decimal Rate { get; set; }
     [Range(1, int.MaxValue)] public int Quantity { get; set; } = 1;
+    /// <summary>Discount % given on this test itself when it was added to the bill (null = none).</summary>
+    [Range(0, 100)] public decimal? DiscountPercent { get; set; }
+    /// <summary>All discount carried by this line: its own % plus its share of the bill-level discount.</summary>
+    [Range(0, 9999999999999999d)] public decimal DiscountAmount { get; set; }
     public CashMemoDInvestigation? Memo { get; set; }
 }
 

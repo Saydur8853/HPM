@@ -45,7 +45,7 @@ public static class SampleCollectionHistoryQuery
         var upper = term.ToUpper();
         var number = term.StartsWith('D') || term.StartsWith('d') ? term[1..] : term;
         long.TryParse(number, out var billId);
-        var isTube = LabTubeCode.TryParse(term, out var tubeId);
+        var isTube = LabTubeCode.IsTubeCode(term);
         var legacyParts = term.Split('-');
         var legacy = legacyParts.Length == 3 && legacyParts[0].Equals("SMP", StringComparison.OrdinalIgnoreCase)
             && long.TryParse(legacyParts[1], out _) && int.TryParse(legacyParts[2], out _);
@@ -55,6 +55,6 @@ public static class SampleCollectionHistoryQuery
             (m.PatientID != null && m.PatientID.Contains(term)) || (m.Contact != null && m.Contact.Contains(term)) ||
             m.Items.Any(i => pathologyIds.Contains(i.TestID) && db.Services.Any(s => s.ID == i.TestID && s.Name != null && s.Name.ToUpper().Contains(upper))) ||
             (legacy && m.ID == legacyBill && m.Items.Any(i => i.TestID == legacyService)) ||
-            (isTube && db.LabSpecimens.Any(t => t.ID == tubeId && t.MemoID == m.ID)));
+            (isTube && db.LabSpecimens.Any(t => t.Barcode == term && t.MemoID == m.ID)));
     }
 }

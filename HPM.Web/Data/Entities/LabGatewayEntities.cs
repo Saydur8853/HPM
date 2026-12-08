@@ -20,7 +20,14 @@ public sealed class LabGatewayMapping
     [Required, StringLength(100)] public string TestCode { get; set; } = "";
     public int ParameterID { get; set; }
     public int ServiceID { get; set; }
+    /// <summary>Unit the analyzer sends.</summary>
     [StringLength(50)] public string ExpectedUnit { get; set; } = "";
+    /// <summary>Analyzer value × factor = report value (e.g. 1000 for 10^3/uL → /Cmm, 0.01 for % → l/l).</summary>
+    public decimal ValueFactor { get; set; } = 1;
+    /// <summary>Report number format: 0, 0.0, 0.00, 00 (two digits), #,##0 or #,##,##0. Empty = as sent.</summary>
+    [StringLength(20)] public string? ValueFormat { get; set; }
+    /// <summary>Report parameter unit after conversion. Empty = no conversion (report unit equals analyzer unit).</summary>
+    [StringLength(50)] public string? ReportUnit { get; set; }
 }
 
 public sealed class LabGatewayIncomingResult

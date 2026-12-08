@@ -758,6 +758,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         item.Property(x => x.MemoID).HasColumnName("Memo_ID");
         item.Property(x => x.TestID).HasColumnName("Test_ID");
         item.Property(x => x.Rate).HasColumnType("numeric(18,0)");
+        item.Property(x => x.DiscountPercent).HasColumnName("Discount_Percent").HasColumnType("numeric(5,2)");
+        item.Property(x => x.DiscountAmount).HasColumnName("Discount_Amount").HasColumnType("numeric(18,2)").HasDefaultValue(0m);
         item.HasIndex(x => new { x.MemoID, x.SLNo }).IsUnique();
     }
 
@@ -1769,6 +1771,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         param.Property(x => x.Unit).HasMaxLength(50);
         param.Property(x => x.ReferenceRange).HasColumnName("Reference_Range").HasMaxLength(200);
         param.Property(x => x.SortOrder).HasColumnName("Sort_Order");
+        param.Property(x => x.IsHeading).HasColumnName("Is_Heading");
+        param.Property(x => x.IsOptional).HasColumnName("Is_Optional");
         param.HasIndex(x => x.ServiceID);
 
         var sample = b.Entity<LabSampleCollection>();
@@ -1819,6 +1823,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         var tube = b.Entity<LabSpecimen>();
         tube.ToTable("Lab_Specimen");
         tube.HasIndex(x => new { x.MemoID, x.Status });
+        tube.HasIndex(x => x.Barcode).IsUnique();
         tube.HasOne<CashMemoDInvestigation>().WithMany().HasForeignKey(x => x.MemoID).OnDelete(DeleteBehavior.Restrict);
         tube.HasOne<LabSpecimen>().WithMany().HasForeignKey(x => x.ParentID).OnDelete(DeleteBehavior.Restrict);
         tube.HasOne<LabSpecimen>().WithMany().HasForeignKey(x => x.ReplacesID).OnDelete(DeleteBehavior.Restrict);
@@ -1843,6 +1848,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         client.ToTable("Lab_Gateway_Client"); client.HasKey(x => x.ID);
         var mapping = b.Entity<LabGatewayMapping>();
         mapping.ToTable("Lab_Gateway_Mapping"); mapping.HasKey(x => x.ID);
+        mapping.Property(x => x.ValueFactor).HasPrecision(18, 6).HasDefaultValue(1m);
         mapping.HasIndex(x => new { x.GatewayID, x.DeviceID, x.ServiceID, x.TestCode }).IsUnique();
         mapping.HasOne<LabGatewayClient>().WithMany().HasForeignKey(x => x.GatewayID).OnDelete(DeleteBehavior.Restrict);
         mapping.HasOne<LabTestParameter>().WithMany().HasForeignKey(x => x.ParameterID).OnDelete(DeleteBehavior.Restrict);

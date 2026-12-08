@@ -55,12 +55,18 @@ public static class DiagnosticTestRouting
          (string.IsNullOrWhiteSpace(category.DiagnosticType) &&
           ProcedureKeywords.Any(k => category.Name.Contains(k, StringComparison.OrdinalIgnoreCase))));
 
+    /// <summary>Discount_Type value that excludes a test from every bill-level discount.</summary>
+    public const string DiscountNotApplicable = "NotApplicable";
+
+    public static bool IsDiscountExcluded(Service? service) =>
+        service is not null && string.Equals(service.DiscountType, DiscountNotApplicable, StringComparison.OrdinalIgnoreCase);
+
     public sealed record TestDiscountInfo(decimal OriginalRate, decimal DiscountAmount, decimal EffectiveRate, bool IsActive, bool IsExpired, bool IsScheduled);
 
     public static TestDiscountInfo EvaluateDiscount(Service service, DateTime? now = null)
     {
         var rate = Math.Max(0m, service.SaleRate ?? 0m);
-        if (service.DiscountValue is not > 0m || string.IsNullOrWhiteSpace(service.DiscountType))
+        if (service.DiscountValue is not > 0m || string.IsNullOrWhiteSpace(service.DiscountType) || IsDiscountExcluded(service))
             return new(rate, 0m, rate, IsActive: false, IsExpired: false, IsScheduled: false);
 
         var current = now ?? DateTime.Now;

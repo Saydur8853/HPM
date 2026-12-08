@@ -41,7 +41,7 @@ public sealed class LabSpecimenRenderingTests
             (await renderer.RenderComponentAsync<DiagnosticSampleCollection>()).ToHtmlString());
         Assert.Contains("15 Nov 2026", html);
         Assert.Contains("09:30 AM", html);
-        Assert.Contains("Receive in lab", html);
+        Assert.DoesNotContain("Receive in lab", html);
         Assert.Contains("Serum", html);
         Assert.Contains("sample-queue-tab active\" aria-pressed=\"true\">All Statuses", html);
         Assert.Contains($"tube={id}", html);

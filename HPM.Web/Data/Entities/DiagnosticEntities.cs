@@ -33,6 +33,10 @@ public sealed class LabTestParameter
     [StringLength(50)] public string? Unit { get; set; }
     [StringLength(200)] public string? ReferenceRange { get; set; }
     public int SortOrder { get; set; }
+    /// <summary>Section title on the report (e.g. "Red Blood Cells"); never holds a result.</summary>
+    public bool IsHeading { get; set; }
+    /// <summary>Printed as "Nil" when no result arrives (e.g. ESR); not required for verification.</summary>
+    public bool IsOptional { get; set; }
 }
 
 public sealed class LabSampleCollection

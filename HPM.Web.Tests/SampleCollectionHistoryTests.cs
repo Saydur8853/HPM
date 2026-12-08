@@ -41,10 +41,10 @@ public sealed class SampleCollectionHistoryTests
     {
         await using var db = Database();
         db.EmergencyMemos.Add(Bill(10));
-        db.LabSpecimens.Add(new() { ID = 20, MemoID = 10, PatientID = "P001", SpecimenType = "EDTA", Status = "Received",
+        db.LabSpecimens.Add(new() { ID = 20, Barcode = LabTubeCode.Legacy(20), MemoID = 10, PatientID = "P001", SpecimenType = "EDTA", Status = "Received",
             CollectedAt = new(2026, 12, 2), Tests = [new() { ID = 1, MemoItemID = 100, ServiceID = 1 }] });
         await db.SaveChangesAsync();
-        foreach (var term in new[] { "D10", "example", "P001", "01700000000", LabTubeCode.Encode(20), "SMP-10-1" })
+        foreach (var term in new[] { "D10", "example", "P001", "01700000000", LabTubeCode.Legacy(20), "SMP-10-1" })
             Assert.Equal(10, (await SampleCollectionHistoryQuery.Apply(db, [1], "Collected", term, null, null).SingleAsync()).ID);
         Assert.Empty(await SampleCollectionHistoryQuery.Apply(db, [1], "Pending", "", null, null).ToListAsync());
         Assert.Empty(await SampleCollectionHistoryQuery.Apply(db, [1], "Collected", "other patient", null, null).ToListAsync());
@@ -76,7 +76,7 @@ public sealed class SampleCollectionHistoryTests
         bill.Items[0].Quantity = 2;
         bill.Items.Add(new() { ID = 101, TestID = 2, Quantity = 1 });
         db.EmergencyMemos.Add(bill);
-        var tube = new LabSpecimen { ID = 20, MemoID = 10, PatientID = "P001", SpecimenType = "Serum", Status = "Collected",
+        var tube = new LabSpecimen { ID = 20, Barcode = LabTubeCode.Legacy(20), MemoID = 10, PatientID = "P001", SpecimenType = "Serum", Status = "Collected",
             CollectedAt = new(2026, 12, 2), Tests = [
                 new() { ID = 1, MemoItemID = 100, ServiceID = 1, Occurrence = 1 },
                 new() { ID = 2, MemoItemID = 101, ServiceID = 2, Occurrence = 1 }] };
@@ -102,7 +102,7 @@ public sealed class SampleCollectionHistoryTests
         await using var db = Database();
         var bill = Bill(10);
         db.EmergencyMemos.Add(bill);
-        var rejected = new LabSpecimen { ID = 20, MemoID = 10, PatientID = "P001", SpecimenType = "Serum", Status = "Rejected",
+        var rejected = new LabSpecimen { ID = 20, Barcode = LabTubeCode.Legacy(20), MemoID = 10, PatientID = "P001", SpecimenType = "Serum", Status = "Rejected",
             CollectedAt = new(2026, 12, 2), Tests = [new() { ID = 1, MemoItemID = 100, ServiceID = 1, Occurrence = 1 }] };
         db.LabSpecimens.Add(rejected);
         var stale = new LabSampleCollection { MemoID = 10, ServiceID = 1, Status = "Completed", CollectedAt = new(2026, 12, 2), CompletedAt = new(2026, 12, 2) };
@@ -118,7 +118,7 @@ public sealed class SampleCollectionHistoryTests
         Assert.Empty(await SampleCollectionHistoryQuery.Apply(db, [1], "Collected", "", null, null).ToListAsync());
 
         rejected.Status = "Replaced";
-        var replacement = new LabSpecimen { ID = 21, MemoID = 10, PatientID = "P001", ReplacesID = 20, SpecimenType = "Serum",
+        var replacement = new LabSpecimen { ID = 21, Barcode = LabTubeCode.Legacy(21), MemoID = 10, PatientID = "P001", ReplacesID = 20, SpecimenType = "Serum",
             Tests = [new() { ID = 2, MemoItemID = 100, ServiceID = 1, Occurrence = 1 }] };
         db.LabSpecimens.Add(replacement);
         await db.SaveChangesAsync();

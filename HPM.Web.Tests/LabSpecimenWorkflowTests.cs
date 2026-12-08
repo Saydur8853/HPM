@@ -29,7 +29,7 @@ public sealed class LabSpecimenWorkflowTests
         Field("selectedMemo", bill); Field("orderItems", bill.Items); Field("allResults", before);
         Field("activeTestId", 41); Field("currentTestResults", before.Where(x => x.ServiceID == 41).ToList());
         var snapshot = (string)type.GetMethod("BuildDraftSnapshot", flags)!.Invoke(view, null)!;
-        Field("draftSnapshot", snapshot); Field("selectedDoctorId", 5);
+        Field("draftSnapshot", snapshot); Field("machineSnapshot", (string)type.GetMethod("BuildMachineSnapshot", flags)!.Invoke(view, null)!); Field("selectedDoctorId", 5);
         await (Task)type.GetMethod("PublishAsync", flags)!.Invoke(view, null)!;
         Assert.True((bool)type.GetField("showMachineReportPreview", flags)!.GetValue(view)!);
         Assert.False((bool)type.GetField("showReportPreview", flags)!.GetValue(view)!);
@@ -95,14 +95,14 @@ public sealed class LabSpecimenWorkflowTests
     {
         var f = await SeedAsync(); var s = new LabSpecimenService(f);
         var old = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
-        Assert.Contains("not received", await TryImportAsync(f, LabTubeCode.Encode(old), "ALT", "25"));
+        Assert.Contains("not received", await TryImportAsync(f, await CodeAsync(f, old), "ALT", "25"));
         await s.TransitionAsync(old, "Collect", 7); await s.TransitionAsync(old, "Receive", 8);
         Assert.Contains("Legacy barcode is blocked", await TryImportAsync(f, "SMP-5201-41", "ALT", "25"));
         await s.TransitionAsync(old, "Reject", 7, "Insufficient sample");
         var replacement = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7, replacesId: old);
         Assert.NotEqual(old, replacement);
         await s.TransitionAsync(replacement, "Collect", 7); await s.TransitionAsync(replacement, "Receive", 8);
-        Assert.Contains("not received", await TryImportAsync(f, LabTubeCode.Encode(old), "ALT", "99"));
+        Assert.Contains("not received", await TryImportAsync(f, await CodeAsync(f, old), "ALT", "99"));
         await ImportAsync(f, replacement, "ALT", "25");
         await using var db = f.CreateDbContext(); Assert.Equal("25", (await db.LabTestResults.SingleAsync()).ResultValue);
         Assert.Equal("Replaced", (await db.LabSpecimens.SingleAsync(x => x.ID == old)).Status);
@@ -118,7 +118,7 @@ public sealed class LabSpecimenWorkflowTests
         var child = await s.CreateAsync(5201, "Serum aliquot", [new(12, 1)], 7, parentId: parent);
         await s.TransitionAsync(child, "Receive", 8);
         await s.TransitionAsync(parent, "Reject", 7, "Specimen compromised");
-        Assert.Contains("not received", await TryImportAsync(f, LabTubeCode.Encode(child), "CREA", "1"));
+        Assert.Contains("not received", await TryImportAsync(f, await CodeAsync(f, child), "CREA", "1"));
         await using var db = f.CreateDbContext(); Assert.Empty(await db.LabTestResults.ToListAsync());
     }
 
@@ -132,7 +132,7 @@ public sealed class LabSpecimenWorkflowTests
         foreach (var id in new[] { first, second }) { await s.TransitionAsync(id, "Collect", 7); await s.TransitionAsync(id, "Receive", 8); }
         await ImportAsync(f, first, "ALT", "25"); await ImportAsync(f, second, "ALT", "28");
         await using var verify = f.CreateDbContext(); Assert.Equal(new int?[] { 1, 2 }, (await verify.LabTestResults.OrderBy(x => x.Occurrence).ToListAsync()).Select(x => x.Occurrence));
-        Assert.Contains("already exists", await TryImportAsync(f, LabTubeCode.Encode(first), "ALT", "30"));
+        Assert.Contains("already exists", await TryImportAsync(f, await CodeAsync(f, first), "ALT", "30"));
     }
 
     [Fact]
@@ -144,7 +144,7 @@ public sealed class LabSpecimenWorkflowTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => s.CreateAsync(5201, "Serum", [new(11, 1)], 7));
         await s.TransitionAsync(tube, "Collect", 7); await s.TransitionAsync(tube, "Receive", 8);
         await using (var db = f.CreateDbContext()) { (await db.EmergencyMemos.SingleAsync(x => x.ID == 5201)).PatientID = "OTHER"; await db.SaveChangesAsync(); }
-        Assert.Contains("identity", await TryImportAsync(f, LabTubeCode.Encode(tube), "ALT", "25"));
+        Assert.Contains("identity", await TryImportAsync(f, await CodeAsync(f, tube), "ALT", "25"));
     }
 
     [Fact]
@@ -165,9 +165,20 @@ public sealed class LabSpecimenWorkflowTests
     }
 
     [Theory]
-    [InlineData("100000000001", true)] [InlineData("100000000000", false)] [InlineData("100000000001\n", false)]
-    [InlineData("010000000001", false)] [InlineData("P000125", false)] [InlineData("SMP-5201-41", false)]
-    public void Numeric_tube_ids_require_exact_unique_format(string value, bool valid) => Assert.Equal(valid, LabTubeCode.TryParse(value, out _));
+    [InlineData("2612080001", true)] [InlineData("100000000001", true)] [InlineData("100000000001\n", false)]
+    [InlineData("010000000001", false)] [InlineData("261208001", false)] [InlineData("P000125", false)] [InlineData("SMP-5201-41", false)]
+    public void Numeric_tube_ids_require_exact_unique_format(string value, bool valid) => Assert.Equal(valid, LabTubeCode.IsTubeCode(value));
+
+    [Fact]
+    public async Task New_tubes_are_numbered_by_day_and_serial()
+    {
+        var f = await SeedAsync(); var s = new LabSpecimenService(f);
+        var first = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7); var second = await s.CreateAsync(5201, "Serum", [new(12, 1)], 7);
+        var prefix = LabTubeCode.DayPrefix(DateTime.Now);
+        Assert.Equal(prefix + "0001", await CodeAsync(f, first)); Assert.Equal(prefix + "0002", await CodeAsync(f, second));
+        Assert.Equal("2612080001", LabTubeCode.Dated(new DateTime(2026, 12, 8), 1));
+        Assert.Throws<InvalidOperationException>(() => LabTubeCode.Dated(DateTime.Today, LabTubeCode.MaxDailySerial + 1));
+    }
 
     [Fact]
     public async Task Multiple_occurrences_on_one_tube_are_held_instead_of_guessing()
@@ -175,7 +186,7 @@ public sealed class LabSpecimenWorkflowTests
         var f = await SeedAsync(); await using (var db = f.CreateDbContext()) { (await db.EmergencyMemoItems.SingleAsync(x => x.ID == 11)).Quantity = 2; await db.SaveChangesAsync(); }
         var s = new LabSpecimenService(f); var tube = await s.CreateAsync(5201, "Serum", [new(11, 1), new(11, 2)], 7);
         await s.TransitionAsync(tube, "Collect", 7); await s.TransitionAsync(tube, "Receive", 8);
-        Assert.Contains("Ambiguous", await TryImportAsync(f, LabTubeCode.Encode(tube), "ALT", "25"));
+        Assert.Contains("Ambiguous", await TryImportAsync(f, await CodeAsync(f, tube), "ALT", "25"));
         await using var verify = f.CreateDbContext(); Assert.Empty(await verify.LabTestResults.ToListAsync());
     }
 
@@ -186,7 +197,7 @@ public sealed class LabSpecimenWorkflowTests
         var tube = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
         await s.TransitionAsync(tube, "Collect", 7); await s.TransitionAsync(tube, "Receive", 8);
         var gateway = new LabGatewayService(f);
-        var payload = new GatewayResultRequest { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = LabTubeCode.Encode(tube), TestCode = "ALT", Value = "25", Unit = "U/L" };
+        var payload = new GatewayResultRequest { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = await CodeAsync(f, tube), TestCode = "ALT", Value = "25", Unit = "U/L" };
         await gateway.ReceiveAsync(Gateway, payload);
         long id; await using (var db = f.CreateDbContext()) id = (await db.LabGatewayIncomingResults.SingleAsync()).ID;
         Assert.Contains("explicitly acknowledge", await gateway.ImportAsync(id, 7));
@@ -205,7 +216,7 @@ public sealed class LabSpecimenWorkflowTests
         await s.TransitionAsync(child, "Receive", 8); await ImportAsync(f, child, "ALT", "25");
         await Assert.ThrowsAsync<InvalidOperationException>(() => s.TransitionAsync(parent, "Reject", 7, "Requires reconciliation"));
         await using (var db = f.CreateDbContext()) { (await db.LabTestParameters.SingleAsync(x => x.ID == 1)).ParameterName = "ALT renamed"; await db.SaveChangesAsync(); }
-        Assert.Contains("already exists", await TryImportAsync(f, LabTubeCode.Encode(child), "ALT", "99"));
+        Assert.Contains("already exists", await TryImportAsync(f, await CodeAsync(f, child), "ALT", "99"));
         await using var verify = f.CreateDbContext(); Assert.Equal("25", (await verify.LabTestResults.SingleAsync()).ResultValue);
     }
 
@@ -220,7 +231,11 @@ public sealed class LabSpecimenWorkflowTests
         Assert.All(migration.UpOperations.OfType<Microsoft.EntityFrameworkCore.Migrations.Operations.CreateTableOperation>(), x => Assert.StartsWith("Lab_", x.Name));
     }
 
-    private static async Task ImportAsync(Factory f, long tube, string code, string value) => Assert.Contains("Imported as unverified", await TryImportAsync(f, LabTubeCode.Encode(tube), code, value));
+    private static async Task ImportAsync(Factory f, long tube, string code, string value) => Assert.Contains("Imported as unverified", await TryImportAsync(f, await CodeAsync(f, tube), code, value));
+    private static async Task<string> CodeAsync(Factory f, long tube)
+    {
+        await using var db = f.CreateDbContext(); return await db.LabSpecimens.Where(x => x.ID == tube).Select(x => x.Barcode).SingleAsync();
+    }
     private static async Task<string> TryImportAsync(Factory f, string barcode, string code, string value)
     {
         var gateway = new LabGatewayService(f); var payload = new GatewayResultRequest { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = code, Unit = code == "ALT" ? "U/L" : "mg/dL", Value = value, SourceStatus = "F" };

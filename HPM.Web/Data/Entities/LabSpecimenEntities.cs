@@ -7,7 +7,8 @@ namespace HPM.Web.Data.Entities;
 public sealed class LabSpecimen
 {
     public long ID { get; set; }
-    [NotMapped] public string Barcode => LabTubeCode.Encode(ID);
+    /// <summary>Printed tube number: yyMMdd + daily serial (e.g. 2612080001). Tubes made before that keep 100000000000 + ID.</summary>
+    [Required, StringLength(12)] public string Barcode { get; set; } = "";
     public long MemoID { get; set; }
     [Required, StringLength(11)] public string PatientID { get; set; } = "";
     [Required, StringLength(100)] public string SpecimenType { get; set; } = "";
@@ -50,15 +51,25 @@ public sealed class LabReportSetting
 
 public static class LabTubeCode
 {
-    private const long Offset = 100000000000;
-    public static string Encode(long id) => id is > 0 and < 900000000000
-        ? (Offset + id).ToString(CultureInfo.InvariantCulture) : "";
-    public static bool TryParse(string? code, out long id)
-    {
-        id = 0;
-        if (code?.Length != 12 || code.Any(c => c < '0' || c > '9')
-            || !long.TryParse(code, NumberStyles.None, CultureInfo.InvariantCulture, out var value) || value <= Offset) return false;
-        id = value - Offset;
-        return true;
-    }
+    public const int MaxDailySerial = 9999;
+    private const long LegacyOffset = 100000000000;
+
+    /// <summary>Number used before dated tube numbers: 100000000000 + tube ID (12 digits). Old tubes keep it.</summary>
+    public static string Legacy(long id) => id is > 0 and < 900000000000
+        ? (LegacyOffset + id).ToString(CultureInfo.InvariantCulture) : "";
+
+    /// <summary>"yyMMdd" part of a dated tube number.</summary>
+    public static string DayPrefix(DateTime day) => day.ToString("yyMMdd", CultureInfo.InvariantCulture);
+
+    /// <summary>yyMMdd + 4-digit serial of the day: 2612080001 = first tube of 08 Dec 2026.</summary>
+    public static string Dated(DateTime day, int serial) => serial is >= 1 and <= MaxDailySerial
+        ? DayPrefix(day) + serial.ToString("0000", CultureInfo.InvariantCulture)
+        : throw new InvalidOperationException($"Tube number capacity for {day:dd MMM yyyy} has been reached ({MaxDailySerial}).");
+
+    /// <summary>
+    /// True when the text has the shape of a tube barcode (10-digit dated or 12-digit legacy). Whether the tube
+    /// exists is decided by looking up <see cref="LabSpecimen.Barcode"/>.
+    /// </summary>
+    public static bool IsTubeCode(string? code) =>
+        code is { Length: 10 or 12 } && code[0] is >= '1' and <= '9' && code.All(c => c is >= '0' and <= '9');
 }
