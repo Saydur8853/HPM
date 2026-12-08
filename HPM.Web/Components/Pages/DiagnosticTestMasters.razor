@@ -83,14 +83,19 @@
                                 <option value="">@I18n.T("No Discount", "ডিসকাউন্ট নেই")</option>
                                 <option value="Percent">@I18n.T("Percentage (%)", "শতাংশ (%)")</option>
                                 <option value="Amount">@I18n.T("Fixed Amount", "নির্দিষ্ট টাকা")</option>
+                                <option value="@DiagnosticTestRouting.DiscountNotApplicable">@I18n.T("Not Applicable", "ছাড় প্রযোজ্য নয়")</option>
                             </InputSelect>
                         </label>
                         <label style="margin:0;">
                             <span>@(editor.DiscountType == "Percent" ? I18n.T("Discount (%)") : $"{I18n.T("Discount")} ({I18n.CurrencySymbol})")</span>
-                            <InputNumber class="classic-input" @bind-Value="editor.DiscountValue" min="0" disabled="@string.IsNullOrWhiteSpace(editor.DiscountType)" />
+                            <InputNumber class="classic-input" @bind-Value="editor.DiscountValue" min="0" disabled="@(string.IsNullOrWhiteSpace(editor.DiscountType) || DiagnosticTestRouting.IsDiscountExcluded(editor))" />
                         </label>
                     </div>
-                    @if (!string.IsNullOrWhiteSpace(editor.DiscountType))
+                    @if (DiagnosticTestRouting.IsDiscountExcluded(editor))
+                    {
+                        <div style="color:#b91c1c; font-size:12px; font-weight:700;">⛔ @I18n.T("No discount can be given on this investigation in billing.", "বিলিংয়ে এই ইনভেস্টিগেশনে কোনো ছাড় দেওয়া যাবে না।")</div>
+                    }
+                    else if (!string.IsNullOrWhiteSpace(editor.DiscountType))
                     {
                         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
                             <label style="margin:0;">
@@ -192,6 +197,9 @@
                     </span>
                     <div style="display:flex; align-items:center; gap:8px;">
                         <button type="button" class="btn btn-ghost btn-sm" @onclick="ClearSelection">@I18n.T("Clear Selection")</button>
+                        <button type="button" class="btn btn-primary btn-sm" @onclick="OpenBulkDiscountModal">
+                            🏷️ @I18n.T("Set Discount Type", "ডিসকাউন্ট ধরন সেট করুন") (@selectedServiceIds.Count)
+                        </button>
                         <button type="button" class="btn btn-danger btn-sm" @onclick="OpenBulkDeleteModal">
                             🗑️ @I18n.T("Delete Selected") (@selectedServiceIds.Count)
                         </button>
@@ -240,7 +248,11 @@
                                                 @(isExpanded ? "▴" : "▾") @svcParams.Count @I18n.T("params")
                                             </button>
                                         }
-                                        @if (disc.IsActive)
+                                        @if (DiagnosticTestRouting.IsDiscountExcluded(service))
+                                        {
+                                            <span class="pill" style="background:#fee2e2; color:#b91c1c; font-size:10.5px;" title="@I18n.T("Bill discount is not applicable to this investigation.", "এই ইনভেস্টিগেশনে বিলের ছাড় প্রযোজ্য নয়।")">⛔ @I18n.T("No Discount", "ছাড় নেই")</span>
+                                        }
+                                        else if (disc.IsActive)
                                         {
                                             <span class="pill" style="background:#dcfce7; color:#166534; font-size:10.5px;">
                                                 -@(service.DiscountType == "Percent" ? $"{service.DiscountValue:0.##}%" : I18n.FormatCurrency(service.DiscountValue ?? 0))
@@ -442,9 +454,128 @@
             </div>
         </div>
     }
+
+    @if (showBulkDiscountModal)
+    {
+        var bulkItems = services.Where(s => selectedServiceIds.Contains(s.ID)).OrderBy(s => s.Name).ToList();
+        var withOwnDiscount = bulkItems.Count(s => s.DiscountType is "Percent" or "Amount");
+        <div style="position:fixed; inset:0; background:rgba(15,23,42,0.6); display:flex; align-items:center; justify-content:center; padding:16px; z-index:1250;" @onclick="CloseBulkDiscountModal">
+            <div style="width:100%; max-width:500px; background:#fff; border-radius:14px; box-shadow:0 24px 48px rgba(15,23,42,0.28); overflow:hidden; display:flex; flex-direction:column;" @onclick:stopPropagation="true">
+                <div style="display:flex; justify-content:space-between; align-items:center; padding:14px 18px; background:#eff6ff; border-bottom:1px solid #bfdbfe;">
+                    <h3 style="margin:0; font-size:15px; font-weight:800; color:#1e3a8a;">🏷️ @I18n.T("Set Discount Type", "ডিসকাউন্ট ধরন সেট করুন") (@bulkItems.Count)</h3>
+                    <button type="button" style="border:none; background:transparent; font-size:16px; font-weight:700; cursor:pointer; color:#1e3a8a;" @onclick="CloseBulkDiscountModal">✕</button>
+                </div>
+                <div style="padding:16px 18px; display:flex; flex-direction:column; gap:12px;">
+                    <label style="margin:0;">
+                        <span style="font-size:12px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">@I18n.T("Discount Type", "ডিসকাউন্ট ধরন")</span>
+                        <select class="classic-input tickets-select" @bind="bulkDiscountType">
+                            <option value="@DiagnosticTestRouting.DiscountNotApplicable">@I18n.T("Not Applicable", "ছাড় প্রযোজ্য নয়")</option>
+                            <option value="">@I18n.T("No Discount", "ডিসকাউন্ট নেই")</option>
+                        </select>
+                    </label>
+                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; font-size:12px; color:#334155; line-height:1.45;">
+                        @if (bulkDiscountType == DiagnosticTestRouting.DiscountNotApplicable)
+                        {
+                            @I18n.T("No discount will be allowed on these investigations in Diagnostic Billing.", "ডায়াগনস্টিক বিলিংয়ে এই ইনভেস্টিগেশনগুলোতে কোনো ছাড় দেওয়া যাবে না।")
+                        }
+                        else
+                        {
+                            @I18n.T("Bill discount will be allowed again on these investigations.", "এই ইনভেস্টিগেশনগুলোতে আবার বিলের ছাড় দেওয়া যাবে।")
+                        }
+                        @if (withOwnDiscount > 0)
+                        {
+                            <div style="margin-top:4px; color:#c2410c; font-weight:700;">⚠️ @I18n.T($"{withOwnDiscount} of them have their own % / fixed discount, which will be removed.", $"এর মধ্যে {withOwnDiscount}টির নিজস্ব % / নির্দিষ্ট টাকার ছাড় আছে, সেটা মুছে যাবে।")</div>
+                        }
+                    </div>
+                    <div style="max-height:120px; overflow-y:auto; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; font-size:11.5px;">
+                        @foreach (var item in bulkItems.Take(8))
+                        {
+                            <div>• <strong>#@item.ID</strong> @item.Name</div>
+                        }
+                        @if (bulkItems.Count > 8)
+                        {
+                            <div style="color:#64748b; margin-top:2px;">...and @(bulkItems.Count - 8) more</div>
+                        }
+                    </div>
+                    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
+                        <button type="button" class="btn btn-ghost" @onclick="CloseBulkDiscountModal" disabled="@bulkDiscountBusy">@I18n.T("Cancel")</button>
+                        <button type="button" class="btn btn-primary" @onclick="ApplyBulkDiscountAsync" disabled="@bulkDiscountBusy">
+                            @(bulkDiscountBusy ? I18n.T("Saving...") : $"💾 {I18n.T("Save", "সেভ")} ({bulkItems.Count})")
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
 </div>
 
 @code {
+    private bool showBulkDiscountModal;
+    private bool bulkDiscountBusy;
+    private string bulkDiscountType = DiagnosticTestRouting.DiscountNotApplicable;
+
+    private void OpenBulkDiscountModal()
+    {
+        if (selectedServiceIds.Count == 0) return;
+        bulkDiscountType = DiagnosticTestRouting.DiscountNotApplicable;
+        showBulkDiscountModal = true;
+    }
+
+    private void CloseBulkDiscountModal()
+    {
+        if (!bulkDiscountBusy) showBulkDiscountModal = false;
+    }
+
+    private async Task ApplyBulkDiscountAsync()
+    {
+        if (bulkDiscountBusy || selectedServiceIds.Count == 0) return;
+        bulkDiscountBusy = true;
+        try
+        {
+            var auth = await AuthStateProvider.GetAuthenticationStateAsync();
+            var appUser = await UserManager.GetUserAsync(auth.User);
+            var newType = string.IsNullOrWhiteSpace(bulkDiscountType) ? null : DiagnosticTestRouting.DiscountNotApplicable;
+            var targetIds = selectedServiceIds.ToList();
+
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var entities = await db.Services.Where(s => targetIds.Contains(s.ID)).ToListAsync();
+            foreach (var e in entities)
+            {
+                e.DiscountType = newType; e.DiscountValue = null; e.DiscountStart = null; e.DiscountEnd = null;
+            }
+            var names = string.Join(", ", entities.Take(10).Select(e => $"#{e.ID} {e.Name}"));
+            if (entities.Count > 10) names += $" (+{entities.Count - 10} more)";
+            db.AuditLogs.Add(new AuditLog
+            {
+                UserID = appUser?.Id,
+                UserName = appUser?.GetEffectiveName() ?? auth.User.Identity?.Name,
+                Action = "BulkDiscountType",
+                EntityName = "Service",
+                EntityID = string.Join(",", entities.Take(20).Select(e => e.ID)),
+                ChangedFields = $"Discount type set to {(newType ?? "No Discount")} for {entities.Count} investigation(s): {names}",
+                EventTime = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+            HospitalMasterCacheService.InvalidateGlobalCache();
+
+            showBulkDiscountModal = false;
+            selectedServiceIds.Clear();
+            Success(newType is null
+                ? I18n.T($"Discount allowed again on {entities.Count} investigation(s).", $"{entities.Count}টি ইনভেস্টিগেশনে আবার ছাড় দেওয়া যাবে।")
+                : I18n.T($"{entities.Count} investigation(s) set to Not Applicable: no discount in billing.", $"{entities.Count}টি ইনভেস্টিগেশন 'ছাড় প্রযোজ্য নয়' করা হয়েছে।"));
+            await LoadAsync();
+            ResetEditor(clearMessage: false);
+        }
+        catch (Exception ex)
+        {
+            Fail(I18n.T("Could not update discount type: ") + ex.GetBaseException().Message);
+        }
+        finally
+        {
+            bulkDiscountBusy = false;
+        }
+    }
+
     private string activeGroup = "pathology";
     private string searchQuery = string.Empty;
     private string message = string.Empty;
@@ -604,6 +735,10 @@
         if (string.IsNullOrWhiteSpace(editor.DiscountType))
         {
             editor.DiscountType = null; editor.DiscountValue = null; editor.DiscountStart = null; editor.DiscountEnd = null;
+        }
+        else if (DiagnosticTestRouting.IsDiscountExcluded(editor))
+        {
+            editor.DiscountType = DiagnosticTestRouting.DiscountNotApplicable; editor.DiscountValue = null; editor.DiscountStart = null; editor.DiscountEnd = null;
         }
         else if (editor.DiscountStart.HasValue && editor.DiscountEnd.HasValue && editor.DiscountEnd.Value < editor.DiscountStart.Value)
         {

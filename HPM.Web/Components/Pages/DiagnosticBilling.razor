@@ -506,7 +506,11 @@
                                                         {
                                                             <span class="diag-test-cat-pill">@catName</span>
                                                         }
-                                                        @if (service != null && itemDisc.IsActive)
+                                                        @if (DiagnosticTestRouting.IsDiscountExcluded(service))
+                                                        {
+                                                            <span class="pill" style="background:#fee2e2; color:#b91c1c; font-size:10px; font-weight:700; padding:1px 6px;" title="@I18n.T("Bill discount is not applicable to this test.", "এই টেস্টে বিলের ছাড় প্রযোজ্য নয়।")">⛔ @I18n.T("No discount", "ছাড় নেই")</span>
+                                                        }
+                                                        else if (service != null && itemDisc.IsActive)
                                                         {
                                                             <span class="pill" style="background:#dcfce7; color:#166534; font-size:10px; font-weight:700; padding:1px 6px;">
                                                                 -@(service.DiscountType == "Percent" ? $"{service.DiscountValue:0.##}%" : I18n.FormatCurrency(service.DiscountValue ?? 0))
@@ -550,6 +554,7 @@
                                         <div class="totals-dual-input-wrap">
                                             <div class="percent-input-wrap">
                                                 <input type="number" step="0.5" min="0" max="100" class="classic-input diag-tot-input"
+                                                       disabled="@NoDiscountableTests"
                                                        value="@discountPercent"
                                                        @onchange="HandleDiscountPercentChange"
                                                        aria-label="@I18n.T("Percentage discount")"
@@ -557,12 +562,26 @@
                                                 <span class="unit-symbol">%</span>
                                             </div>
                                             <InputNumber class="classic-input diag-tot-input"
+                                                         disabled="@NoDiscountableTests"
                                                          @bind-Value="fixedDiscountAmount"
                                                          @bind-Value:after="OnFixedDiscountAmountChanged"
                                                          aria-label="@I18n.T("Additional fixed discount amount")"
                                                          placeholder="Tk" />
                                         </div>
                                     </div>
+                                    @if (editor.Items.Count > 0 && discountableTotal < grossTotal)
+                                    {
+                                        <div class="diag-totals-row" style="font-size:11px; color:@(editor.Discount > discountableTotal ? "#b91c1c" : "#64748b"); justify-content:flex-end;">
+                                            @if (NoDiscountableTests)
+                                            {
+                                                <span>⛔ @I18n.T("Discount is not applicable to any test on this bill.", "এই বিলের কোনো টেস্টে ছাড় প্রযোজ্য নয়।")</span>
+                                            }
+                                            else
+                                            {
+                                                <span>@I18n.T("Discount applies to", "ছাড় প্রযোজ্য"): <strong>@I18n.FormatCurrency(discountableTotal)</strong> / @I18n.FormatCurrency(grossTotal)@(editor.Discount > discountableTotal ? (I18n.IsBangla ? " — ছাড় এর বেশি হতে পারবে না" : " — discount cannot exceed this") : "")</span>
+                                            }
+                                        </div>
+                                    }
 
                                     @if (editor.Discount > 0)
                                     {
@@ -1412,6 +1431,8 @@
     private CashMemoDInvestigation editor = new() { TransDate = DateTime.Now, ModuleID = 2, PatientType = "1" };
     private List<CashMemoDInvestigation> recentMemos = [];
     private List<Service> availableServices = [];
+    private decimal discountableTotal;
+    private bool NoDiscountableTests => editor.Items.Count > 0 && discountableTotal <= 0;
     private Dictionary<int, string> serviceCategoryNames = [];
     private Dictionary<int, ServiceCategory> serviceCategories = [];
     private List<DoctorsProfile> doctors = [];
@@ -2920,6 +2941,15 @@
     {
         grossTotal = editor.Items.Sum(x => x.Rate * x.Quantity);
         editor.Total = grossTotal;
+        // Tests marked "Not Applicable" in Investigations Setup never take part in the bill discount.
+        discountableTotal = editor.Items
+            .Where(x => !DiagnosticTestRouting.IsDiscountExcluded(availableServices.FirstOrDefault(s => s.ID == x.TestID)))
+            .Sum(x => x.Rate * x.Quantity);
+        if (!isIpdMode && editor.Items.Count > 0 && discountableTotal <= 0)
+        {
+            discountPercent = 0;
+            fixedDiscountAmount = 0;
+        }
         if (isIpdMode)
         {
             editor.Discount = 0;
@@ -2930,7 +2960,7 @@
         }
         else
         {
-            var percentageDiscount = Math.Round(grossTotal * (discountPercent / 100m), 2, MidpointRounding.AwayFromZero);
+            var percentageDiscount = Math.Round(discountableTotal * (discountPercent / 100m), 2, MidpointRounding.AwayFromZero);
             editor.Discount = Math.Round(percentageDiscount + fixedDiscountAmount, 2, MidpointRounding.AwayFromZero);
             if (editor.Discount <= 0) editor.DiscountBy = null;
         }
@@ -3053,6 +3083,13 @@
         }
         if (editor.Items.Any(x => x.Rate < 0 || x.Quantity <= 0)) { Fail(I18n.IsBangla ? "দর বা পরিমাণ সঠিক নয়।" : "Test rate cannot be negative and quantity must be greater than zero."); return false; }
         if (editor.Discount < 0 || editor.Discount > calculatedTotal) { Fail(I18n.IsBangla ? "ছাড় মোট বিলের মধ্যে হতে হবে।" : "Discount must be between zero and the gross total."); return false; }
+        if (editor.Discount > discountableTotal)
+        {
+            Fail(I18n.IsBangla
+                ? $"ছাড় {I18n.FormatCurrency(discountableTotal)}-এর বেশি হতে পারবে না। 'ছাড় প্রযোজ্য নয়' টেস্টে কোনো ছাড় দেওয়া যায় না।"
+                : $"Discount cannot exceed {I18n.FormatCurrency(discountableTotal)}: tests marked 'Not Applicable' cannot be discounted.");
+            return false;
+        }
         if (editor.Discount > 0 && !authorizers.Any(x => string.Equals(x.DisplayName, editor.DiscountBy, StringComparison.OrdinalIgnoreCase)))
         {
             Fail(I18n.IsBangla ? "ছাড়ের জন্য একজন সক্রিয় Authorizer নির্বাচন করুন।" : "Select an active Authorizer user for the discount.");
