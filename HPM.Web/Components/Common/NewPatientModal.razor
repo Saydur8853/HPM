@@ -1,0 +1,291 @@
+@* "+ New Patient" registration modal. The only place a patient profile is created;
+   the Patient ID is generated on Save. Existing patients are edited on /patients. *@
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject IJSRuntime JS
+
+<div class="patient-new-backdrop">
+    <div class="patient-new-modal patient-classic-fit" role="dialog" aria-modal="true" aria-labelledby="patient-new-title">
+        <div class="patient-new-header">
+            <div>
+                <h3 id="patient-new-title">@I18n.T("New Patient Registration")</h3>
+                <p>@(saved is null ? I18n.T("Patient ID is generated automatically when you save.") : I18n.T("Registration complete."))</p>
+            </div>
+            <button type="button" class="patient-dependency-close" tabindex="-1" @onclick="RequestCloseAsync" aria-label="Close" title="@I18n.T("Close (Esc)")">×</button>
+        </div>
+
+        @if (saved is null)
+        {
+            <EditForm EditContext="editContext" OnSubmit="IgnoreImplicitSubmit" class="patient-new-form">
+                <DataAnnotationsValidator />
+                <div class="patient-new-body">
+                    <div class="patient-sketch-layout">
+                        <PatientProfileFields @ref="fields" Model="editor" IdPrefix="new-patient">
+                            <IdentityRows>
+                                <div class="sketch-row">
+                                    <span class="sketch-label">@I18n.T("Contact No")<span class="req">*</span></span>
+                                    <input id="new-patient-contact"
+                                           class="classic-input"
+                                           tabindex="2"
+                                           inputmode="tel"
+                                           autocomplete="off"
+                                           value="@editor.Contact"
+                                           @oninput="e => editor.Contact = e.Value?.ToString()"
+                                           placeholder="@I18n.T("Mobile No.")" />
+                                </div>
+                            </IdentityRows>
+                        </PatientProfileFields>
+                    </div>
+                </div>
+
+                <div class="sketch-footer-bar patient-new-footer">
+                    <div class="sketch-footer-status">
+                        @if (!string.IsNullOrWhiteSpace(message))
+                        {
+                            <div class="tk-footer-msg tk-footer-msg-danger" role="status" aria-live="polite">
+                                <span class="tk-footer-msg-icon">⚠</span>
+                                <span>@message</span>
+                            </div>
+                        }
+                    </div>
+                    <div class="sketch-footer-buttons">
+                        <button type="button" class="btn btn-secondary" tabindex="-1" disabled="@saving" @onclick="RequestCloseAsync">@I18n.T("Cancel")</button>
+                        <button id="new-patient-save"
+                                type="button"
+                                class="btn btn-save-update"
+                                tabindex="26"
+                                disabled="@saving"
+                                @onclick="SaveAsync"
+                                @onkeydown="HandleSaveKeyDown"
+                                title="@I18n.T("Save new patient (Ctrl+S)")">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+                                <polyline points="17 21 17 13 7 13 7 21"></polyline>
+                                <polyline points="7 3 7 8 15 8"></polyline>
+                            </svg>
+                            <span>@(saving ? I18n.T("Saving...") : I18n.T("Save"))</span>
+                        </button>
+                    </div>
+                </div>
+            </EditForm>
+        }
+        else
+        {
+            <div class="patient-new-success" role="status" aria-live="polite">
+                <div class="patient-new-success-icon">✓</div>
+                <div class="patient-new-success-label">@I18n.T("Patient ID")</div>
+                <div class="patient-new-success-id">@saved.PatientID</div>
+                <div class="patient-new-success-name">@saved.Name@(string.IsNullOrWhiteSpace(saved.Contact) ? "" : $" · {saved.Contact}")</div>
+
+                <div class="patient-new-success-actions">
+                    <button id="new-patient-print-card" type="button" class="btn btn-primary" @onclick="() => OnPrintCard.InvokeAsync(saved)" title="@I18n.T("Print / Export Patient Card (Ctrl+P)")">
+                        🪪 @I18n.T("Print Card")
+                    </button>
+                    <button type="button" class="btn btn-outline-info" @onclick="() => OnPrintWristband.InvokeAsync(saved)">
+                        🏷️ @I18n.T("Print Wristband")
+                    </button>
+                    <button type="button" class="btn btn-outline-primary" @onclick="() => OnEditProfile.InvokeAsync(saved)" title="@I18n.T("Close and open this patient's profile for editing")">
+                        ✎ @I18n.T("Edit Profile")
+                    </button>
+                </div>
+                <div class="patient-new-success-secondary">
+                    <button type="button" class="btn btn-ghost" @onclick="RegisterAnotherAsync">+ @I18n.T("Register another patient")</button>
+                    <button type="button" class="btn btn-secondary" @onclick="() => OnClose.InvokeAsync()">@I18n.T("Close")</button>
+                </div>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    /// <summary>Contact number to start with (e.g. from a search that found nobody).</summary>
+    [Parameter] public string? InitialContact { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<Registration> OnSaved { get; set; }
+    [Parameter] public EventCallback<Registration> OnEditProfile { get; set; }
+    [Parameter] public EventCallback<Registration> OnPrintCard { get; set; }
+    [Parameter] public EventCallback<Registration> OnPrintWristband { get; set; }
+    [Parameter] public EventCallback OnRegisterAnother { get; set; }
+
+    private PatientProfileFields? fields;
+    private Registration editor = NewRegistration();
+    private EditContext editContext = default!;
+    private string cleanSnapshot = string.Empty;
+    private string? cleanContact;
+    private string message = string.Empty;
+    private bool saving;
+    private Registration? saved;
+    private string? focusAfterRenderId;
+
+    public bool IsBusy => saving;
+    public Registration? SavedPatient => saved;
+
+    protected override void OnInitialized() => StartNewForm(InitialContact);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusAfterRenderId is { } id)
+        {
+            focusAfterRenderId = null;
+            try { await JS.InvokeVoidAsync("hpm.focusElementById", id); } catch { }
+        }
+    }
+
+    private static Registration NewRegistration() => new() { PatientID = "AUTO", DateOfBirth = null, TransDate = DateTime.Now };
+
+    private void StartNewForm(string? contact)
+    {
+        editor = NewRegistration();
+        editor.Contact = string.IsNullOrWhiteSpace(contact) ? null : contact.Trim();
+        editContext = new EditContext(editor);
+        cleanSnapshot = PatientProfileFields.Snapshot(editor);
+        cleanContact = editor.Contact;
+        message = string.Empty;
+        saved = null;
+        focusAfterRenderId = string.IsNullOrWhiteSpace(editor.Contact) ? "new-patient-contact" : "new-patient-name";
+    }
+
+    public bool HasUnsavedInput() => saved is null
+        && (PatientProfileFields.Snapshot(editor) != cleanSnapshot || (editor.Contact ?? "") != (cleanContact ?? ""));
+
+    /// <summary>Esc: close the camera first, then the modal (asking before typed details are lost).</summary>
+    public async Task HandleEscapeAsync()
+    {
+        if (saving) return;
+        if (fields is { IsWebcamOpen: true })
+        {
+            await fields.CloseWebcamModal();
+            return;
+        }
+        await RequestCloseAsync();
+    }
+
+    private async Task RequestCloseAsync()
+    {
+        if (saving) return;
+        if (HasUnsavedInput()
+            && !await JS.InvokeAsync<bool>("hpm.confirm", "Close without saving? The details you typed for the new patient will be lost."))
+        {
+            return;
+        }
+        await OnClose.InvokeAsync();
+    }
+
+    private async Task RegisterAnotherAsync()
+    {
+        StartNewForm(null);
+        await OnRegisterAnother.InvokeAsync();
+    }
+
+    private async Task HandleSaveKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Tab" && !e.ShiftKey)
+        {
+            try { await JS.InvokeVoidAsync("hpm.focusElementById", "new-patient-contact"); } catch { }
+        }
+    }
+
+    private Task IgnoreImplicitSubmit() => Task.CompletedTask;
+
+    public async Task SaveAsync()
+    {
+        if (saving || saved is not null || fields is null) return;
+
+        var problems = fields.ValidationProblems();
+        if (problems.Count == 0 && !editContext.Validate())
+        {
+            problems.AddRange(editContext.GetValidationMessages().Distinct());
+        }
+        if (problems.Count > 0)
+        {
+            message = "Not saved: " + string.Join(" • ", problems) + ".";
+            StateHasChanged();
+            return;
+        }
+
+        saving = true;
+        message = string.Empty;
+        StateHasChanged();
+        try
+        {
+            fields.PrepareForSave();
+            saved = await CreatePatientAsync();
+            focusAfterRenderId = "new-patient-print-card";
+            await OnSaved.InvokeAsync(saved);
+        }
+        catch (Exception ex)
+        {
+            message = $"Could not save patient: {ex.GetBaseException().Message}";
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task<Registration> CreatePatientAsync()
+    {
+        await using var strategyDb = await DbFactory.CreateDbContextAsync();
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+        Registration? created = null;
+
+        await strategy.ExecuteAsync(async () =>
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
+
+            await SqlServerConcurrency.AcquireTransactionLockAsync(db, "HPM:PatientID");
+            var todayPrefix = $"P{DateTime.Today:yyMMdd}";
+            var maxExistingToday = await db.Registrations
+                .Where(x => x.PatientID.StartsWith(todayPrefix))
+                .OrderByDescending(x => x.PatientID)
+                .Select(x => x.PatientID)
+                .FirstOrDefaultAsync();
+
+            var nextSeq = 1;
+            if (!string.IsNullOrWhiteSpace(maxExistingToday) && maxExistingToday.Length >= 11
+                && int.TryParse(maxExistingToday.Substring(7), out var parsedSeq))
+            {
+                nextSeq = parsedSeq + 1;
+            }
+
+            var generatedPatientId = $"{todayPrefix}{nextSeq:0000}";
+            if (generatedPatientId.Length > 11)
+                throw new InvalidOperationException("Patient number capacity has been reached for the current format.");
+
+            var entity = new Registration
+            {
+                PatientID = generatedPatientId,
+                Name = editor.Name?.Trim() ?? string.Empty,
+                DateOfBirth = editor.DateOfBirth,
+                Sex = editor.Sex,
+                BloodGroup = editor.BloodGroup,
+                Weight = editor.Weight?.Trim(),
+                PhotoData = editor.PhotoData,
+                FatherName = editor.FatherName,
+                MotherName = editor.MotherName,
+                CareOf = editor.CareOf,
+                PresentVillage = editor.PresentVillage,
+                PresentPO = editor.PresentPO,
+                PresentPS = editor.PresentPS,
+                PresentDistrict = editor.PresentDistrict,
+                PermanentVillage = editor.PermanentVillage,
+                PermanentPO = editor.PermanentPO,
+                PermanentPS = editor.PermanentPS,
+                PermanentDistrict = editor.PermanentDistrict,
+                Contact = editor.Contact,
+                Email = editor.Email,
+                Occupation = editor.Occupation,
+                EnteredBy = editor.EnteredBy <= 0 ? 1 : editor.EnteredBy,
+                TransDate = DateTime.Now
+            };
+
+            db.Registrations.Add(entity);
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+            created = entity;
+        });
+
+        return created ?? throw new InvalidOperationException("Patient profile could not be created.");
+    }
+}

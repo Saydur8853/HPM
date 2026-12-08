@@ -206,11 +206,17 @@ window.hpm = {
             if ((event.ctrlKey || event.metaKey) && key === 's') action = 'save';
             else if ((event.ctrlKey || event.metaKey) && key === 'u') action = 'update';
             else if ((event.ctrlKey || event.metaKey) && key === 'p') action = 'print';
+            // New patient: Alt+N (browsers reserve Ctrl+N for a new window and never pass it to the page).
+            else if (event.altKey && !event.ctrlKey && !event.metaKey && event.code === 'KeyN') action = 'new';
             else if (key === 'escape') action = 'clear';
 
             if (!action) return;
             event.preventDefault();
             event.stopPropagation();
+            // Commit the field being typed in (its change event) before saving / updating.
+            if ((action === 'save' || action === 'update') && document.activeElement && document.activeElement.blur) {
+                document.activeElement.blur();
+            }
             dotNetRef.invokeMethodAsync('HandlePatientShortcut', action).catch(() => {});
         };
         document.addEventListener('keydown', this._patientShortcutHandler, true);
@@ -240,6 +246,13 @@ window.hpm = {
             }
         };
         document.addEventListener('pointerdown', this._patientClickListener, true);
+    },
+
+    scrollGuideTo: function (containerId, sectionId) {
+        const box = document.getElementById(containerId);
+        const target = document.getElementById(sectionId);
+        if (!box || !target) return;
+        box.scrollTo({ top: target.offsetTop - 8, behavior: 'smooth' });
     },
 
     detachPatientShortcuts: function () {
@@ -1070,13 +1083,16 @@ window.hpm = {
         frame.style.border = '0';
         document.body.appendChild(frame);
         const printWindow = frame.contentWindow;
-        const isUniqueTubeLabel = elementId === 'unique-tube-label';
+        const isUniqueTubeLabel = elementId === 'unique-tube-label' || (source && source.classList.contains('lab-unique-tube-label'));
         const labelWidth = Math.min(75, Math.max(40, Number(source.dataset.labelWidth) || 50));
         const labelHeight = Math.min(60, Math.max(25, Number(source.dataset.labelHeight) || 32));
         const isTubeLabel = isUniqueTubeLabel || elementId === 'sample-sticker-print' || elementId === 'tube-label-print' || elementId === 'imaging-tag-print' || (source && (source.classList.contains('specimen-tube-label') || source.classList.contains('tube-labels-container') || source.classList.contains('sample-sticker-label') || source.classList.contains('imaging-study-tag')));
         const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt'))));
         const isA5 = !isTubeLabel && ((source && (source.classList.contains('a5-memo-sheet') || source.classList.contains('print-a5-sheet'))) || (elementId === 'diagnostic-print' && source && !source.classList.contains('print-a4-sheet')));
         const isLabReport = elementId === 'lab-report-print';
+        const isPadReport = !!source.querySelector('.delta-pad-mode');
+        const padFooterGapCm = isPadReport ? Math.min(5, Math.max(0,
+            parseFloat(getComputedStyle(source.querySelector('.delta-pad-mode')).getPropertyValue('--lab-pad-footer-gap')) || 0)) : 0;
         const needsDevFooter = !isTubeLabel && !source.querySelector('.print-dev-brand-footer');
         const devFooterHtml = needsDevFooter ? this.getDeveloperFooterHtml(isThermal) : '';
         printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${safeTitle}</title>
@@ -1086,9 +1102,9 @@ window.hpm = {
             ${isUniqueTubeLabel ? `
             @page { size: ${labelWidth}mm ${labelHeight}mm; margin: 0; }
             * { box-sizing: border-box; }
-            html, body { margin: 0 !important; padding: 0 !important; width: ${labelWidth}mm !important; background: white; color: black; font-family: Arial, sans-serif; }
-            .lab-unique-tube-label { width: ${labelWidth}mm !important; min-height: 0 !important; padding: 1.5mm; border: none; font-size: 8px; line-height: 1.2; overflow-wrap: anywhere; }
-            .lab-unique-tube-label svg { display: block; width: 100%; height: 7mm; margin: 1mm 0; }
+            html, body { margin: 0 !important; padding: 0 !important; width: ${labelWidth}mm !important; height: ${labelHeight}mm !important; background: white; color: black; font-family: Arial, sans-serif; }
+            .lab-unique-tube-label { width: ${labelWidth}mm !important; min-height: ${labelHeight}mm !important; padding: 1.5mm !important; border: none !important; box-shadow: none !important; font-size: 8.5px; line-height: 1.2; overflow-wrap: anywhere; }
+            .lab-unique-tube-label svg { display: block; width: 100%; max-width: 100%; height: 9mm; margin: 0.8mm auto; }
             ` : isTubeLabel ? `
             @page { size: 40mm 20mm; margin: 0; }
             * { box-sizing: border-box !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
@@ -1232,6 +1248,14 @@ window.hpm = {
             .delta-paged-report > tbody { display: table-row-group !important; }
             .delta-paged-report > tfoot { display: table-footer-group !important; }
             .delta-report-sheet { page-break-inside: auto !important; }
+            ` : ''}
+            ${isPadReport ? `
+            @page { margin-top: 0; margin-bottom: ${padFooterGapCm}cm; }
+            .delta-report-sheet.delta-pad-mode, #department-reports-print .delta-report-sheet.delta-pad-mode {
+                padding-top: 0 !important; padding-bottom: 0 !important;
+                min-height: calc(297mm - ${padFooterGapCm}cm) !important;
+            }
+            .print-document:has(.delta-pad-mode), .print-sheet:has(.delta-pad-mode) { min-height: 0 !important; }
             ` : ''}
             button, .btn, .no-print { display: none !important; }
         </style></head><body>${source.outerHTML}</body></html>`);

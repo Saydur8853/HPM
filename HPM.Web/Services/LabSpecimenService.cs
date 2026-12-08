@@ -15,9 +15,9 @@ public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
         {
             if (string.IsNullOrWhiteSpace(type) || type.Trim().Length > 100 || selected.Count == 0 || selected.Count > 100)
                 throw new ArgumentException("Choose specimen type and between 1 and 100 ordered tests.");
+            await WalkInPatientRegistration.LockBillAsync(db, billId, ct);
             var bill = await db.EmergencyMemos.Include(x => x.Items).SingleAsync(x => x.ID == billId && x.ModuleID == 2, ct);
-            if (string.IsNullOrWhiteSpace(bill.PatientID)) throw new InvalidOperationException("Link this bill to a registered patient before allocating a tube.");
-            if (!await db.Registrations.AnyAsync(x => x.PatientID == bill.PatientID, ct)) throw new InvalidOperationException("The bill's Patient ID has no registration record. Resolve patient identity before collection.");
+            await WalkInPatientRegistration.EnsureAsync(db, bill, user, ct);
             if (parentId != null && replacesId != null) throw new ArgumentException("Choose aliquot or replacement, not both.");
             var ancestor = parentId ?? replacesId;
             LabSpecimen? source = ancestor == null ? null : await db.LabSpecimens.Include(x => x.Tests).SingleAsync(x => x.ID == ancestor, ct);
@@ -26,7 +26,7 @@ public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
             if (replacesId != null && source!.Status != "Rejected") throw new InvalidOperationException("Reject the original specimen with a reason before recollection.");
             var selections = selected.Distinct().ToList();
             if (selections.Count != selected.Count) throw new ArgumentException("Duplicate order selection.");
-            var tube = new LabSpecimen { MemoID = billId, PatientID = bill.PatientID, SpecimenType = type.Trim(), ParentID = parentId, ReplacesID = replacesId };
+            var tube = new LabSpecimen { MemoID = billId, PatientID = bill.PatientID!, SpecimenType = type.Trim(), ParentID = parentId, ReplacesID = replacesId };
             foreach (var selection in selections)
             {
                 var item = bill.Items.SingleOrDefault(x => x.ID == selection.ItemID);
