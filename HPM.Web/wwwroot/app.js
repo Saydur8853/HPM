@@ -184,8 +184,86 @@ window.hpm = {
         }
     },
 
-    confirm: function (message) {
-        return window.confirm(message);
+    // Styled replacement for window.confirm. Returns a Promise<bool>, which Blazor's
+    // InvokeAsync<bool>("hpm.confirm", msg) awaits, so existing callers need no change.
+    // Optional options: { title, okText, cancelText, variant: 'danger' | 'warning' | 'info' }.
+    _confirmQueue: Promise.resolve(),
+    confirm: function (message, options) {
+        const run = () => window.hpm._showConfirm(String(message || ''), options || {});
+        const result = window.hpm._confirmQueue.then(run, run);
+        window.hpm._confirmQueue = result.catch(() => false);
+        return result;
+    },
+    _showConfirm: function (message, options) {
+        return new Promise((resolve) => {
+            const bangla = /[ঀ-৿]/.test(message);
+            const lower = message.toLowerCase();
+            const variant = options.variant
+                || (/\b(delete|remove|discard|cancel|void|reverse|lost)\b|মুছ|বাতিল/.test(lower) ? 'danger' : 'warning');
+            const title = options.title
+                || (variant === 'danger' ? (bangla ? 'আপনি কি নিশ্চিত?' : 'Are you sure?') : (bangla ? 'নিশ্চিত করুন' : 'Please confirm'));
+            const okText = options.okText || (bangla ? 'হ্যাঁ, নিশ্চিত' : (variant === 'danger' ? 'Yes, continue' : 'OK'));
+            const cancelText = options.cancelText || (bangla ? 'বাতিল' : 'Cancel');
+
+            const previousFocus = document.activeElement;
+            const backdrop = document.createElement('div');
+            backdrop.className = 'hpm-confirm-backdrop';
+            backdrop.innerHTML =
+                '<div class="hpm-confirm-dialog hpm-confirm-' + variant + '" role="alertdialog" aria-modal="true"' +
+                ' aria-labelledby="hpm-confirm-title" aria-describedby="hpm-confirm-message">' +
+                '<div class="hpm-confirm-icon" aria-hidden="true">' + (variant === 'info' ? 'i' : '!') + '</div>' +
+                '<div class="hpm-confirm-content">' +
+                '<h3 id="hpm-confirm-title"></h3><p id="hpm-confirm-message"></p>' +
+                '<div class="hpm-confirm-buttons">' +
+                '<button type="button" class="btn btn-secondary hpm-confirm-cancel"></button>' +
+                '<button type="button" class="btn hpm-confirm-ok"></button>' +
+                '</div></div></div>';
+            // textContent: messages carry patient names and other user-typed text.
+            backdrop.querySelector('#hpm-confirm-title').textContent = title;
+            backdrop.querySelector('#hpm-confirm-message').textContent = message;
+            const okBtn = backdrop.querySelector('.hpm-confirm-ok');
+            const cancelBtn = backdrop.querySelector('.hpm-confirm-cancel');
+            okBtn.textContent = okText;
+            cancelBtn.textContent = cancelText;
+
+            let done = false;
+            const close = (value) => {
+                if (done) return;
+                done = true;
+                window.removeEventListener('keydown', onKey, true);
+                backdrop.classList.add('is-closing');
+                setTimeout(() => backdrop.remove(), 120);
+                if (previousFocus && previousFocus.focus && document.contains(previousFocus)) {
+                    try { previousFocus.focus(); } catch (e) { }
+                }
+                resolve(value);
+            };
+            // Window capture runs before the pages' document-level shortcut handlers, so Esc/Enter
+            // here never also clear the form or close the modal underneath.
+            const onKey = (e) => {
+                if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(false); return; }
+                if (e.key === 'Enter') {
+                    e.preventDefault(); e.stopImmediatePropagation();
+                    close(document.activeElement !== cancelBtn);
+                    return;
+                }
+                if (e.key === 'Tab') {
+                    e.preventDefault(); e.stopImmediatePropagation();
+                    (document.activeElement === okBtn ? cancelBtn : okBtn).focus();
+                    return;
+                }
+                // Keep other shortcuts (Ctrl+S etc.) away from the page while the dialog is open.
+                e.stopImmediatePropagation();
+            };
+            okBtn.addEventListener('click', () => close(true));
+            cancelBtn.addEventListener('click', () => close(false));
+            backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) close(false); });
+            window.addEventListener('keydown', onKey, true);
+
+            document.body.appendChild(backdrop);
+            // Losing typed data or deleting is the risky choice: start on Cancel for those.
+            (variant === 'danger' ? cancelBtn : okBtn).focus();
+        });
     },
     prompt: function (message) {
         // No pre-filled text: a reason must actually be typed (audit trail).
@@ -1763,3 +1841,15 @@ window.hpmPatientDocuments = {
         this.previousFocus = null;
     }
 };
+
+// Enter moves to the next field instead of submitting the form: put data-enter-next="<id>" on an input.
+document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+    var el = e.target instanceof Element ? e.target.closest('[data-enter-next]') : null;
+    if (!el) return;
+    var next = document.getElementById(el.getAttribute('data-enter-next'));
+    if (!next) return;
+    e.preventDefault();
+    next.focus();
+    if (next.select && next.tagName === 'INPUT') next.select();
+});
