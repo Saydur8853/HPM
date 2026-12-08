@@ -37,6 +37,17 @@ public sealed class WorkflowAndModelTests
         Assert.Equal(DiagnosticTestRouting.Pathology, DiagnosticTestRouting.Resolve(new Service(), new ServiceCategory { ID = 8, Name = "Pathology" }));
     }
 
+    [Fact]
+    public void Not_applicable_discount_type_excludes_test_from_discounts()
+    {
+        var excluded = new Service { SaleRate = 1000m, DiscountType = DiagnosticTestRouting.DiscountNotApplicable, DiscountValue = 10m };
+        Assert.True(DiagnosticTestRouting.IsDiscountExcluded(excluded));
+        Assert.Equal(1000m, DiagnosticTestRouting.GetEffectiveSaleRate(excluded));
+        Assert.False(DiagnosticTestRouting.IsDiscountExcluded(new Service { DiscountType = "Percent" }));
+        Assert.False(DiagnosticTestRouting.IsDiscountExcluded(new Service()));
+        Assert.False(DiagnosticTestRouting.IsDiscountExcluded(null));
+    }
+
     [Theory]
     [InlineData(EncounterStatuses.Waiting, EncounterStatuses.InConsultation, true)]
     [InlineData(EncounterStatuses.InConsultation, EncounterStatuses.Completed, true)]
