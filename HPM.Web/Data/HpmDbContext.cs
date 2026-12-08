@@ -758,6 +758,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         item.Property(x => x.MemoID).HasColumnName("Memo_ID");
         item.Property(x => x.TestID).HasColumnName("Test_ID");
         item.Property(x => x.Rate).HasColumnType("numeric(18,0)");
+        item.Property(x => x.DiscountPercent).HasColumnName("Discount_Percent").HasColumnType("numeric(5,2)");
+        item.Property(x => x.DiscountAmount).HasColumnName("Discount_Amount").HasColumnType("numeric(18,2)").HasDefaultValue(0m);
         item.HasIndex(x => new { x.MemoID, x.SLNo }).IsUnique();
     }
 
