@@ -206,11 +206,17 @@ window.hpm = {
             if ((event.ctrlKey || event.metaKey) && key === 's') action = 'save';
             else if ((event.ctrlKey || event.metaKey) && key === 'u') action = 'update';
             else if ((event.ctrlKey || event.metaKey) && key === 'p') action = 'print';
+            // New patient: Alt+N (browsers reserve Ctrl+N for a new window and never pass it to the page).
+            else if (event.altKey && !event.ctrlKey && !event.metaKey && event.code === 'KeyN') action = 'new';
             else if (key === 'escape') action = 'clear';
 
             if (!action) return;
             event.preventDefault();
             event.stopPropagation();
+            // Commit the field being typed in (its change event) before saving / updating.
+            if ((action === 'save' || action === 'update') && document.activeElement && document.activeElement.blur) {
+                document.activeElement.blur();
+            }
             dotNetRef.invokeMethodAsync('HandlePatientShortcut', action).catch(() => {});
         };
         document.addEventListener('keydown', this._patientShortcutHandler, true);
@@ -240,6 +246,13 @@ window.hpm = {
             }
         };
         document.addEventListener('pointerdown', this._patientClickListener, true);
+    },
+
+    scrollGuideTo: function (containerId, sectionId) {
+        const box = document.getElementById(containerId);
+        const target = document.getElementById(sectionId);
+        if (!box || !target) return;
+        box.scrollTo({ top: target.offsetTop - 8, behavior: 'smooth' });
     },
 
     detachPatientShortcuts: function () {

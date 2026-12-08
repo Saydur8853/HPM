@@ -6,30 +6,34 @@
 @inject AuthenticationStateProvider AuthStateProvider
 @inject IBarcodeQrService BarcodeQr
 @inject PatientSelectionState PatientSelection
+@inject UserManager<AppUser> UserManager
 @implements IAsyncDisposable
 @using System.Security.Claims
 
-<PageTitle>@I18n.T("Patient Registration") | @Branding.HospitalName</PageTitle>
+<PageTitle>@I18n.T("Patients") | @Branding.HospitalName</PageTitle>
+
+<NavigationLock ConfirmExternalNavigation="@HasAnyUnsavedInput()" OnBeforeInternalNavigation="OnBeforeInternalNavigationAsync" />
 
 <div class="patient-classic-fit">
-    <div class="patient-classic-card">
-        @* Save runs only from the Save button (type="button"); Enter in any field must never submit/create a patient. *@
+    <div class="patient-classic-card" inert="@showNewPatientModal">
+        @* This page only finds and edits existing patients. New patients are registered in the
+           "+ New Patient" modal. Enter in any field must never submit the form. *@
         <EditForm @key="editor.ID" Model="editor" OnSubmit="IgnoreImplicitSubmit" Context="formContext">
             <DataAnnotationsValidator />
 
             <div class="patient-sketch-layout">
-                <!-- 1. LEFT PANE: Identification, Demographics, Family Details -->
-                <div class="sketch-left-pane">
+                <PatientProfileFields @ref="fields" Model="editor" Disabled="@(editor.ID <= 0)" Changed="OnFieldsChanged">
+                    <IdentityRows>
                     <!-- 1: Patient ID Search Combo -->
                     <div class="sketch-row">
                         <span class="sketch-label highlight-search-label">@I18n.T("Patient ID")</span>
                         <div class="id-search-combo search-field-wrapper">
                             <input id="input-patient-id"
-                                   class="classic-input id-input" 
+                                   class="classic-input id-input"
                                    tabindex="1"
-                                   value="@idInput" 
-                                   @oninput="OnIdInput" 
-                                   @onkeydown="HandleIdKeyDown" 
+                                   value="@idInput"
+                                   @oninput="OnIdInput"
+                                   @onkeydown="HandleIdKeyDown"
                                    @onfocus="FilterIdSuggestionsAsync"
                                    placeholder="@I18n.T("ID")"
                                    title="@I18n.T("Type Patient ID & press Enter to search (or ESC to clear)")" />
@@ -49,7 +53,7 @@
                                     </div>
                                     @foreach (var p in idSuggestions)
                                     {
-                                        <div class="suggestion-item" @onclick="() => SelectSuggestion(p)" @onmousedown:preventDefault>
+                                        <div class="suggestion-item" @onclick="() => SelectSuggestion(p, false)" @onmousedown:preventDefault>
                                             <div class="sugg-top">
                                                 <strong class="sugg-id">@p.PatientID</strong>
                                                 <span class="sugg-name">@p.Name</span>
@@ -78,16 +82,16 @@
                         </div>
                     </div>
 
-                    <!-- 2: Contact No Search Combo -->
+                    <!-- 2: Contact No Search Combo (also the editable contact of a loaded patient) -->
                     <div class="sketch-row">
                         <span class="sketch-label highlight-search-label">@I18n.T("Contact No")<span class="req">*</span></span>
                         <div class="phone-search-combo search-field-wrapper">
                             <input id="input-contact-no"
-                                   class="classic-input phone-input" 
+                                   class="classic-input phone-input"
                                    tabindex="2"
-                                   value="@editor.Contact" 
-                                   @oninput="OnPhoneInput" 
-                                   @onkeydown="HandlePhoneKeyDown" 
+                                   value="@editor.Contact"
+                                   @oninput="OnPhoneInput"
+                                   @onkeydown="HandlePhoneKeyDown"
                                    @onfocus="FilterPhoneSuggestionsAsync"
                                    placeholder="@I18n.T("Mobile No.")"
                                    title="@I18n.T("Enter mobile & press Enter to search (or ESC to clear)")" />
@@ -107,7 +111,7 @@
                                     </div>
                                     @foreach (var p in phoneSuggestions)
                                     {
-                                        <div class="suggestion-item" @onclick="() => SelectSuggestion(p)" @onmousedown:preventDefault>
+                                        <div class="suggestion-item" @onclick="() => SelectSuggestion(p, true)" @onmousedown:preventDefault>
                                             <div class="sugg-top">
                                                 <strong class="sugg-phone">📞 @p.Contact</strong>
                                                 <span class="sugg-name">@p.Name</span>
@@ -135,384 +139,100 @@
                             }
                         </div>
                     </div>
-
-                    <!-- 3: Name -->
-                    <div class="sketch-row">
-                        <span class="sketch-label">@I18n.T("Name")<span class="req">*</span></span>
-                        <InputText class="classic-input" tabindex="3" @bind-Value="editor.Name" placeholder="@I18n.T("Patient Full Name")" data-autocase="title" />
-                    </div>
-
-                    <!-- 4: Sex & Blood Group -->
-                    <div class="sketch-row-dual">
-                        <div class="sketch-subfield sex-subfield">
-                            <span class="sketch-sublabel">@I18n.T("Sex")<span class="req">*</span></span>
-                            <div class="sex-btn-group" role="radiogroup" aria-label="@I18n.T("Sex")">
-                                @foreach (var sex in sexOptions)
-                                {
-                                    var isSelected = string.Equals(editor.Sex, sex.Key, StringComparison.OrdinalIgnoreCase);
-                                    var sexClass = sex.Key.ToLowerInvariant();
-                                    <button type="button"
-                                            class="sex-btn sex-btn-@sexClass @(isSelected ? "is-selected" : "")"
-                                            tabindex="@(isSelected || (string.IsNullOrEmpty(editor.Sex) && sex.Key == "Male") ? 4 : -1)"
-                                            @onclick="() => SelectSex(sex.Key)"
-                                            @onkeydown="e => HandleSexKeyDown(e, sex.Key)"
-                                            title="@I18n.T(sex.Label)">
-                                        <span class="sex-icon">
-                                            @if (sex.Key == "Male")
-                                            {
-                                                <svg class="sex-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                                                    <circle cx="10" cy="14" r="5"></circle>
-                                                    <line x1="19" y1="5" x2="13.6" y2="10.4"></line>
-                                                    <polyline points="15 5 19 5 19 9"></polyline>
-                                                </svg>
-                                            }
-                                            else if (sex.Key == "Female")
-                                            {
-                                                <svg class="sex-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                                                    <circle cx="12" cy="9" r="5"></circle>
-                                                    <line x1="12" y1="14" x2="12" y2="21"></line>
-                                                    <line x1="9" y1="18" x2="15" y2="18"></line>
-                                                </svg>
-                                            }
-                                            else
-                                            {
-                                                <svg class="sex-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                                                    <circle cx="12" cy="12" r="4"></circle>
-                                                    <line x1="12" y1="4" x2="12" y2="8"></line>
-                                                    <line x1="10" y1="5" x2="14" y2="5"></line>
-                                                    <line x1="12" y1="16" x2="12" y2="20"></line>
-                                                    <line x1="10" y1="19" x2="14" y2="19"></line>
-                                                </svg>
-                                            }
-                                        </span>
-                                        <span class="sex-text">@I18n.T(sex.Label)</span>
-                                    </button>
-                                }
-                            </div>
-                        </div>
-                        <div class="sketch-subfield blood-group-subfield">
-                            <span class="sketch-sublabel">@I18n.T("Blood Group")</span>
-                            <div class="blood-btn-group" role="radiogroup" aria-label="@I18n.T("Blood Group")">
-                                @foreach (var bg in bloodGroups)
-                                {
-                                    var isSelected = string.Equals(editor.BloodGroup, bg, StringComparison.OrdinalIgnoreCase);
-                                    var isWide = bg.Length > 2;
-                                    <button type="button"
-                                            class="blood-btn @(isWide ? "is-wide" : "") @(isSelected ? "is-selected" : "")"
-                                            tabindex="@(isSelected || (string.IsNullOrEmpty(editor.BloodGroup) && bg == "A+") ? 5 : -1)"
-                                            @onclick="() => SelectBloodGroup(bg)"
-                                            @onkeydown="e => HandleBloodGroupKeyDown(e, bg)"
-                                            title="@bg">
-                                        @bg
-                                    </button>
-                                }
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- 5: Age & DOB -->
-                    <div class="sketch-row-dual">
-                        <div class="sketch-subfield">
-                            <span class="sketch-sublabel">@I18n.T("Age")<span class="req">*</span></span>
-                            <div class="age-quad-group">
-                                <div class="age-subfield">
-                                    <input type="number"
-                                           class="classic-input age-box editable-age-box"
-                                           value="@(ageDays.HasValue ? ageDays.Value : "")"
-                                           placeholder="0"
-                                           min="0" max="30"
-                                           tabindex="6"
-                                           onclick="if (this.value === '0') this.value = ''; this.select();"
-                                           onfocus="this.placeholder = ''; if (this.value === '0') this.value = ''; this.select();"
-                                           onblur="this.placeholder = '0';"
-                                           @oninput='e => OnAgeChanged("days", e)'
-                                           title="@I18n.T("Days")" />
-                                    <span class="age-unit">D</span>
-                                </div>
-                                <div class="age-subfield">
-                                    <input type="number"
-                                           class="classic-input age-box editable-age-box"
-                                           value="@(ageMonths.HasValue ? ageMonths.Value : "")"
-                                           placeholder="0"
-                                           min="0" max="11"
-                                           tabindex="7"
-                                           onclick="if (this.value === '0') this.value = ''; this.select();"
-                                           onfocus="this.placeholder = ''; if (this.value === '0') this.value = ''; this.select();"
-                                           onblur="this.placeholder = '0';"
-                                           @oninput='e => OnAgeChanged("months", e)'
-                                           title="@I18n.T("Months")" />
-                                    <span class="age-unit">M</span>
-                                </div>
-                                <div class="age-subfield">
-                                    <input type="number"
-                                           class="classic-input age-box editable-age-box"
-                                           value="@(ageYears.HasValue ? ageYears.Value : "")"
-                                           placeholder="0"
-                                           min="0" max="150"
-                                           tabindex="8"
-                                           onclick="if (this.value === '0') this.value = ''; this.select();"
-                                           onfocus="this.placeholder = ''; if (this.value === '0') this.value = ''; this.select();"
-                                           onblur="this.placeholder = '0';"
-                                           @oninput='e => OnAgeChanged("years", e)'
-                                           title="@I18n.T("Years")" />
-                                    <span class="age-unit">Y</span>
-                                </div>
-
-                            </div>
-                        </div>
-                        <div class="sketch-subfield">
-                            <span class="sketch-sublabel">@I18n.T("DOB")</span>
-                            <div class="patient-dob-fields">
-                                <input class="classic-input" type="number" list="patient-birth-days" inputmode="numeric" min="1" max="31" tabindex="9" placeholder="DD" aria-label="Birth day" value="@dobDayText" @oninput='e => OnDobPartInput("day", e)' />
-                                <datalist id="patient-birth-days">@for (var d = 1; d <= 31; d++) { <option value="@d"></option> }</datalist>
-                                <input class="classic-input" type="text" list="patient-birth-months" tabindex="9" placeholder="Month" aria-label="Birth month" autocomplete="off" value="@dobMonthText" @oninput='e => OnDobPartInput("month", e)' @onchange="NormalizeDobMonth" />
-                                <datalist id="patient-birth-months">@for (var m = 1; m <= 12; m++) { <option value="@($"{m:00} - {BirthMonths[m - 1]}")">@BirthMonths[m - 1]</option> }</datalist>
-                                <input class="classic-input" type="text" list="patient-birth-years" inputmode="numeric" maxlength="4" tabindex="9" placeholder="YYYY" aria-label="Birth year" value="@dobYearText" @oninput='e => OnDobPartInput("year", e)' />
-                                <datalist id="patient-birth-years">@for (var y = DateTime.Today.Year; y >= Math.Max(1, DateTime.Today.Year - 150); y--) { <option value="@y"></option> }</datalist>
-                                @if (!string.IsNullOrEmpty(dobError)) { <small class="patient-dob-error" role="status">@dobError</small> }
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- 6: Weight & Email -->
-                    <div class="sketch-row-dual">
-                        <div class="sketch-subfield">
-                            <span class="sketch-sublabel">@I18n.T("Weight")</span>
-                            <div class="weight-input-box">
-                                <InputText class="classic-input weight-val" tabindex="11" @bind-Value="editor.Weight" placeholder="e.g. 65" />
-                                <span class="weight-unit-pill">Kg</span>
-                            </div>
-                        </div>
-                        <div class="sketch-subfield">
-                            <span class="sketch-sublabel">@I18n.T("Email")</span>
-                            <InputText class="classic-input" tabindex="12" @bind-Value="editor.Email" placeholder="patient@example.com" data-autocase="email" />
-                        </div>
-                    </div>
-
-                    <!-- 7: Father's Name & Mother's Name -->
-                    <div class="sketch-row-dual">
-                        <div class="sketch-subfield">
-                            <span class="sketch-sublabel">@I18n.T("Father's Name")</span>
-                            <InputText class="classic-input" tabindex="13" @bind-Value="editor.FatherName" placeholder="@I18n.T("Father's Name")" data-autocase="title" />
-                        </div>
-                        <div class="sketch-subfield">
-                            <span class="sketch-sublabel">@I18n.T("Mother's Name")</span>
-                            <InputText class="classic-input" tabindex="14" @bind-Value="editor.MotherName" placeholder="@I18n.T("Mother's Name")" data-autocase="title" />
-                        </div>
-                    </div>
-
-                    <!-- 8: Spouse Name & Occupation -->
-                    <div class="sketch-row-dual">
-                        <div class="sketch-subfield">
-                            <span class="sketch-sublabel">@I18n.T("Spouse Name")</span>
-                            <InputText class="classic-input" tabindex="15" @bind-Value="editor.CareOf" placeholder="@I18n.T("Spouse Name")" data-autocase="title" />
-                        </div>
-                        <div class="sketch-subfield">
-                            <span class="sketch-sublabel">@I18n.T("Occupation")</span>
-                            <InputText class="classic-input" tabindex="16" @bind-Value="editor.Occupation" placeholder="@I18n.T("Occupation")" data-autocase="title" />
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 2. MIDDLE PANE: Present & Permanent Address -->
-                <div class="sketch-address-pane">
-                    <!-- Present Address Group -->
-                    <div class="sketch-section-header">
-                        <span class="section-title">@I18n.T("Present Address")</span>
-                    </div>
-                    <div class="sketch-address-fields">
-                        <div class="address-single-row">
-                            <span class="addr-label">@I18n.T("Village")</span>
-                            <input class="classic-input" tabindex="17" value="@editor.PresentVillage" @oninput="OnPresentVillageInput" placeholder="@I18n.T("Village / Holding")" data-autocase="title" />
-                        </div>
-                        <div class="address-single-row">
-                            <span class="addr-label">@I18n.T("Post Office")</span>
-                            <input class="classic-input" tabindex="18" value="@editor.PresentPO" @oninput="OnPresentPOInput" placeholder="@I18n.T("Post Office")" data-autocase="title" />
-                        </div>
-                        <div class="address-single-row">
-                            <span class="addr-label">@I18n.T("Police Station")</span>
-                            <input class="classic-input" tabindex="19" value="@editor.PresentPS" @oninput="OnPresentPSInput" placeholder="@I18n.T("Police Station / Upazilla")" data-autocase="title" />
-                        </div>
-                        <div class="address-single-row">
-                            <span class="addr-label">@I18n.T("District")</span>
-                            <input class="classic-input" tabindex="20" value="@editor.PresentDistrict" @oninput="OnPresentDistrictInput" placeholder="@I18n.T("District")" data-autocase="title" />
-                        </div>
-                    </div>
-
-                    <!-- Same As Checkbox -->
-                    <div class="sketch-same-addr-row">
-                        <input type="checkbox" id="chk-same-address" tabindex="21" checked="@sameAddress" @onchange="OnSameAddressCheckboxChanged" />
-                        <label for="chk-same-address">@I18n.T("Same as Present Address")</label>
-                    </div>
-
-                    <!-- Permanent Address Group -->
-                    <div class="sketch-section-header">
-                        <span class="section-title">@I18n.T("Permanent Address")</span>
-                    </div>
-                    <div class="sketch-address-fields @(sameAddress ? "is-disabled" : "")">
-                        <div class="address-single-row">
-                            <span class="addr-label">@I18n.T("Village")</span>
-                            <input class="classic-input" tabindex="@(sameAddress ? -1 : 22)" value="@editor.PermanentVillage" @oninput="OnPermanentVillageInput" readonly="@sameAddress" placeholder="@I18n.T("Village / Holding")" data-autocase="title" />
-                        </div>
-                        <div class="address-single-row">
-                            <span class="addr-label">@I18n.T("Post Office")</span>
-                            <input class="classic-input" tabindex="@(sameAddress ? -1 : 23)" value="@editor.PermanentPO" @oninput="OnPermanentPOInput" readonly="@sameAddress" placeholder="@I18n.T("Post Office")" data-autocase="title" />
-                        </div>
-                        <div class="address-single-row">
-                            <span class="addr-label">@I18n.T("Police Station")</span>
-                            <input class="classic-input" tabindex="@(sameAddress ? -1 : 24)" value="@editor.PermanentPS" @oninput="OnPermanentPSInput" readonly="@sameAddress" placeholder="@I18n.T("Police Station / Upazilla")" data-autocase="title" />
-                        </div>
-                        <div class="address-single-row">
-                            <span class="addr-label">@I18n.T("District")</span>
-                            <input class="classic-input" tabindex="@(sameAddress ? -1 : 25)" value="@editor.PermanentDistrict" @oninput="OnPermanentDistrictInput" readonly="@sameAddress" placeholder="@I18n.T("District")" data-autocase="title" />
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 3. RIGHT PANE: Photo, Capture/Upload, Bar Code, QR Code -->
-                <div class="sketch-media-pane">
-                    <!-- Patient Photo Box -->
-                    <div class="sketch-photo-wrap">
-                        <div class="sketch-photo-frame">
-                            @if (!string.IsNullOrWhiteSpace(editor.PhotoData))
-                            {
-                                <img src="@editor.PhotoData" alt="Patient Photo" class="sketch-photo-img" />
-                            }
-                            else
-                            {
-                                <div class="sketch-photo-placeholder">
-                                    <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
-                                        <circle cx="12" cy="7" r="4"></circle>
-                                    </svg>
-                                    <span class="sketch-photo-hint">@I18n.T("PHOTO")</span>
-                                </div>
-                            }
-                        </div>
-                        <div class="sketch-photo-buttons">
-                            <button type="button" class="btn-sketch-action" @onclick="OpenWebcamModal" title="@I18n.T("Capture photo using webcam or camera")" tabindex="-1">
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
-                                    <circle cx="12" cy="13" r="4"></circle>
-                                </svg>
-                                <span>@I18n.T("Capture")</span>
-                            </button>
-                            <button type="button" class="btn-sketch-action" @onclick="TriggerPhotoUpload" title="@I18n.T("Upload photo from file")" tabindex="-1">
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                                    <polyline points="17 8 12 3 7 8"></polyline>
-                                    <line x1="12" y1="3" x2="12" y2="15"></line>
-                                </svg>
-                                <span>@I18n.T("Upload")</span>
-                            </button>
-                            <InputFile id="patient-file-upload-input" OnChange="HandlePhotoUpload" accept="image/*" capture="user" style="display:none;" />
-                            @if (!string.IsNullOrWhiteSpace(editor.PhotoData))
-                            {
-                                <button type="button" class="btn-sketch-action remove" @onclick="RemovePhoto" title="@I18n.T("Remove Photo")" tabindex="-1">✕</button>
-                            }
-                        </div>
-                    </div>
-
-                    <!-- Bar Code Box -->
-                    <div class="sketch-code-wrap">
-                        <span class="code-title">@I18n.T("Bar Code")</span>
-                        <div class="code-box barcode-box">
-                            @((MarkupString)BarcodeQr.GenerateBarcodeSvg(string.IsNullOrWhiteSpace(editor.PatientID) || editor.PatientID == "AUTO" ? "PATIENT-DEMO" : editor.PatientID, barHeight: 28, includeText: true))
-                        </div>
-                    </div>
-
-                    <!-- QR Code Box -->
-                    <div class="sketch-code-wrap">
-                        <span class="code-title">@I18n.T("QR Code")</span>
-                        <div class="code-box qrcode-box">
-                            @((MarkupString)BarcodeQr.GenerateQrSvg(BarcodeQr.GeneratePatientQrPayload(editor.ID, string.IsNullOrWhiteSpace(editor.PatientID) || editor.PatientID == "AUTO" ? "NEW" : editor.PatientID, editor.Name ?? "New Patient", editor.Contact), pixelsPerModule: 3))
-                        </div>
-                    </div>
-                </div>
+                    </IdentityRows>
+                </PatientProfileFields>
             </div>
 
-            <!-- 4. BOTTOM ACTION BAR: Save / Update | Delete | Clear -->
-            <div class="sketch-footer-bar">
+            <!-- BOTTOM ACTION BAR: status | + New Patient | Update, Clear | Documents, Print | Delete -->
+            <div class="sketch-footer-bar patient-action-bar">
                 <div class="sketch-footer-status">
                     @if (!string.IsNullOrWhiteSpace(message))
                     {
-                        <div class="tk-footer-msg @(messageClass == "success" ? "tk-footer-msg-success" : messageClass == "info" ? "tk-footer-msg-info" : "tk-footer-msg-danger")" role="status" aria-live="polite">
+                        var statusText = editor.ID > 0 && messageClass == "success"
+                            ? $"{message} · Reg {editor.TransDate:dd-MMM-yyyy}"
+                            : message;
+                        <div class="tk-footer-msg patient-status-line @(messageClass == "success" ? "tk-footer-msg-success" : messageClass == "info" ? "tk-footer-msg-info" : "tk-footer-msg-danger")" role="status" aria-live="polite" title="@(editor.ID > 0 ? $"{statusText} {editor.TransDate:hh:mm tt}" : statusText)">
                             <span class="tk-footer-msg-icon">@(messageClass == "success" ? "✓" : messageClass == "info" ? "ℹ" : "⚠")</span>
-                            <span>
-                                @message
-                                @if (editor.ID > 0)
-                                {
-                                    <span class="status-reg-datetime">| Reg: <strong>@editor.TransDate.ToString("dd-MMM-yyyy hh:mm tt")</strong></span>
-                                }
-                                @if (editor.ID <= 0 && messageClass == "success" && !string.IsNullOrWhiteSpace(lastSavedPatientId))
-                                {
-                                    <button type="button" class="btn btn-outline-primary btn-print-card" tabindex="-1" style="margin-left:8px;" @onclick="OpenLastSavedCardAsync" title="@I18n.T("Print / Export Patient Card (Ctrl+P)")">
-                                        @I18n.T("Print Card") (@lastSavedPatientId)
-                                    </button>
-                                }
-                            </span>
+                            <span class="patient-status-text">@statusText</span>
+                            @if (editor.ID <= 0 && !string.IsNullOrWhiteSpace(notFoundTerm))
+                            {
+                                <button type="button" class="btn btn-outline-primary patient-register-found-btn" tabindex="-1" @onclick="RegisterNotFoundAsync" title="@I18n.T("Register a new patient (Alt+N)")">
+                                    + @I18n.T("Register as new patient")
+                                </button>
+                            }
+                        </div>
+                    }
+                    else if (editor.ID <= 0)
+                    {
+                        <div class="tk-footer-msg tk-footer-msg-info patient-status-line patient-locked-hint" role="status">
+                            <span class="tk-footer-msg-icon">ℹ</span>
+                            <span class="patient-status-text">@I18n.T("Search a patient by ID or mobile to view or edit. New patient? Click + New Patient (Alt+N).")</span>
                         </div>
                     }
                 </div>
 
-                <div class="sketch-footer-buttons">
-                    <!-- Dynamic Save / Update Button (Tab 26) -->
-                    <button id="btn-save-profile" 
-                            class="btn @(editor.ID > 0 ? "btn-update-action" : "btn-save-update")" 
+                <div class="sketch-footer-buttons patient-action-groups">
+                    <!-- Page action: register a new patient (opens the modal) -->
+                    <button id="btn-new-patient"
+                            class="btn btn-save-update btn-new-patient"
                             type="button"
-                            tabindex="26"
-                            @onclick="() => SubmitAsync(formContext)"
-                            @onkeydown="HandleSaveButtonKeyDown"
-                            disabled="@saving">
-                        @if (saving)
-                        {
-                            <svg class="spinner-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                                <line x1="12" y1="2" x2="12" y2="6"></line>
-                                <line x1="12" y1="18" x2="12" y2="22"></line>
-                                <line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line>
-                                <line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line>
-                                <line x1="2" y1="12" x2="6" y2="12"></line>
-                                <line x1="18" y1="12" x2="22" y2="12"></line>
-                                <line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line>
-                                <line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line>
-                            </svg>
-                            <span>@(editor.ID > 0 ? I18n.T("Updating...") : I18n.T("Saving..."))</span>
-                        }
-                        else if (editor.ID > 0)
-                        {
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M12 20h9"></path>
-                                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
-                            </svg>
-                            <span>@I18n.T("Update")</span>
-                        }
-                        else
-                        {
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
-                                <polyline points="17 21 17 13 7 13 7 21"></polyline>
-                                <polyline points="7 3 7 8 15 8"></polyline>
-                            </svg>
-                            <span>@I18n.T("Save")</span>
-                        }
-                    </button>
-
-                    <!-- Delete Button -->
-                    <button class="btn btn-danger btn-delete-action" 
-                            tabindex="-1" 
-                            type="button" 
-                            disabled="@(editor.ID <= 0)"
-                            @onclick="DeleteAsync"
-                            title="@(editor.ID > 0 ? I18n.T("Delete Patient Profile") : I18n.T("Select an existing patient to delete"))">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <polyline points="3 6 5 6 21 6"></polyline>
-                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                            tabindex="-1"
+                            @onclick="() => OpenNewPatientModalAsync(null)"
+                            title="@I18n.T("Register a new patient (Alt+N)")">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                            <line x1="12" y1="5" x2="12" y2="19"></line>
+                            <line x1="5" y1="12" x2="19" y2="12"></line>
                         </svg>
-                        <span>@I18n.T("Delete")</span>
+                        <span>@I18n.T("New Patient")</span>
                     </button>
 
-                    <!-- Clear Button -->
-                    <button class="btn btn-secondary btn-clear-action" tabindex="-1" type="button" @onclick="Reset" title="@I18n.T("Clear Form / New Patient")">
+                    @if (editor.ID > 0)
+                    {
+                        var dirty = HasUnsavedChanges();
+                        <span class="patient-action-divider" aria-hidden="true"></span>
+
+                        <!-- Edit group: Update (dims until something changed) + Clear -->
+                        <button id="btn-save-profile"
+                                class="btn btn-update-action @(dirty ? "is-dirty" : "is-idle")"
+                                type="button"
+                                tabindex="26"
+                                @onclick="() => UpdateAsync(formContext)"
+                                @onkeydown="HandleSaveButtonKeyDown"
+                                disabled="@saving"
+                                aria-disabled="@(dirty ? "false" : "true")"
+                                title="@(dirty ? I18n.T("Update patient profile (Ctrl+U)") : I18n.T("Nothing changed yet"))">
+                            @if (saving)
+                            {
+                                <svg class="spinner-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                                    <line x1="12" y1="2" x2="12" y2="6"></line>
+                                    <line x1="12" y1="18" x2="12" y2="22"></line>
+                                    <line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line>
+                                    <line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line>
+                                    <line x1="2" y1="12" x2="6" y2="12"></line>
+                                    <line x1="18" y1="12" x2="22" y2="12"></line>
+                                    <line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line>
+                                    <line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line>
+                                </svg>
+                                <span>@I18n.T("Updating...")</span>
+                            }
+                            else
+                            {
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M12 20h9"></path>
+                                    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+                                </svg>
+                                <span>@I18n.T("Update")</span>
+                                @if (dirty)
+                                {
+                                    <span class="patient-dirty-dot" title="@I18n.T("Unsaved changes")"></span>
+                                }
+                            }
+                        </button>
+                    }
+
+                    @if (editor.ID > 0 || !string.IsNullOrWhiteSpace(idInput) || !string.IsNullOrWhiteSpace(editor.Contact))
+                    {
+                    <button class="btn patient-action-secondary" tabindex="-1" type="button" @onclick="ClearAsync" title="@I18n.T("Clear Form (Esc)")">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
                             <path d="M21 3v5h-5"></path>
@@ -521,28 +241,64 @@
                         </svg>
                         <span>@I18n.T("Clear")</span>
                     </button>
+                    }
 
-                    <button id="btn-patient-documents" class="btn btn-outline-primary" type="button" @onclick="OpenPatientDocuments">@I18n.T("Patient's document")</button>
+                    <span class="patient-action-divider" aria-hidden="true"></span>
+
+                    <!-- Output group: documents + print menu -->
+                    <button id="btn-patient-documents" class="btn patient-action-secondary" tabindex="-1" type="button" @onclick="OpenPatientDocuments" title="@I18n.T("Patient's document")">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                            <polyline points="14 2 14 8 20 8"></polyline>
+                            <line x1="16" y1="13" x2="8" y2="13"></line>
+                            <line x1="16" y1="17" x2="8" y2="17"></line>
+                        </svg>
+                        <span>@I18n.T("Documents")</span>
+                    </button>
 
                     @if (editor.ID > 0)
                     {
-                        <button class="btn btn-outline-primary btn-print-card" tabindex="-1" type="button" @onclick="() => showCardPreview = true" title="@I18n.T("Print / Export Patient Card (Ctrl+P)")">
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <polyline points="6 9 6 2 18 2 18 9"></polyline>
-                                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
-                                <rect x="6" y="14" width="12" height="8"></rect>
-                            </svg>
-                            <span>@I18n.T("Print Card")</span>
-                        </button>
+                        <div class="patient-print-menu-wrap">
+                            <button class="btn patient-action-secondary @(showPrintMenu ? "is-open" : "")" tabindex="-1" type="button"
+                                    @onclick="() => showPrintMenu = !showPrintMenu"
+                                    aria-haspopup="menu" aria-expanded="@(showPrintMenu ? "true" : "false")"
+                                    title="@I18n.T("Print card or wristband (Ctrl+P = card)")">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <polyline points="6 9 6 2 18 2 18 9"></polyline>
+                                    <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+                                    <rect x="6" y="14" width="12" height="8"></rect>
+                                </svg>
+                                <span>@I18n.T("Print")</span>
+                                <span class="patient-caret">▾</span>
+                            </button>
+                            @if (showPrintMenu)
+                            {
+                                <div class="patient-print-menu-overlay" @onclick="() => showPrintMenu = false"></div>
+                                <div class="patient-print-menu" role="menu">
+                                    <button type="button" role="menuitem" @onclick="() => OpenPrintPreview(false)">
+                                        <span>🪪 @I18n.T("Patient Card")</span><kbd>Ctrl+P</kbd>
+                                    </button>
+                                    <button type="button" role="menuitem" @onclick="() => OpenPrintPreview(true)">
+                                        <span>🏷️ @I18n.T("Wristband")</span>
+                                    </button>
+                                </div>
+                            }
+                        </div>
 
-                        <button class="btn btn-outline-info btn-print-wristband" tabindex="-1" type="button" @onclick="() => showWristbandPreview = true" title="@I18n.T("Print Patient Wristband (Medical ID Band)")">
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <rect x="2" y="7" width="20" height="10" rx="3"></rect>
-                                <line x1="6" y1="7" x2="6" y2="17"></line>
-                                <line x1="18" y1="7" x2="18" y2="17"></line>
-                                <circle cx="12" cy="12" r="1.5"></circle>
+                        <span class="patient-action-divider" aria-hidden="true"></span>
+
+                        <!-- Danger zone, kept apart from Update -->
+                        <button class="btn patient-action-delete"
+                                tabindex="-1"
+                                type="button"
+                                disabled="@saving"
+                                @onclick="DeleteAsync"
+                                aria-label="@I18n.T("Delete Patient Profile")"
+                                title="@I18n.T("Delete Patient Profile (password required)")">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <polyline points="3 6 5 6 21 6"></polyline>
+                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
                             </svg>
-                            <span>@I18n.T("Print Wristband")</span>
                         </button>
                     }
                 </div>
@@ -550,6 +306,26 @@
         </EditForm>
     </div>
 </div>
+
+<button type="button" class="patient-guide-fab" tabindex="-1" @onclick="() => showGuide = true"
+        aria-label="@I18n.T("User guide")" title="@I18n.T("User guide for this page")">i</button>
+
+@if (showGuide)
+{
+    <PatientGuideModal OnClose="() => showGuide = false" />
+}
+
+@if (showNewPatientModal)
+{
+    <NewPatientModal @ref="newPatientModal"
+                     InitialContact="@newPatientInitialContact"
+                     OnSaved="OnNewPatientSaved"
+                     OnEditProfile="OnNewPatientEditProfile"
+                     OnPrintCard="_ => showCardPreview = true"
+                     OnPrintWristband="_ => showWristbandPreview = true"
+                     OnRegisterAnother="OnNewPatientRegisterAnother"
+                     OnClose="CloseNewPatientModal" />
+}
 
 @if (showPatientDocuments)
 {
@@ -641,8 +417,15 @@
                     <div class="patient-action-record">
                         <strong>@editor.Name</strong>
                         <span>Patient ID: @editor.PatientID</span>
-                        <small>All dependent records have been cleared.</small>
+                        <small>No dependent records remain.</small>
                     </div>
+
+                    <label class="patient-action-reason-label" for="patient-delete-password">Your password <span>*</span></label>
+                    <input id="patient-delete-password" type="password" class="classic-input patient-action-password"
+                           autocomplete="current-password" maxlength="128"
+                           @bind="deletePassword" @bind:event="oninput"
+                           @onkeydown="HandleDeletePasswordKeyDown"
+                           placeholder="Enter your login password to confirm" />
                 }
 
                 @if (!string.IsNullOrWhiteSpace(actionDialogError))
@@ -653,7 +436,9 @@
                 <div class="patient-action-buttons">
                     <button type="button" class="btn btn-secondary" disabled="@deletingDependency" @onclick="CancelPatientAction">Cancel</button>
                     <button type="button" class="btn patient-action-confirm"
-                            disabled="@(deletingDependency || (pendingDependency is not null && DependencyRequiresReason(pendingDependency) && string.IsNullOrWhiteSpace(actionDialogReason)))"
+                            disabled="@(deletingDependency
+                                        || (pendingDependency is not null && DependencyRequiresReason(pendingDependency) && string.IsNullOrWhiteSpace(actionDialogReason))
+                                        || (confirmingProfileDeletion && string.IsNullOrEmpty(deletePassword)))"
                             @onclick="ConfirmPatientActionAsync">
                         @(deletingDependency ? "Deleting..." : "Yes, Delete")
                     </button>
@@ -1073,67 +858,14 @@
     </div>
 }
 
-@if (showWebcamModal)
-{
-    <div class="modal-backdrop webcam-modal-backdrop" @onclick="CloseWebcamModal">
-        <div class="webcam-modal-content" @onclick:stopPropagation>
-            <div class="webcam-modal-header">
-                <div>
-                    <h3 class="webcam-modal-title">📷 @I18n.T("Patient Photo Capture")</h3>
-                    <p class="webcam-modal-sub">@I18n.T("Position patient facing the camera")</p>
-                </div>
-                <button type="button" class="btn-close-modal" @onclick="CloseWebcamModal" title="@I18n.T("Close")" aria-label="Close">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                        <line x1="18" y1="6" x2="6" y2="18"></line>
-                        <line x1="6" y1="6" x2="18" y2="18"></line>
-                    </svg>
-                </button>
-            </div>
-            <div class="webcam-modal-body">
-                @if (!string.IsNullOrWhiteSpace(webcamError))
-                {
-                    <div class="webcam-error-box">
-                        <span class="err-icon">⚠️</span>
-                        <span>@webcamError</span>
-                    </div>
-                }
-                <div class="webcam-video-wrap">
-                    <video id="patient-webcam-preview" autoplay playsinline muted></video>
-                    <div class="webcam-guide-overlay">
-                        <div class="webcam-guide-oval"></div>
-                    </div>
-                </div>
-            </div>
-            <div class="webcam-modal-footer">
-                <button type="button" class="btn btn-secondary" @onclick="CloseWebcamModal">@I18n.T("Cancel")</button>
-                <button type="button" class="btn btn-primary btn-capture" @onclick="CaptureWebcamPhotoAsync" disabled="@(isCapturingWebcam || !isWebcamReady)">
-                    @if (isCapturingWebcam)
-                    {
-                        <span>⏳ @I18n.T("Capturing...")</span>
-                    }
-                    else if (!isWebcamReady)
-                    {
-                        <span>⏳ @I18n.T("Starting Camera...")</span>
-                    }
-                    else
-                    {
-                        <span>📸 @I18n.T("Capture Photo")</span>
-                    }
-                </button>
-            </div>
-        </div>
-    </div>
-}
-
 @code {
-    private static readonly string[] bloodGroups = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"];
-    private static readonly (string Key, string Label)[] sexOptions = [("Male", "Male"), ("Female", "Female"), ("Other", "Other")];
+    private PatientProfileFields? fields;
+    private NewPatientModal? newPatientModal;
     private Registration editor = NewPatient();
     private string idInput = string.Empty;
     private string message = string.Empty;
     private string messageClass = "success";
     private bool saving;
-    private bool sameAddress = true;
     private bool showDependencyModal;
     private bool deletingDependency;
     private string? deletingDependencyKey;
@@ -1144,67 +876,18 @@
     private bool confirmingProfileDeletion;
     private string actionDialogReason = string.Empty;
     private string actionDialogError = string.Empty;
+    private string deletePassword = string.Empty;
     private DotNetObjectReference<Patients>? shortcutReference;
 
-    private int? ageYears;
-    private int? ageMonths;
-    private int? ageDays;
-    private static readonly string[] BirthMonths = System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.MonthNames.Take(12).ToArray();
-    private string dobDayText = "", dobMonthText = "", dobYearText = "", dobError = "";
-
-    private static int ParseBirthMonth(string text)
-    {
-        var value = text.Trim();
-        if (int.TryParse(value.Split('-')[0].Trim(), out var number)) return number is >= 1 and <= 12 ? number : 0;
-        return Array.FindIndex(BirthMonths, m => m.Equals(value, StringComparison.OrdinalIgnoreCase) || m[..3].Equals(value, StringComparison.OrdinalIgnoreCase)) + 1;
-    }
-
-    private void SyncDobFields(DateTime? dob)
-    {
-        dobDayText = dob?.Day.ToString("00") ?? "";
-        dobMonthText = dob.HasValue ? BirthMonths[dob.Value.Month - 1] : "";
-        dobYearText = dob?.Year.ToString("0000") ?? "";
-        dobError = "";
-    }
-
-    private void OnDobPartInput(string part, ChangeEventArgs e)
-    {
-        var text = e.Value?.ToString()?.Trim() ?? "";
-        if (part == "day") dobDayText = text;
-        else if (part == "month") dobMonthText = text;
-        else dobYearText = text;
-        UpdateDobFromFields();
-    }
-
-    private void NormalizeDobMonth(ChangeEventArgs e)
-    {
-        dobMonthText = e.Value?.ToString()?.Trim() ?? "";
-        var month = ParseBirthMonth(dobMonthText);
-        if (month > 0) dobMonthText = BirthMonths[month - 1];
-        UpdateDobFromFields();
-    }
-
-    private void UpdateDobFromFields()
-    {
-        editor.DateOfBirth = null;
-        dobError = "";
-        CalculateAgeFromDob(null, false);
-        if (dobDayText == "" || dobMonthText == "" || dobYearText.Length != 4) return;
-        var month = ParseBirthMonth(dobMonthText);
-        if (!int.TryParse(dobYearText, out var year) || year < 1 || year > 9999 || month == 0
-            || !int.TryParse(dobDayText, out var day) || day < 1 || day > DateTime.DaysInMonth(year, month))
-        { dobError = "Enter a valid date of birth."; return; }
-        var dob = new DateTime(year, month, day);
-        if (dob > DateTime.Today) { dobError = "Date of birth cannot be in the future."; return; }
-        editor.DateOfBirth = dob;
-        CalculateAgeFromDob(dob, false);
-    }
-
-    // Last newly-registered patient (form is reset after create; this keeps "Print card" reachable).
-    private string? lastSavedPatientId;
-    // Snapshot of the form as last loaded/saved/cleared, used to detect unsaved typing before Esc wipes it.
+    // Snapshot of the loaded patient as last loaded/updated, used to detect unsaved edits.
     private string cleanSnapshot = string.Empty;
+    private string? cleanContact;
     private string? focusAfterRenderId;
+    // Term of the last search that found nobody; offers "Register as new patient".
+    private string? notFoundTerm;
+
+    private bool showNewPatientModal;
+    private string? newPatientInitialContact;
 
     // Live suggestion lists
     private List<Registration> idSuggestions = new();
@@ -1218,140 +901,31 @@
     private bool isLoadingMorePhones = false;
     private bool showCardPreview = false;
     private bool showPatientDocuments;
+    private string patientPrintLayout = "CR80";
+    private bool showWristbandPreview = false;
+    private bool showPrintMenu;
+    private bool showGuide;
+
+    private void OpenPrintPreview(bool wristband)
+    {
+        showPrintMenu = false;
+        showCardPreview = !wristband;
+        showWristbandPreview = wristband;
+    }
+
+    private string FormattedAge => PatientProfileFields.FormatAge(editor.DateOfBirth);
+
     private void OpenPatientDocuments()
     {
         showIdSuggestions = false;
         showPhoneSuggestions = false;
         showPatientDocuments = true;
     }
-    private string patientPrintLayout = "CR80";
-    private bool showWristbandPreview = false;
-    private bool showWebcamModal = false;
-    private bool isWebcamReady = false;
-    private bool isCapturingWebcam = false;
-    private string? webcamError;
-
-    private async Task OpenWebcamModal()
-    {
-        webcamError = null;
-        isWebcamReady = false;
-        isCapturingWebcam = false;
-        showWebcamModal = true;
-        await InvokeAsync(StateHasChanged);
-        await Task.Yield();
-        try
-        {
-            var res = await JS.InvokeAsync<WebcamResult>("hpm.startWebcam", "patient-webcam-preview");
-            if (res != null && res.Success)
-            {
-                isWebcamReady = true;
-            }
-            else
-            {
-                webcamError = res?.Error ?? "Could not access camera.";
-            }
-        }
-        catch (Exception ex)
-        {
-            webcamError = ex.Message;
-        }
-        finally
-        {
-            await InvokeAsync(StateHasChanged);
-        }
-    }
-
-    private async Task CaptureWebcamPhotoAsync()
-    {
-        if (isCapturingWebcam) return;
-        isCapturingWebcam = true;
-        webcamError = null;
-        await InvokeAsync(StateHasChanged);
-
-        try
-        {
-            var res = await JS.InvokeAsync<WebcamCaptureResult>("hpm.captureWebcam", "patient-webcam-preview", 360);
-            if (res != null && res.Success && !string.IsNullOrWhiteSpace(res.DataUrl))
-            {
-                editor.PhotoData = res.DataUrl;
-                await CloseWebcamModal();
-            }
-            else
-            {
-                webcamError = res?.Error ?? "Failed to capture image.";
-            }
-        }
-        catch (Exception ex)
-        {
-            webcamError = ex.Message;
-        }
-        finally
-        {
-            isCapturingWebcam = false;
-            await InvokeAsync(StateHasChanged);
-        }
-    }
-
-    private async Task CloseWebcamModal()
-    {
-        try
-        {
-            await JS.InvokeVoidAsync("hpm.stopWebcam", "patient-webcam-preview");
-        }
-        catch { }
-        showWebcamModal = false;
-        isWebcamReady = false;
-        isCapturingWebcam = false;
-        webcamError = null;
-    }
-
-    private async Task HandlePhotoUpload(InputFileChangeEventArgs e)
-    {
-        try
-        {
-            var file = e.File;
-            if (file == null) return;
-            var resizedImage = await file.RequestImageFileAsync("image/jpeg", 400, 400);
-            using var stream = resizedImage.OpenReadStream(maxAllowedSize: 5 * 1024 * 1024);
-            using var ms = new MemoryStream();
-            await stream.CopyToAsync(ms);
-            var base64 = Convert.ToBase64String(ms.ToArray());
-            editor.PhotoData = $"data:image/jpeg;base64,{base64}";
-        }
-        catch (Exception ex)
-        {
-            messageClass = "danger";
-            message = $"Photo upload failed: {ex.Message}";
-        }
-    }
-
-    private async Task TriggerPhotoUpload()
-    {
-        await JS.InvokeVoidAsync("hpm.clickElementById", "patient-file-upload-input");
-    }
-
-    private void RemovePhoto()
-    {
-        editor.PhotoData = null;
-    }
-
-    private string FormattedAge
-    {
-        get
-        {
-            if (ageYears.HasValue && ageYears.Value > 0) return $"{ageYears.Value} Y";
-            if (ageMonths.HasValue && ageMonths.Value > 0) return $"{ageMonths.Value} M";
-            if (ageDays.HasValue && ageDays.Value > 0) return $"{ageDays.Value} D";
-            if (ageYears.HasValue) return $"{ageYears.Value} Y";
-            return "0 Y";
-        }
-    }
 
     protected override Task OnInitializedAsync()
     {
         I18n.OnLanguageChanged += HandleLanguageChanged;
-        CalculateAgeFromDob(editor.DateOfBirth);
-        cleanSnapshot = FormSnapshot();
+        MarkClean();
         return Task.CompletedTask;
     }
 
@@ -1405,9 +979,53 @@
         }
     }
 
+    // ---------- Unsaved-change tracking ----------
+
+    private void MarkClean()
+    {
+        cleanSnapshot = PatientProfileFields.Snapshot(editor);
+        cleanContact = editor.Contact;
+    }
+
+    /// <summary>True when a loaded patient has edits that were not updated yet.</summary>
+    private bool HasUnsavedChanges(bool ignoreContact = false) => editor.ID > 0
+        && (PatientProfileFields.Snapshot(editor) != cleanSnapshot
+            || (!ignoreContact && (editor.Contact ?? "").Trim() != (cleanContact ?? "").Trim()));
+
+    private bool HasAnyUnsavedInput() => HasUnsavedChanges() || (showNewPatientModal && newPatientModal?.HasUnsavedInput() == true);
+
+    /// <summary>Asks before unsaved edits of the loaded patient are thrown away.</summary>
+    private async Task<bool> ConfirmDiscardAsync(bool ignoreContact = false)
+    {
+        if (!HasUnsavedChanges(ignoreContact)) return true;
+        return await JS.InvokeAsync<bool>("hpm.confirm",
+            $"Patient {editor.PatientID} has changes that were not updated. Discard them?");
+    }
+
+    private async Task OnBeforeInternalNavigationAsync(LocationChangingContext context)
+    {
+        if (!HasAnyUnsavedInput()) return;
+        if (!await JS.InvokeAsync<bool>("hpm.confirm", "Leave this page? Changes that were not saved will be lost."))
+        {
+            context.PreventNavigation();
+        }
+    }
+
+    private void OnFieldsChanged()
+    {
+        // Re-renders the page so the Update button reflects the dirty state.
+    }
+
+    // ---------- Keyboard shortcuts ----------
+
     [JSInvokable]
     public async Task HandlePatientShortcut(string action)
     {
+        if (showGuide)
+        {
+            if (action == "clear") { showGuide = false; await InvokeAsync(StateHasChanged); }
+            return;
+        }
         if (showPatientDocuments)
         {
             if (action == "clear") { showPatientDocuments = false; await InvokeAsync(StateHasChanged); }
@@ -1415,89 +1033,101 @@
         }
         if (saving || deletingDependency) return;
 
+        if (showNewPatientModal)
+        {
+            await HandleNewPatientModalShortcutAsync(action);
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
         switch (action)
         {
+            case "new":
+                await OpenNewPatientModalAsync(null);
+                break;
+
             case "print":
                 if (editor.ID > 0)
                 {
-                    showCardPreview = true;
-                    await InvokeAsync(StateHasChanged);
-                }
-                else if (!string.IsNullOrWhiteSpace(lastSavedPatientId))
-                {
-                    await OpenLastSavedCardAsync();
-                    await InvokeAsync(StateHasChanged);
+                    OpenPrintPreview(false);
                 }
                 else
                 {
                     messageClass = "danger";
-                    message = "Please select or register a patient first to print the card.";
-                    await InvokeAsync(StateHasChanged);
+                    message = "Please search and load a patient first to print the card.";
                 }
                 break;
 
             case "save":
-                if (editor.ID > 0)
-                {
-                    messageClass = "danger";
-                    message = "This is an existing patient. Press Ctrl+U to update the profile.";
-                    return;
-                }
-                await JS.InvokeVoidAsync("hpm.clickElementById", "btn-save-profile");
-                break;
-
             case "update":
                 if (editor.ID <= 0)
                 {
-                    messageClass = "danger";
-                    message = "Search and load a patient before using Ctrl+U.";
-                    return;
+                    messageClass = "info";
+                    message = "Search and load a patient to update. To register a new patient press Alt+N.";
+                    break;
                 }
                 await JS.InvokeVoidAsync("hpm.clickElementById", "btn-save-profile");
                 break;
 
             case "clear":
                 // Esc closes the top-most popup first; it only clears the form when nothing is open.
-                if (showWebcamModal)
+                if (fields is { IsWebcamOpen: true })
                 {
-                    await CloseWebcamModal();
-                    await InvokeAsync(StateHasChanged);
+                    await fields.CloseWebcamModal();
                     break;
                 }
                 if (showCardPreview || showWristbandPreview)
                 {
                     showCardPreview = false;
                     showWristbandPreview = false;
-                    await InvokeAsync(StateHasChanged);
+                    break;
+                }
+                if (showPrintMenu)
+                {
+                    showPrintMenu = false;
                     break;
                 }
                 if (pendingDependency is not null || confirmingProfileDeletion)
                 {
                     CancelPatientAction();
-                    await InvokeAsync(StateHasChanged);
                     break;
                 }
                 if (showDependencyModal)
                 {
                     CloseDependencyModal();
-                    await InvokeAsync(StateHasChanged);
                     break;
                 }
                 if (showIdSuggestions || showPhoneSuggestions)
                 {
                     showIdSuggestions = false;
                     showPhoneSuggestions = false;
-                    await InvokeAsync(StateHasChanged);
                     break;
                 }
-                if (HasUnsavedInput()
-                    && !await JS.InvokeAsync<bool>("hpm.confirm", "Clear the form? The details you typed have not been saved and will be lost."))
+                await ClearAsync();
+                break;
+        }
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task HandleNewPatientModalShortcutAsync(string action)
+    {
+        if (newPatientModal is null || newPatientModal.IsBusy) return;
+        switch (action)
+        {
+            case "save":
+                await newPatientModal.SaveAsync();
+                break;
+            case "print":
+                if (newPatientModal.SavedPatient is not null && editor.ID > 0) showCardPreview = true;
+                break;
+            case "clear":
+                if (showCardPreview || showWristbandPreview)
                 {
+                    showCardPreview = false;
+                    showWristbandPreview = false;
                     break;
                 }
-                Reset();
-                focusAfterRenderId = "input-patient-id";
-                await InvokeAsync(StateHasChanged);
+                await newPatientModal.HandleEscapeAsync();
                 break;
         }
     }
@@ -1527,141 +1157,82 @@
         InvokeAsync(StateHasChanged);
     }
 
-    private void OnAgeChanged(string part, ChangeEventArgs e)
+    // ---------- New patient modal ----------
+
+    private async Task OpenNewPatientModalAsync(string? contact)
     {
-        var raw = e.Value?.ToString()?.Trim();
-        int? value = int.TryParse(raw, out var parsed) ? parsed : null;
-        switch (part)
+        if (showNewPatientModal) return;
+        if (!await ConfirmDiscardAsync()) return;
+        if (editor.ID > 0 && HasUnsavedChanges()) Reset();
+        showIdSuggestions = false;
+        showPhoneSuggestions = false;
+        newPatientInitialContact = contact;
+        showNewPatientModal = true;
+    }
+
+    private Task RegisterNotFoundAsync()
+    {
+        var term = notFoundTerm?.Trim() ?? string.Empty;
+        return OpenNewPatientModalAsync(LooksLikePhone(term) ? term : null);
+    }
+
+    private static bool LooksLikePhone(string term)
+    {
+        var digits = term.Count(char.IsDigit);
+        return digits >= 6 && term.All(c => char.IsDigit(c) || c is '+' or '-' or ' ');
+    }
+
+    // The new patient is loaded behind the modal so Print Card / Wristband / Edit Profile work at once.
+    private void OnNewPatientSaved(Registration patient)
+    {
+        Select(patient);
+        messageClass = "success";
+        message = $"Patient {patient.PatientID} registered ({patient.Name}).";
+    }
+
+    private void OnNewPatientEditProfile(Registration patient)
+    {
+        showNewPatientModal = false;
+        showCardPreview = false;
+        showWristbandPreview = false;
+        if (editor.ID != patient.ID) Select(patient);
+        messageClass = "success";
+        message = $"{patient.PatientID} · {patient.Name}";
+        focusAfterRenderId = "patient-name";
+    }
+
+    private void OnNewPatientRegisterAnother()
+    {
+        if (editor.ID > 0) ResetKeepingSelection();
+    }
+
+    private void CloseNewPatientModal()
+    {
+        var registered = newPatientModal?.SavedPatient is not null;
+        showNewPatientModal = false;
+        showCardPreview = false;
+        showWristbandPreview = false;
+        if (registered)
         {
-            case "years":
-                ageYears = value.HasValue ? Math.Clamp(value.Value, 0, 150) : null;
-                break;
-            case "months":
-                ageMonths = value.HasValue ? Math.Clamp(value.Value, 0, 11) : null;
-                break;
-            case "days":
-                ageDays = value.HasValue ? Math.Clamp(value.Value, 0, 30) : null;
-                break;
+            ResetKeepingSelection();
         }
-        // Registration has no Age column, so a typed age is kept as an approximate date of birth.
-        editor.DateOfBirth = DobFromTypedAge();
-        SyncDobFields(editor.DateOfBirth);
+        focusAfterRenderId = "input-patient-id";
     }
 
-    private bool HasTypedAge() => (ageYears ?? 0) > 0 || (ageMonths ?? 0) > 0 || (ageDays ?? 0) > 0;
-
-    private DateTime? DobFromTypedAge() => HasTypedAge()
-        ? DateTime.Today.AddYears(-(ageYears ?? 0)).AddMonths(-(ageMonths ?? 0)).AddDays(-(ageDays ?? 0))
-        : null;
-
-    private string FormSnapshot() => string.Join("\u001f",
-        editor.Name, editor.Contact, editor.Sex, editor.BloodGroup, editor.DateOfBirth?.ToString("yyyy-MM-dd"),
-        ageYears, ageMonths, ageDays, dobDayText, dobMonthText, dobYearText, editor.Weight, editor.Email, editor.FatherName, editor.MotherName,
-        editor.CareOf, editor.Occupation, editor.PresentVillage, editor.PresentPO, editor.PresentPS, editor.PresentDistrict,
-        editor.PermanentVillage, editor.PermanentPO, editor.PermanentPS, editor.PermanentDistrict, editor.PhotoData);
-
-    private bool HasUnsavedInput() => FormSnapshot() != cleanSnapshot;
-
-    private void OnSameAddressCheckboxChanged(ChangeEventArgs e)
+    // Clears the page but keeps the patient just registered selected for the other pages.
+    private void ResetKeepingSelection()
     {
-        sameAddress = (bool)(e.Value ?? false);
-        if (sameAddress)
-        {
-            editor.PermanentVillage = editor.PresentVillage;
-            editor.PermanentPO = editor.PresentPO;
-            editor.PermanentPS = editor.PresentPS;
-            editor.PermanentDistrict = editor.PresentDistrict;
-        }
+        var selected = editor.ID > 0 ? editor.PatientID : null;
+        Reset();
+        if (selected is not null) PatientSelection.Select(selected);
     }
 
-    public static string ToTitleCase(string? str)
-    {
-        if (string.IsNullOrWhiteSpace(str)) return str ?? string.Empty;
-        var chars = str.ToCharArray();
-        bool newWord = true;
-        for (int i = 0; i < chars.Length; i++)
-        {
-            if (char.IsWhiteSpace(chars[i]) || chars[i] == '-' || chars[i] == '.' || chars[i] == '/' || chars[i] == ',')
-            {
-                newWord = true;
-            }
-            else if (newWord && char.IsLetter(chars[i]))
-            {
-                chars[i] = char.ToUpper(chars[i]);
-                newWord = false;
-            }
-        }
-        return new string(chars);
-    }
-
-    private void OnPresentVillageInput(ChangeEventArgs e)
-    {
-        editor.PresentVillage = ToTitleCase(e.Value?.ToString());
-        if (sameAddress) editor.PermanentVillage = editor.PresentVillage;
-    }
-
-    private void OnPresentPOInput(ChangeEventArgs e)
-    {
-        editor.PresentPO = ToTitleCase(e.Value?.ToString());
-        if (sameAddress) editor.PermanentPO = editor.PresentPO;
-    }
-
-    private void OnPresentPSInput(ChangeEventArgs e)
-    {
-        editor.PresentPS = ToTitleCase(e.Value?.ToString());
-        if (sameAddress) editor.PermanentPS = editor.PresentPS;
-    }
-
-    private void OnPresentDistrictInput(ChangeEventArgs e)
-    {
-        editor.PresentDistrict = ToTitleCase(e.Value?.ToString());
-        if (sameAddress) editor.PermanentDistrict = editor.PresentDistrict;
-    }
-
-    private void OnPermanentVillageInput(ChangeEventArgs e)
-    {
-        editor.PermanentVillage = ToTitleCase(e.Value?.ToString());
-    }
-
-    private void OnPermanentPOInput(ChangeEventArgs e)
-    {
-        editor.PermanentPO = ToTitleCase(e.Value?.ToString());
-    }
-
-    private void OnPermanentPSInput(ChangeEventArgs e)
-    {
-        editor.PermanentPS = ToTitleCase(e.Value?.ToString());
-    }
-
-    private void OnPermanentDistrictInput(ChangeEventArgs e)
-    {
-        editor.PermanentDistrict = ToTitleCase(e.Value?.ToString());
-    }
-
-    private void CalculateAgeFromDob(DateTime? dob, bool syncFields = true)
-    {
-        if (syncFields) SyncDobFields(dob);
-        if (!dob.HasValue)
-        {
-            ageYears = null;
-            ageMonths = null;
-            ageDays = null;
-            return;
-        }
-        var today = DateTime.Today;
-        var d = dob.Value;
-        if (d > today) d = today;
-        
-        var (years, months, days) = PatientBirthDate.CalculateAge(d, today);
-
-        ageYears = years;
-        ageMonths = months;
-        ageDays = days;
-    }
+    // ---------- Search ----------
 
     private async Task OnIdInput(ChangeEventArgs e)
     {
         idInput = e.Value?.ToString() ?? string.Empty;
+        notFoundTerm = null;
         await FilterIdSuggestionsAsync();
     }
 
@@ -1741,6 +1312,7 @@
     private async Task OnPhoneInput(ChangeEventArgs e)
     {
         editor.Contact = e.Value?.ToString() ?? string.Empty;
+        notFoundTerm = null;
         await FilterPhoneSuggestionsAsync();
     }
 
@@ -1815,10 +1387,12 @@
         }
     }
 
-    private async Task SelectSuggestion(Registration p)
+    /// <param name="fromPhoneSearch">The contact box holds the search term, so it is not an unsaved edit.</param>
+    private async Task SelectSuggestion(Registration p, bool fromPhoneSearch)
     {
         showIdSuggestions = false;
         showPhoneSuggestions = false;
+        if (!await ConfirmDiscardAsync(fromPhoneSearch)) return;
         if (p.PhotoData is null && p.ID > 0)
         {
             try
@@ -1833,7 +1407,7 @@
         }
         Select(p);
         messageClass = "success";
-        message = $"Loaded patient {p.PatientID} - {p.Name}";
+        message = $"{p.PatientID} · {p.Name}";
     }
 
     private async Task HandleIdKeyDown(KeyboardEventArgs e)
@@ -1841,7 +1415,7 @@
         if (e.Key == "Tab")
         {
             showIdSuggestions = false;
-            if (e.ShiftKey)
+            if (e.ShiftKey && editor.ID > 0)
             {
                 await JS.InvokeVoidAsync("hpm.focusElementById", "btn-save-profile");
             }
@@ -1888,15 +1462,11 @@
     private async Task SearchByIdAsync()
     {
         showIdSuggestions = false;
+        notFoundTerm = null;
         if (string.IsNullOrWhiteSpace(idInput) || idInput.Trim().Equals("AUTO", StringComparison.OrdinalIgnoreCase))
         {
-            if (HasUnsavedInput())
-            {
-                messageClass = "info";
-                message = "Type a Patient ID to search. The form has unsaved details - press Esc if you want to clear it.";
-                return;
-            }
-            Reset();
+            messageClass = "info";
+            message = "Type a Patient ID or mobile number to search.";
             return;
         }
 
@@ -1910,7 +1480,7 @@
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
-            
+
             // 1. Direct index lookup on PatientID
             var patient = await db.Registrations.AsNoTracking()
                 .FirstOrDefaultAsync(x => x.PatientID == term);
@@ -1931,9 +1501,10 @@
 
             if (patient != null)
             {
+                if (!await ConfirmDiscardAsync()) return;
                 Select(patient);
                 messageClass = "success";
-                message = $"Loaded patient {patient.PatientID} - {patient.Name}";
+                message = $"{patient.PatientID} · {patient.Name}";
                 return;
             }
 
@@ -1954,7 +1525,7 @@
 
             if (matches.Count == 1)
             {
-                await SelectSuggestion(matches[0]);
+                await SelectSuggestion(matches[0], false);
             }
             else if (matches.Count > 1)
             {
@@ -1968,6 +1539,7 @@
             {
                 messageClass = "danger";
                 message = $"No patient record found for ID / mobile: '{term}'";
+                notFoundTerm = term;
             }
         }
         catch (Exception ex)
@@ -1980,6 +1552,7 @@
     private async Task SearchByPhoneAsync()
     {
         showPhoneSuggestions = false;
+        notFoundTerm = null;
         if (string.IsNullOrWhiteSpace(editor.Contact)) return;
         var phone = editor.Contact.Trim();
         try
@@ -2005,7 +1578,7 @@
 
             if (matches.Count == 1)
             {
-                await SelectSuggestion(matches[0]);
+                await SelectSuggestion(matches[0], true);
             }
             else if (matches.Count > 1)
             {
@@ -2014,12 +1587,15 @@
                 hasMorePhoneSuggestions = false;
                 showPhoneSuggestions = true;
                 messageClass = "info";
-                message = $"{matches.Count} patients use mobile '{phone}'. Pick the correct patient from the list, or keep typing to register a new one.";
+                message = $"{matches.Count} patients use mobile '{phone}'. Pick the correct patient from the list.";
             }
             else
             {
                 messageClass = "danger";
                 message = $"No patient found with mobile number '{phone}'";
+                // While a patient is loaded the contact box is also being edited, so only offer
+                // registration when the page is empty.
+                if (editor.ID <= 0) notFoundTerm = phone;
             }
         }
         catch (Exception ex)
@@ -2032,6 +1608,7 @@
     private void Select(Registration p)
     {
         PatientSelection.Select(p.PatientID);
+        notFoundTerm = null;
         editor = new Registration
         {
             ID = p.ID,
@@ -2059,192 +1636,55 @@
             EnteredBy = p.EnteredBy,
             TransDate = p.TransDate
         };
-        sameAddress = string.Equals(p.PresentVillage, p.PermanentVillage, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(p.PresentPO, p.PermanentPO, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(p.PresentPS, p.PermanentPS, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(p.PresentDistrict, p.PermanentDistrict, StringComparison.OrdinalIgnoreCase);
         idInput = p.PatientID;
-        CalculateAgeFromDob(editor.DateOfBirth);
-        if (sameAddress)
-        {
-            editor.PermanentVillage = editor.PresentVillage;
-            editor.PermanentPO = editor.PresentPO;
-            editor.PermanentPS = editor.PresentPS;
-            editor.PermanentDistrict = editor.PresentDistrict;
-        }
-        cleanSnapshot = FormSnapshot();
+        MarkClean();
     }
+
+    // ---------- Update ----------
 
     private Task IgnoreImplicitSubmit() => Task.CompletedTask;
 
-    private async Task SubmitAsync(EditContext formContext)
+    private async Task UpdateAsync(EditContext formContext)
     {
-        if (saving) return;
+        if (saving || editor.ID <= 0 || fields is null) return;
+        if (!HasUnsavedChanges())
+        {
+            messageClass = "info";
+            message = "Nothing has changed - there is nothing to update.";
+            return;
+        }
 
-        var problems = new List<string>();
-        if (string.IsNullOrWhiteSpace(editor.Name)) problems.Add("Enter the patient's name");
-        if (string.IsNullOrWhiteSpace(editor.Sex)) problems.Add("Select the patient's sex");
-        if (!editor.DateOfBirth.HasValue && !HasTypedAge()) problems.Add("Enter age or date of birth");
+        var problems = fields.ValidationProblems();
         if (problems.Count == 0 && !formContext.Validate())
         {
             problems.AddRange(formContext.GetValidationMessages().Distinct());
         }
-
         if (problems.Count > 0)
         {
             messageClass = "danger";
-            message = "Not saved: " + string.Join(" • ", problems) + ".";
+            message = "Not updated: " + string.Join(" • ", problems) + ".";
             return;
         }
 
-        await SaveAsync();
-    }
-
-    private async Task SaveAsync()
-    {
-        if (saving) return;
         saving = true;
         message = string.Empty;
-        var isNew = editor.ID <= 0;
         try
         {
-            editor.DateOfBirth ??= DobFromTypedAge();
-            if (!editor.DateOfBirth.HasValue)
-                throw new InvalidOperationException("Enter age or date of birth.");
-
-            editor.Name = ToTitleCase(editor.Name?.Trim());
-            editor.FatherName = ToTitleCase(editor.FatherName?.Trim());
-            editor.MotherName = ToTitleCase(editor.MotherName?.Trim());
-            editor.CareOf = ToTitleCase(editor.CareOf?.Trim());
-            editor.Occupation = ToTitleCase(editor.Occupation?.Trim());
-            editor.Email = editor.Email?.Trim().ToLowerInvariant();
-            editor.PresentVillage = ToTitleCase(editor.PresentVillage?.Trim());
-            editor.PresentPO = ToTitleCase(editor.PresentPO?.Trim());
-            editor.PresentPS = ToTitleCase(editor.PresentPS?.Trim());
-            editor.PresentDistrict = ToTitleCase(editor.PresentDistrict?.Trim());
-
-            if (sameAddress)
-            {
-                editor.PermanentVillage = editor.PresentVillage;
-                editor.PermanentPO = editor.PresentPO;
-                editor.PermanentPS = editor.PresentPS;
-                editor.PermanentDistrict = editor.PresentDistrict;
-            }
-            else
-            {
-                editor.PermanentVillage = ToTitleCase(editor.PermanentVillage?.Trim());
-                editor.PermanentPO = ToTitleCase(editor.PermanentPO?.Trim());
-                editor.PermanentPS = ToTitleCase(editor.PermanentPS?.Trim());
-                editor.PermanentDistrict = ToTitleCase(editor.PermanentDistrict?.Trim());
-            }
-
-            if (isNew)
-            {
-                await CreatePatientAsync();
-
-                // Start a fresh NEW form so the next patient can't overwrite this record.
-                var savedId = editor.PatientID;
-                var savedName = editor.Name;
-                Reset();
-                PatientSelection.Select(savedId); // keep the new patient selected for other pages (Reset clears it)
-                lastSavedPatientId = savedId;
-                focusAfterRenderId = "input-patient-id";
-                messageClass = "success";
-                message = $"Patient {savedId} saved ({savedName}). Form cleared for the next patient.";
-            }
-            else
-            {
-                await UpdatePatientAsync();
-                cleanSnapshot = FormSnapshot();
-                messageClass = "success";
-                message = $"Patient profile {editor.PatientID} updated successfully.";
-            }
+            fields.PrepareForSave();
+            await UpdatePatientAsync();
+            MarkClean();
+            messageClass = "success";
+            message = $"Patient profile {editor.PatientID} updated successfully.";
         }
         catch (Exception ex)
         {
             messageClass = "danger";
-            message = $"Could not save patient: {ex.GetBaseException().Message}";
+            message = $"Could not update patient: {ex.GetBaseException().Message}";
         }
         finally
         {
             saving = false;
         }
-    }
-
-    private async Task CreatePatientAsync()
-    {
-        await using var strategyDb = await DbFactory.CreateDbContextAsync();
-        var strategy = strategyDb.Database.CreateExecutionStrategy();
-        Registration? created = null;
-
-        await strategy.ExecuteAsync(async () =>
-        {
-            await using var db = await DbFactory.CreateDbContextAsync();
-            await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
-
-            await SqlServerConcurrency.AcquireTransactionLockAsync(db, "HPM:PatientID");
-            var todayPrefix = $"P{DateTime.Today:yyMMdd}";
-            var maxExistingToday = await db.Registrations
-                .Where(x => x.PatientID.StartsWith(todayPrefix))
-                .OrderByDescending(x => x.PatientID)
-                .Select(x => x.PatientID)
-                .FirstOrDefaultAsync();
-
-            var nextSeq = 1;
-            if (!string.IsNullOrWhiteSpace(maxExistingToday) && maxExistingToday.Length >= 11)
-            {
-                var seqPart = maxExistingToday.Substring(7);
-                if (int.TryParse(seqPart, out var parsedSeq))
-                {
-                    nextSeq = parsedSeq + 1;
-                }
-            }
-
-            var generatedPatientId = $"{todayPrefix}{nextSeq:0000}";
-            if (generatedPatientId.Length > 11)
-                throw new InvalidOperationException("Patient number capacity has been reached for the current format.");
-
-            var entity = new Registration
-            {
-                PatientID = generatedPatientId,
-                Name = editor.Name?.Trim() ?? string.Empty,
-                DateOfBirth = editor.DateOfBirth,
-                Sex = editor.Sex,
-                BloodGroup = editor.BloodGroup,
-                Weight = editor.Weight?.Trim(),
-                PhotoData = editor.PhotoData,
-                FatherName = editor.FatherName,
-                MotherName = editor.MotherName,
-                CareOf = editor.CareOf,
-                PresentVillage = editor.PresentVillage,
-                PresentPO = editor.PresentPO,
-                PresentPS = editor.PresentPS,
-                PresentDistrict = editor.PresentDistrict,
-                PermanentVillage = editor.PermanentVillage,
-                PermanentPO = editor.PermanentPO,
-                PermanentPS = editor.PermanentPS,
-                PermanentDistrict = editor.PermanentDistrict,
-                Contact = editor.Contact,
-                Email = editor.Email,
-                Occupation = editor.Occupation,
-                EnteredBy = editor.EnteredBy <= 0 ? 1 : editor.EnteredBy,
-                TransDate = DateTime.Now
-            };
-
-            db.Registrations.Add(entity);
-            await db.SaveChangesAsync();
-            await transaction.CommitAsync();
-            created = entity;
-        });
-
-        if (created is null)
-            throw new InvalidOperationException("Patient profile could not be created.");
-
-        editor.ID = created.ID;
-        editor.PatientID = created.PatientID;
-        editor.TransDate = created.TransDate;
-        idInput = created.PatientID;
-        PatientSelection.Select(created.PatientID);
     }
 
     private async Task UpdatePatientAsync()
@@ -2282,106 +1722,34 @@
         PatientSelection.Select(entity.PatientID);
     }
 
+    // ---------- Clear ----------
+
+    private async Task ClearAsync()
+    {
+        if (!await ConfirmDiscardAsync()) return;
+        Reset();
+        focusAfterRenderId = "input-patient-id";
+    }
+
     private void Reset()
     {
         PatientSelection.Clear();
         editor = NewPatient();
         idInput = string.Empty;
-        sameAddress = true;
+        notFoundTerm = null;
         showIdSuggestions = false;
         showPhoneSuggestions = false;
         showCardPreview = false;
         showWristbandPreview = false;
-        CalculateAgeFromDob(editor.DateOfBirth);
+        showPrintMenu = false;
         message = string.Empty;
-        lastSavedPatientId = null;
-        cleanSnapshot = FormSnapshot();
-    }
-
-    private async Task OpenLastSavedCardAsync()
-    {
-        if (string.IsNullOrWhiteSpace(lastSavedPatientId)) return;
-        if (HasUnsavedInput()
-            && !await JS.InvokeAsync<bool>("hpm.confirm", "Open the card of the last saved patient? The details you typed for the new patient will be lost."))
-        {
-            return;
-        }
-
-        try
-        {
-            var patientId = lastSavedPatientId;
-            await using var db = await DbFactory.CreateDbContextAsync();
-            var patient = await db.Registrations.AsNoTracking().FirstOrDefaultAsync(x => x.PatientID == patientId);
-            if (patient is null)
-            {
-                messageClass = "danger";
-                message = $"Patient {patientId} was not found.";
-                return;
-            }
-            Select(patient);
-            messageClass = "success";
-            message = $"Loaded patient {patient.PatientID} - {patient.Name}";
-            showCardPreview = true;
-        }
-        catch (Exception ex)
-        {
-            messageClass = "danger";
-            message = $"Could not open patient card: {ex.GetBaseException().Message}";
-        }
+        MarkClean();
     }
 
     private static Registration NewPatient() => new() { PatientID = "AUTO", DateOfBirth = null, TransDate = DateTime.Now };
 
-    private void SelectSex(string sex)
-    {
-        editor.Sex = sex;
-    }
+    // ---------- Print ----------
 
-    private void HandleSexKeyDown(KeyboardEventArgs e, string currentSex)
-    {
-        var keys = sexOptions.Select(x => x.Key).ToArray();
-        int currentIndex = Array.IndexOf(keys, currentSex);
-        if (e.Key == "ArrowRight" || e.Key == "ArrowDown")
-        {
-            int nextIndex = (currentIndex >= 0) ? (currentIndex + 1) % keys.Length : 0;
-            editor.Sex = keys[nextIndex];
-        }
-        else if (e.Key == "ArrowLeft" || e.Key == "ArrowUp")
-        {
-            int prevIndex = (currentIndex >= 0) ? (currentIndex - 1 + keys.Length) % keys.Length : keys.Length - 1;
-            editor.Sex = keys[prevIndex];
-        }
-    }
-
-    private void SelectBloodGroup(string bg)
-    {
-        if (string.Equals(editor.BloodGroup, bg, StringComparison.OrdinalIgnoreCase))
-        {
-            editor.BloodGroup = null;
-        }
-        else
-        {
-            editor.BloodGroup = bg;
-        }
-    }
-
-    private void HandleBloodGroupKeyDown(KeyboardEventArgs e, string currentBg)
-    {
-        int currentIndex = Array.IndexOf(bloodGroups, currentBg);
-        if (e.Key == "ArrowRight" || e.Key == "ArrowDown")
-        {
-            int nextIndex = (currentIndex >= 0) ? (currentIndex + 1) % bloodGroups.Length : 0;
-            editor.BloodGroup = bloodGroups[nextIndex];
-        }
-        else if (e.Key == "ArrowLeft" || e.Key == "ArrowUp")
-        {
-            int prevIndex = (currentIndex >= 0) ? (currentIndex - 1 + bloodGroups.Length) % bloodGroups.Length : bloodGroups.Length - 1;
-            editor.BloodGroup = bloodGroups[prevIndex];
-        }
-    }
-    private Task PrintAsync() => patientPrintLayout == "POS"
-        ? JS.InvokeVoidAsync("hpm.printElement", "patient-thermal-print", $"Patient Registration - {editor.PatientID}").AsTask()
-        : JS.InvokeVoidAsync("hpm.printPatientCard", "patient-print", $"Patient Card - {editor.PatientID}").AsTask();
     private Task PrintCardAsync() => patientPrintLayout == "POS"
         ? JS.InvokeVoidAsync("hpm.printElement", "patient-thermal-print", $"Patient Registration - {editor.PatientID}").AsTask()
         : JS.InvokeVoidAsync("hpm.printPatientCard", "patient-preview-card", $"Patient Card - {editor.PatientID}").AsTask();
@@ -2390,6 +1758,8 @@
     private Task PrintWristbandAsync() => JS.InvokeVoidAsync("hpm.printPatientWristband", "patient-wristband-preview-box", $"Wristband - {editor.PatientID}").AsTask();
     private Task DownloadWristbandPngAsync() => JS.InvokeVoidAsync("hpm.downloadPatientWristbandPng", "patient-wristband-preview-box", $"Wristband_{editor.PatientID}").AsTask();
     private Task DownloadWristbandPdfAsync() => JS.InvokeVoidAsync("hpm.downloadPatientWristbandPdf", "patient-wristband-preview-box", $"Wristband_{editor.PatientID}").AsTask();
+
+    // ---------- Delete ----------
 
     private async Task DeleteAsync()
     {
@@ -2404,6 +1774,7 @@
             return;
         }
 
+        // No dependent records (usually a profile created by mistake): straight to the password confirmation.
         RequestPatientProfileDeletion();
     }
 
@@ -2413,7 +1784,26 @@
         pendingDependency = null;
         actionDialogReason = string.Empty;
         actionDialogError = string.Empty;
+        deletePassword = string.Empty;
         confirmingProfileDeletion = true;
+        focusAfterRenderId = "patient-delete-password";
+    }
+
+    private async Task<bool> VerifyCurrentUserPasswordAsync(string password)
+    {
+        var auth = await AuthStateProvider.GetAuthenticationStateAsync();
+        var appUser = await UserManager.GetUserAsync(auth.User);
+        if (appUser is null)
+        {
+            actionDialogError = "Unable to identify the logged-in user.";
+            return false;
+        }
+        if (!await UserManager.CheckPasswordAsync(appUser, password))
+        {
+            actionDialogError = "Incorrect password. The patient profile was not deleted.";
+            return false;
+        }
+        return true;
     }
 
     private async Task DeletePatientProfileConfirmedAsync()
@@ -2427,6 +1817,7 @@
             dependencyMessage = "New dependent records were found. Delete every listed record before deleting the patient profile.";
             showDependencyModal = true;
             confirmingProfileDeletion = false;
+            deletePassword = string.Empty;
             return;
         }
 
@@ -2438,11 +1829,14 @@
             await db.SaveChangesAsync();
         }
 
+        var deletedId = editor.PatientID;
         showDependencyModal = false;
         confirmingProfileDeletion = false;
+        deletePassword = string.Empty;
         Reset();
         messageClass = "success";
-        message = "Patient profile deleted.";
+        message = $"Patient profile {deletedId} deleted.";
+        focusAfterRenderId = "input-patient-id";
     }
 
     private async Task LoadPatientDependenciesAsync()
@@ -2528,10 +1922,17 @@
     {
         if (confirmingProfileDeletion)
         {
+            if (deletingDependency || string.IsNullOrEmpty(deletePassword)) return;
             deletingDependency = true;
             actionDialogError = string.Empty;
             try
             {
+                if (!await VerifyCurrentUserPasswordAsync(deletePassword))
+                {
+                    deletePassword = string.Empty;
+                    focusAfterRenderId = "patient-delete-password";
+                    return;
+                }
                 await DeletePatientProfileConfirmedAsync();
             }
             catch (Exception ex)
@@ -2625,6 +2026,12 @@
         confirmingProfileDeletion = false;
         actionDialogReason = string.Empty;
         actionDialogError = string.Empty;
+        deletePassword = string.Empty;
+    }
+
+    private async Task HandleDeletePasswordKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !string.IsNullOrEmpty(deletePassword)) await ConfirmPatientActionAsync();
     }
 
     private static async Task RemoveAsync<TEntity, TKey>(DbSet<TEntity> set, TKey id) where TEntity : class
@@ -2732,11 +2139,6 @@
     public async ValueTask DisposeAsync()
     {
         I18n.OnLanguageChanged -= HandleLanguageChanged;
-        try
-        {
-            await JS.InvokeVoidAsync("hpm.stopWebcam", "patient-webcam-preview");
-        }
-        catch { }
         if (shortcutReference != null)
         {
             try
@@ -2751,9 +2153,6 @@
             shortcutReference = null;
         }
     }
-
-    private sealed record WebcamResult(bool Success, string? Error);
-    private sealed record WebcamCaptureResult(bool Success, string? DataUrl, string? Error);
 
     private sealed record PatientDependencyItem(
         string Type,
