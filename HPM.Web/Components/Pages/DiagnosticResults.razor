@@ -288,8 +288,16 @@
                                                                class="classic-input bold-number"
                                                                value="@row.ResultValue"
                                                                @oninput="(e) => OnResultValueInput(row, e.Value?.ToString())"
-                                                               style="height:28px !important; padding:2px 8px !important;"
+                                                               style="height:28px !important; padding:2px 8px !important;@(row.IsEditedFromMachine ? " border-color:#d97706 !important; background:#fffbeb !important;" : "")"
+                                                               title="@(row.IsEditedFromMachine ? I18n.T("Edited — the report prints this value. The machine value is kept.") : null)"
                                                                placeholder="@I18n.T("Enter result")" />
+                                                        @if (row.IsEditedFromMachine)
+                                                        {
+                                                            <div class="results-machine-original" style="display:flex; align-items:center; gap:6px; margin-top:3px; font-size:10.5px; color:#92400e;">
+                                                                <span>@I18n.T("Machine"): <b>@row.MachineValue</b></span>
+                                                                <button type="button" class="tickets-icon-action" style="height:20px; padding:0 6px; font-size:10.5px;" @onclick="() => RestoreMachineValue(row)" title="@I18n.T("Restore the machine value")">@I18n.T("Restore")</button>
+                                                            </div>
+                                                        }
                                                     }
                                                 </td>
                                                 @if (!IsImagingMode)
@@ -1198,17 +1206,11 @@
     private bool isAutoSaving;
     private DateTime? lastDraftSavedAt;
     private string draftSnapshot = "";
-    // Analyzer values only (no method note, verifier or typed extras): these must never change by hand.
-    private string machineSnapshot = "";
     private HashSet<string> manualExtraNames = new(StringComparer.OrdinalIgnoreCase);
     private bool IsManualExtra(LabTestResult row) => row.SpecimenID == null && manualExtraNames.Contains(row.ParameterName?.Trim() ?? "");
-    private string BuildMachineSnapshot() => JsonSerializer.Serialize(new
-    {
-        SampleType = currentSampleType,
-        Rows = currentTestResults.Where(x => !IsManualExtra(x)).Select(x => new { x.ParameterName, x.ResultValue, x.Unit, x.ReferenceRange, x.Flag, x.Interpretation })
-    });
     private string currentUserDisplayName = "Lab Technician";
     private string checkedByTechnologist = "";
+    private string defaultTechnologist = "";
 
     private List<Service> services = [];
     private Dictionary<int, ServiceCategory> categories = [];
@@ -1292,7 +1294,8 @@
             var currentUser = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == uid);
             if (currentUser is not null) currentUserDisplayName = currentUser.GetEffectiveName();
         }
-        checkedByTechnologist = isPureLabTech ? currentUserDisplayName : "";
+        defaultTechnologist = isPureLabTech ? currentUserDisplayName : "";
+        checkedByTechnologist = defaultTechnologist;
         doctors = await db.Doctors.AsNoTracking().Where(x => x.Name != null).ToListAsync();
         labConsultants = await db.LabConsultants.AsNoTracking().Where(x => x.Is_Active).OrderBy(x => x.Name).ToListAsync();
         await LoadAnalyzerNotePresetsAsync();
@@ -1797,6 +1800,9 @@
         {
             currentSampleType = IsImagingMode ? "Digital Film" : "Blood";
         }
+        // The saved technologist for this test wins; otherwise keep the name already typed for this bill.
+        if (!string.IsNullOrWhiteSpace(currentSample?.Technologist)) checkedByTechnologist = currentSample.Technologist;
+        else if (string.IsNullOrWhiteSpace(checkedByTechnologist)) checkedByTechnologist = defaultTechnologist;
         if (currentSample != null && !string.IsNullOrWhiteSpace(currentSample.Remarks))
         {
             analyzerMethodNote = currentSample.Remarks;
@@ -1880,7 +1886,7 @@
             Flag = x.Flag,
             ResultValue = x.ResultValue
         }).ToList();
-        draftSnapshot = BuildDraftSnapshot(); machineSnapshot = BuildMachineSnapshot();
+        draftSnapshot = BuildDraftSnapshot();
     }
 
     private string BuildDraftSnapshot() => JsonSerializer.Serialize(new
@@ -1889,6 +1895,7 @@
         TestId = activeTestId,
         SampleType = currentSampleType,
         MethodNote = analyzerMethodNote,
+        Technologist = checkedByTechnologist,
         DoctorId = selectedDoctorId,
         Verified = isVerified,
         Rows = currentTestResults.Select(x => new
@@ -1905,8 +1912,8 @@
     private async Task<bool> AutoSaveDraftAsync()
     {
         if (selectedMemo == null || activeTestId <= 0 || BuildDraftSnapshot() == draftSnapshot) return true;
-        if (ActiveTestHasMachineResults && machineSnapshot == BuildMachineSnapshot())
-            return await SaveReportExtrasAsync();
+        if (ActiveTestHasAnalyzerValues)
+            return await SaveMachineEditsAsync();
 
         isAutoSaving = true;
         try
@@ -2471,8 +2478,14 @@
                 var now = DateTime.Now;
                 foreach (var r in validRows)
                 {
+                    var original = existing.FirstOrDefault(x => x.MachineValue != null && string.Equals(x.ParameterName.Trim(), r.ParameterName.Trim(), StringComparison.OrdinalIgnoreCase));
+                    var edited = original != null && !string.Equals(original.MachineValue!.Trim(), (r.ResultValue ?? "").Trim(), StringComparison.Ordinal);
                     db.LabTestResults.Add(new LabTestResult
                     {
+                        MachineValue = original?.MachineValue,
+                        MachineFlag = original?.MachineFlag,
+                        EditedBy = edited ? (original!.EditedBy ?? CurrentUserId(principal)) : null,
+                        EditedAt = edited ? (original!.EditedAt ?? now) : null,
                         MemoID = selectedMemo.ID,
                         ServiceID = activeTestId,
                         ParameterName = r.ParameterName.Trim(),
@@ -2500,6 +2513,7 @@
                     {
                         sample.SpecimenType = currentSampleType;
                     }
+                    sample.Technologist = CleanTechnologist();
                     if (!IsImagingMode && !string.IsNullOrWhiteSpace(analyzerMethodNote))
                     {
                         var trimmedNote = analyzerMethodNote.Trim();
@@ -2529,7 +2543,7 @@
             await using var dbQuery = await DbFactory.CreateDbContextAsync();
             allResults = await dbQuery.LabTestResults.AsNoTracking().Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
             currentTestResults = allResults.Where(r => r.ServiceID == activeTestId).ToList();
-            draftSnapshot = BuildDraftSnapshot(); machineSnapshot = BuildMachineSnapshot();
+            draftSnapshot = BuildDraftSnapshot();
             await LoadRecentOrdersAsync(dbQuery);
             return true;
         }
@@ -2593,24 +2607,27 @@
             error = I18n.IsBangla ? "রিপোর্ট প্রকাশের আগে Pathologist নির্বাচন করুন।" : "Select the pathologist before publishing this report.";
             target = "publish-verifier";
         }
-        else if (machineSnapshot != BuildMachineSnapshot())
-        {
-            error = "Machine result values are preserved. Restore unsaved result changes before publishing.";
-            target = "publish-parameters";
-        }
         if (error == null)
         {
+            // Analyzer tests: edits are saved beside the preserved machine value. Typed tests (e.g. ACR) are saved normally.
+            var saved = ActiveTestHasAnalyzerValues ? await SaveMachineEditsAsync() : await SaveResultsCoreAsync(showSuccess: false);
+            if (!saved)
+            {
+                publishFailureVisible = true;
+                await InvokeAsync(StateHasChanged);
+                await JS.InvokeVoidAsync("hpm.revealDependency", ActiveTestHasAnalyzerValues ? "publish-parameters" : publishDependencyTarget);
+                return;
+            }
             try
             {
                 var services = orderItems.Select(x => x.TestID).Distinct().ToArray();
                 var uid = int.Parse(principal.FindFirstValue(ClaimTypes.NameIdentifier)!);
-                if (!await SaveReportExtrasAsync()) return;
                 await new LabReportReleaseService(DbFactory).VerifyAsync(selectedMemo!.ID, services, selectedDoctorId, uid, administrator);
                 await using var db = await DbFactory.CreateDbContextAsync();
                 allResults = await db.LabTestResults.AsNoTracking().Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
                 currentTestResults = allResults.Where(x => x.ServiceID == activeTestId).ToList();
                 isVerified = currentTestResults.Count > 0 && currentTestResults.All(x => x.IsVerified);
-                draftSnapshot = BuildDraftSnapshot(); machineSnapshot = BuildMachineSnapshot();
+                draftSnapshot = BuildDraftSnapshot();
                 showResultEntryModal = false;
                 showReportPreview = false;
                 showMachineReportPreview = true;
@@ -2626,6 +2643,111 @@
     }
 
     private bool ActiveTestHasMachineResults => !IsImagingMode && allResults.Any(x => x.ServiceID == activeTestId && x.SpecimenID != null);
+    // True when the active test has values delivered by an analyzer (their original is kept in MachineValue).
+    private bool ActiveTestHasAnalyzerValues => !IsImagingMode && allResults.Any(x => x.ServiceID == activeTestId && x.MachineValue != null);
+    private static int? CurrentUserId(ClaimsPrincipal principal) => int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
+    private string? CleanTechnologist()
+    {
+        var name = checkedByTechnologist.Trim();
+        return name.Length == 0 ? null : name.Length > 100 ? name[..100] : name;
+    }
+
+    private void RestoreMachineValue(LabTestResult row)
+    {
+        if (row.MachineValue == null) return;
+        row.ResultValue = row.MachineValue;
+        if (!string.IsNullOrWhiteSpace(row.MachineFlag)) row.Flag = row.MachineFlag; else AutoEvaluateFlag(row);
+    }
+
+    // Saves typed values on a test whose results came from the analyzer. The analyzer's own value stays in MachineValue;
+    // ResultValue/Flag (what the report prints) take the edited value, with who edited it and when.
+    private async Task<bool> SaveMachineEditsAsync()
+    {
+        if (selectedMemo == null || activeTestId <= 0) return true;
+        var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        var canVerifyNow = isAdministrator || (principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue);
+        if (!isAdministrator && currentDoctorProfileId.HasValue) selectedDoctorId = currentDoctorProfileId.Value;
+        var userId = CurrentUserId(principal);
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var stored = await db.LabTestResults.Where(x => x.MemoID == selectedMemo.ID && x.ServiceID == activeTestId).ToListAsync();
+            var tubeRow = stored.FirstOrDefault(x => x.MachineValue != null) ?? stored.FirstOrDefault(x => x.SpecimenID != null);
+            var parameters = await db.LabTestParameters.Where(x => x.ServiceID == activeTestId).ToListAsync();
+            var now = DateTime.Now;
+            var saved = new List<(LabTestResult Row, LabTestResult Target)>();
+            foreach (var row in currentTestResults.Where(x => !IsManualExtra(x) && !IsGroupHeaderRow(x) && !string.IsNullOrWhiteSpace(x.ParameterName)))
+            {
+                var value = row.ResultValue?.Trim() ?? "";
+                var flag = string.IsNullOrWhiteSpace(row.Flag) ? "Normal" : row.Flag;
+                var target = row.ID > 0 ? stored.FirstOrDefault(x => x.ID == row.ID) : null;
+                if (target == null)
+                {
+                    // A parameter the analyzer did not send, typed by hand: store it on the same tube/order occurrence.
+                    if (value.Length == 0 || tubeRow == null) continue;
+                    var parameter = parameters.FirstOrDefault(x => x.ID == row.ParameterID)
+                        ?? parameters.FirstOrDefault(x => string.Equals(x.ParameterName.Trim(), row.ParameterName.Trim(), StringComparison.OrdinalIgnoreCase));
+                    target = new LabTestResult
+                    {
+                        MemoID = selectedMemo.ID, ServiceID = activeTestId, ParameterID = parameter?.ID, ParameterName = row.ParameterName.Trim(),
+                        SpecimenID = tubeRow.SpecimenID, MemoItemID = tubeRow.MemoItemID, Occurrence = tubeRow.Occurrence,
+                        Unit = parameter?.Unit ?? row.Unit, ReferenceRange = parameter?.ReferenceRange ?? row.ReferenceRange, Status = "Active",
+                        IsVerified = stored.Count > 0 && stored.All(x => x.IsVerified), ReportedBy = tubeRow.ReportedBy, ReportedAt = tubeRow.ReportedAt
+                    };
+                    db.LabTestResults.Add(target);
+                }
+                else if (string.Equals(target.ResultValue?.Trim() ?? "", value, StringComparison.Ordinal) && string.Equals(target.Flag ?? "Normal", flag, StringComparison.Ordinal))
+                    continue;
+
+                if (target.ID > 0 && target.IsVerified)
+                {
+                    // Changing a signed value is an amendment: only a doctor/administrator may do it, and it is re-signed.
+                    if (!canVerifyNow)
+                    {
+                        publishDependencyTarget = "department";
+                        Fail(I18n.IsBangla ? "এই রিপোর্ট ইতিমধ্যে সত্যায়িত। মান বদলাতে Doctor বা Administrator লাগবে।" : "This report is already verified. A doctor or administrator must amend its values.");
+                        return false;
+                    }
+                    if (!isAdministrator && target.ReportedBy != currentDoctorProfileId)
+                    {
+                        Fail(I18n.IsBangla ? "অন্য ডাক্তারের সত্যায়িত রিপোর্ট বদলাতে Administrator লাগবে।" : "A report verified by another doctor requires an administrator's amendment.");
+                        return false;
+                    }
+                    if (isVerified && selectedDoctorId != 0) { target.ReportedBy = selectedDoctorId; target.ReportedAt = now; }
+                    else { target.IsVerified = false; target.ReportedAt = null; }
+                }
+
+                target.ResultValue = value;
+                if (target.MachineValue != null && string.Equals(target.MachineValue.Trim(), value, StringComparison.Ordinal))
+                {
+                    target.Flag = string.IsNullOrWhiteSpace(target.MachineFlag) ? flag : target.MachineFlag;
+                    target.EditedBy = null; target.EditedAt = null;
+                }
+                else
+                {
+                    target.Flag = flag;
+                    if (target.MachineValue != null) { target.EditedBy = userId; target.EditedAt = now; }
+                }
+                saved.Add((row, target));
+            }
+            if (saved.Count > 0)
+            {
+                await db.SaveChangesAsync();
+                foreach (var (row, target) in saved)
+                {
+                    row.ID = target.ID; row.ParameterID = target.ParameterID; row.SpecimenID = target.SpecimenID; row.MemoItemID = target.MemoItemID; row.Occurrence = target.Occurrence;
+                    row.ResultValue = target.ResultValue; row.Flag = target.Flag; row.EditedBy = target.EditedBy; row.EditedAt = target.EditedAt;
+                    row.IsVerified = target.IsVerified; row.ReportedBy = target.ReportedBy; row.ReportedAt = target.ReportedAt;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Fail((I18n.IsBangla ? "এডিট করা মান সংরক্ষণ করা যায়নি: " : "Could not save the edited values: ") + ex.GetBaseException().Message);
+            return false;
+        }
+        return await SaveReportExtrasAsync();
+    }
 
     // Saves the method note and typed extras (ESR, Blood Film) of the active test; analyzer values are never rewritten here.
     private async Task<bool> SaveReportExtrasAsync()
@@ -2639,6 +2761,7 @@
             {
                 var trimmed = analyzerMethodNote.Trim();
                 sample.Remarks = trimmed.Length == 0 ? null : trimmed.Length > 200 ? trimmed[..200] : trimmed;
+                sample.Technologist = CleanTechnologist();
             }
             var stored = await db.LabTestResults.Where(x => x.MemoID == selectedMemo.ID && x.ServiceID == activeTestId).ToListAsync();
             var machineRows = stored.Where(x => x.SpecimenID != null).ToList();
@@ -2670,7 +2793,7 @@
             {
                 selectedDoctorId = original.RootElement.GetProperty("DoctorId").GetInt32();
                 isVerified = original.RootElement.GetProperty("Verified").GetBoolean();
-                draftSnapshot = BuildDraftSnapshot(); machineSnapshot = BuildMachineSnapshot();
+                draftSnapshot = BuildDraftSnapshot();
             }
             finally { selectedDoctorId = doctor; isVerified = verifiedTick; }
             lastDraftSavedAt = DateTime.Now;
@@ -2890,7 +3013,7 @@
         selectedNotePresetId = "";
         showResultEntryModal = false;
         showReportPreview = false;
-        draftSnapshot = ""; machineSnapshot = "";
+        draftSnapshot = "";
         lastDraftSavedAt = null;
         message = "";
     }
