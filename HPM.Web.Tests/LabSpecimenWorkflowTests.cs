@@ -35,7 +35,9 @@ public sealed class LabSpecimenWorkflowTests
         Assert.False((bool)type.GetField("showReportPreview", flags)!.GetValue(view)!);
         var after = await db.LabTestResults.AsNoTracking().OrderBy(x => x.ID).ToListAsync();
         Assert.Equal(before.Select(x => (x.ID, x.ParameterID, x.SpecimenID, x.ResultValue, x.Unit)), after.Select(x => (x.ID, x.ParameterID, x.SpecimenID, x.ResultValue, x.Unit)));
-        Assert.All(after, x => { Assert.True(x.IsVerified); Assert.Equal(5, x.ReportedBy); Assert.NotNull(x.ReportedAt); });
+        // Only the test open in the editor is published; the bill's other test stays a draft.
+        Assert.All(after.Where(x => x.ServiceID == 41), x => { Assert.True(x.IsVerified); Assert.Equal(5, x.ReportedBy); Assert.NotNull(x.ReportedAt); });
+        Assert.All(after.Where(x => x.ServiceID != 41), x => Assert.False(x.IsVerified));
     }
 
     [Fact]
@@ -298,6 +300,9 @@ public sealed class LabSpecimenWorkflowTests
     internal sealed class Factory : IDbContextFactory<HpmDbContext>
     {
         private readonly string name = Guid.NewGuid().ToString();
-        public HpmDbContext CreateDbContext() => new(new DbContextOptionsBuilder<HpmDbContext>().UseInMemoryDatabase(name).ConfigureWarnings(x => x.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Options);
+        public string Name => name;
+        // Shared root so a context built with other options (e.g. an interceptor) sees the same data.
+        public static readonly Microsoft.EntityFrameworkCore.Storage.InMemoryDatabaseRoot Root = new();
+        public HpmDbContext CreateDbContext() => new(new DbContextOptionsBuilder<HpmDbContext>().UseInMemoryDatabase(name, Root).ConfigureWarnings(x => x.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Options);
     }
 }

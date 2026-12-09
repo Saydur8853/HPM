@@ -1844,6 +1844,10 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         history.HasOne<LabSpecimen>().WithMany().HasForeignKey(x => x.SpecimenID).OnDelete(DeleteBehavior.Restrict);
         var department = b.Entity<LabReportSetting>();
         department.ToTable("Lab_Report_Setting"); department.HasKey(x => x.ServiceID);
+        department.Property(x => x.LayoutStatus).HasColumnName("Layout_Status").HasMaxLength(20);
+        department.Property(x => x.LayoutNote).HasColumnName("Layout_Note").HasMaxLength(300);
+        department.Property(x => x.LayoutReviewedBy).HasColumnName("Layout_Reviewed_By");
+        department.Property(x => x.LayoutReviewedAt).HasColumnName("Layout_Reviewed_At").HasColumnType("datetime");
         department.HasOne<Service>().WithMany().HasForeignKey(x => x.ServiceID).OnDelete(DeleteBehavior.Restrict);
         b.Entity<LabTestResult>().HasIndex(x => x.SpecimenID);
     }

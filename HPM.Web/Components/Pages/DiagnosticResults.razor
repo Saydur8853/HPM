@@ -665,7 +665,7 @@
                 </div>
             </div>
             <div class="tickets-modal-body" style="overflow:auto;background:#f1f5f9;padding:16px;">
-                <LabDepartmentReports @key="selectedMemo.ID" PreviewBillId="selectedMemo.ID" Embedded="true" FinalPreview="true" UsePreprintedPad="usePreprintedPad" PadHeaderGapCm="padHeaderGapCm" PadFooterGapCm="padFooterGapCm" TechnologistName="@GetTechnicianName()" MethodNote="@analyzerMethodNote" @ref="machineReportPreview" />
+                <LabDepartmentReports @key="(selectedMemo.ID, activeTestId)" PreviewBillId="selectedMemo.ID" PreviewServiceIds="new[] { activeTestId }" Embedded="true" FinalPreview="true" UsePreprintedPad="usePreprintedPad" PadHeaderGapCm="padHeaderGapCm" PadFooterGapCm="padFooterGapCm" TechnologistName="@GetTechnicianName()" MethodNote="@analyzerMethodNote" @ref="machineReportPreview" />
             </div>
         </div>
     </div>
@@ -1172,6 +1172,7 @@
 }
 
 @code {
+    [Inject] private LabCatalogService? LabCatalog { get; set; }
     [SupplyParameterFromQuery] public long? memoId { get; set; }
     [SupplyParameterFromQuery] public string? patientId { get; set; }
 
@@ -1818,6 +1819,9 @@
             .Where(x => x.ServiceID == testId)
             .OrderBy(x => x.SortOrder)
             .ToListAsync();
+        // No layout in the database: restore it from the JSON catalog (App_Data/lab-report-parameters.json) if one is saved there.
+        if (templates.Count == 0 && !IsImagingMode && LabCatalog != null && await LabCatalog.RestoreMissingAsync(db, testId) > 0)
+            templates = await db.LabTestParameters.AsNoTracking().Where(x => x.ServiceID == testId).OrderBy(x => x.SortOrder).ToListAsync();
 
         manualExtraNames.Clear();
         if (currentTestResults.Count == 0)
@@ -1826,7 +1830,8 @@
             {
                 currentTestResults = templates.Select(t =>
                 {
-                    var isGroupHead = t.IsHeading || (templates.Count > 1 && string.IsNullOrWhiteSpace(t.Unit) && string.IsNullOrWhiteSpace(t.ReferenceRange));
+                    // Only rows marked as section headings in Test setup are headings; text rows (Comment, Organism, Gram stain) take a result.
+                    var isGroupHead = t.IsHeading;
                     return new LabTestResult
                     {
                         MemoID = selectedMemo?.ID ?? 0,
@@ -2063,12 +2068,15 @@
             .Where(x => x.ServiceID == activeTestId)
             .OrderBy(x => x.SortOrder)
             .ToListAsync();
+        // No layout in the database: restore it from the JSON catalog (App_Data/lab-report-parameters.json) if one is saved there.
+        if (templates.Count == 0 && !IsImagingMode && LabCatalog != null && await LabCatalog.RestoreMissingAsync(db, activeTestId) > 0)
+            templates = await db.LabTestParameters.AsNoTracking().Where(x => x.ServiceID == activeTestId).OrderBy(x => x.SortOrder).ToListAsync();
 
         if (templates.Count > 0)
         {
             currentTestResults = templates.Select(t =>
             {
-                var isGroupHead = templates.Count > 1 && string.IsNullOrWhiteSpace(t.Unit) && string.IsNullOrWhiteSpace(t.ReferenceRange);
+                var isGroupHead = t.IsHeading;
                 return new LabTestResult
                 {
                     MemoID = selectedMemo?.ID ?? 0,
@@ -2620,7 +2628,8 @@
             }
             try
             {
-                var services = orderItems.Select(x => x.TestID).Distinct().ToArray();
+                // Each test is its own report: publish only the test open in the editor, never the whole bill.
+                int[] services = [activeTestId];
                 var uid = int.Parse(principal.FindFirstValue(ClaimTypes.NameIdentifier)!);
                 await new LabReportReleaseService(DbFactory).VerifyAsync(selectedMemo!.ID, services, selectedDoctorId, uid, administrator);
                 await using var db = await DbFactory.CreateDbContextAsync();
