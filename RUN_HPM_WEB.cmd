@@ -10,7 +10,7 @@ echo.
 
 set "HPM_URL=http://localhost:5180"
 set "HPM_PORT=5180"
-set "HPM_SQL_SERVICE=MSSQL$HPMDB"
+set "HPM_SQL_SERVICE=MSSQL$SQLEXPRESS"
 
 rem Native commands avoid PowerShell startup hangs on this PC.
 echo [1/3] Checking .NET and the existing local server...
@@ -20,7 +20,7 @@ if errorlevel 1 (
     goto failed
 )
 if /I "%~1"=="--check" goto sqlcheck
-curl.exe --silent --fail --max-time 3 "%HPM_URL%/health" >nul 2>&1
+curl.exe --silent --fail --max-time 3 "%HPM_URL%/login" >nul 2>&1
 if not errorlevel 1 (
     echo HPM Web is already running at %HPM_URL%.
     echo Use its existing server window for Hot Reload. No second server was started.
@@ -67,10 +67,15 @@ echo ======================================================================
 echo.
 
 set "ASPNETCORE_ENVIRONMENT=Development"
+set "ConnectionStrings__HpmDatabase=Server=localhost\SQLEXPRESS;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True;Encrypt=False;Connect Timeout=30"
+if not exist ".aspnet-keys" mkdir ".aspnet-keys"
+set "DataProtection__KeyPath=%CD%\.aspnet-keys"
+set "DOTNET_WATCH_SUPPRESS_LAUNCH_BROWSER=1"
 set "RESTORE_FLAG="
 if exist "HPM.Web\obj\project.assets.json" set "RESTORE_FLAG=--no-restore"
+start "" "%HPM_URL%/login"
 
-dotnet watch --non-interactive %RESTORE_FLAG% run --project "HPM.Web\HPM.Web.csproj" --launch-profile http -p:UseSharedCompilation=false
+dotnet watch --non-interactive %RESTORE_FLAG% run --project "HPM.Web\HPM.Web.csproj" --launch-profile http --property:UseSharedCompilation=false
 
 if errorlevel 1 (
     echo.
