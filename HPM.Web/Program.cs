@@ -73,6 +73,8 @@ builder.Services.AddSingleton(sp => new LabPrintPreferences(Path.Combine(
     sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", "lab-print-preferences.json")));
 builder.Services.AddSingleton(sp => new LabSpecimenPreferences(Path.Combine(
     sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", "lab-specimen-defaults.json")));
+builder.Services.AddSingleton(sp => new LabTubeLabelPreferences(Path.Combine(
+    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", "lab-tube-label-sizes.json")));
 builder.Services.AddSingleton<UserWorkspacePreferences>();
 builder.Services.AddSingleton<StoreInventoryService>();
 builder.Services.AddSingleton<LedgerReportingService>();
@@ -80,6 +82,10 @@ builder.Services.AddSingleton<IBarcodeQrService, BarcodeQrService>();
 builder.Services.AddSingleton<LabGatewayService>();
 builder.Services.AddSingleton<LabSpecimenService>();
 builder.Services.AddSingleton<LabReportReleaseService>();
+builder.Services.AddSingleton(sp => new LabCatalogService(Path.Combine(
+    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", LabCatalogService.FileName), sp,
+    sp.GetRequiredService<ILogger<LabCatalogService>>()));
+builder.Services.AddSingleton<LabCatalogSaveInterceptor>();
 builder.Services.AddRateLimiter(options =>
 {
     options.AddPolicy("public-booking", context => RateLimitPartition.GetFixedWindowLimiter(
@@ -133,8 +139,10 @@ builder.Services.AddRateLimiter(options =>
 var connectionString = builder.Configuration.GetConnectionString("HpmDatabase")
     ?? throw new InvalidOperationException("Connection string 'HpmDatabase' was not found.");
 
-builder.Services.AddDbContextFactory<HpmDbContext>(options =>
-    options.UseSqlServer(connectionString, sql => sql.CommandTimeout(30).EnableRetryOnFailure(3, TimeSpan.FromSeconds(2), null)));
+builder.Services.AddDbContextFactory<HpmDbContext>((sp, options) =>
+    options.UseSqlServer(connectionString, sql => sql.CommandTimeout(30).EnableRetryOnFailure(3, TimeSpan.FromSeconds(2), null))
+        // Keeps App_Data/lab-report-parameters.json in step with report parameter changes.
+        .AddInterceptors(sp.GetRequiredService<LabCatalogSaveInterceptor>()));
 
 builder.Services.AddIdentity<AppUser, IdentityRole<int>>(options =>
     {
@@ -205,6 +213,10 @@ await using (var scope = app.Services.CreateAsyncScope())
         await db.Database.MigrateAsync();
         // Desktop-era tables no migration creates (needed on a brand-new database; no-op on an existing one).
         await LegacySchema.EnsureAsync(db);
+        // Lab report layouts: restore any test whose parameters are missing from the JSON catalog, then make sure the file exists.
+        var labCatalog = scope.ServiceProvider.GetRequiredService<LabCatalogService>();
+        await labCatalog.RestoreMissingAsync(db);
+        if (!File.Exists(labCatalog.CatalogPath)) await labCatalog.ExportAsync();
         if (app.Environment.IsDevelopment())
             await HrmDemoDataSeeder.SeedAsync(db);
 

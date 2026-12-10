@@ -29,13 +29,52 @@ public sealed class LabSpecimenWorkflowTests
         Field("selectedMemo", bill); Field("orderItems", bill.Items); Field("allResults", before);
         Field("activeTestId", 41); Field("currentTestResults", before.Where(x => x.ServiceID == 41).ToList());
         var snapshot = (string)type.GetMethod("BuildDraftSnapshot", flags)!.Invoke(view, null)!;
-        Field("draftSnapshot", snapshot); Field("machineSnapshot", (string)type.GetMethod("BuildMachineSnapshot", flags)!.Invoke(view, null)!); Field("selectedDoctorId", 5);
+        Field("draftSnapshot", snapshot); Field("selectedDoctorId", 5);
         await (Task)type.GetMethod("PublishAsync", flags)!.Invoke(view, null)!;
         Assert.True((bool)type.GetField("showMachineReportPreview", flags)!.GetValue(view)!);
         Assert.False((bool)type.GetField("showReportPreview", flags)!.GetValue(view)!);
         var after = await db.LabTestResults.AsNoTracking().OrderBy(x => x.ID).ToListAsync();
         Assert.Equal(before.Select(x => (x.ID, x.ParameterID, x.SpecimenID, x.ResultValue, x.Unit)), after.Select(x => (x.ID, x.ParameterID, x.SpecimenID, x.ResultValue, x.Unit)));
-        Assert.All(after, x => { Assert.True(x.IsVerified); Assert.Equal(5, x.ReportedBy); Assert.NotNull(x.ReportedAt); });
+        // Only the test open in the editor is published; the bill's other test stays a draft.
+        Assert.All(after.Where(x => x.ServiceID == 41), x => { Assert.True(x.IsVerified); Assert.Equal(5, x.ReportedBy); Assert.NotNull(x.ReportedAt); });
+        Assert.All(after.Where(x => x.ServiceID != 41), x => Assert.False(x.IsVerified));
+    }
+
+    [Fact]
+    public async Task Publishing_an_edited_machine_value_prints_the_edit_and_keeps_the_machine_original()
+    {
+        var f = await SeedAsync(); var specimens = new LabSpecimenService(f);
+        var tube = await specimens.CreateAsync(5201, "Serum", [new(11, 1), new(12, 1)], 7);
+        await specimens.TransitionAsync(tube, "Collect", 7); await specimens.TransitionAsync(tube, "Receive", 7);
+        await ImportAsync(f, tube, "ALT", "25"); await ImportAsync(f, tube, "CREA", "1.0");
+        await using var db = f.CreateDbContext();
+        var bill = await db.EmergencyMemos.AsNoTracking().Include(x => x.Items).SingleAsync(x => x.ID == 5201);
+        var before = await db.LabTestResults.AsNoTracking().OrderBy(x => x.ID).ToListAsync();
+        Assert.All(before, x => Assert.Equal(x.ResultValue, x.MachineValue));
+        var view = new HPM.Web.Components.Pages.DiagnosticResults();
+        var type = view.GetType();
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        void Property(string name, object value) => type.GetProperty(name, flags)!.SetValue(view, value);
+        void Field(string name, object value) => type.GetField(name, flags)!.SetValue(view, value);
+        Property("DbFactory", f); Property("AuthStateProvider", new PublishAuth());
+        Property("I18n", new HPM.Web.Localization.I18nService()); Property("Navigation", new PublishNav());
+        var current = before.Where(x => x.ServiceID == 41).ToList();
+        Field("selectedMemo", bill); Field("orderItems", bill.Items); Field("allResults", before);
+        Field("activeTestId", 41); Field("currentTestResults", current);
+        Field("draftSnapshot", (string)type.GetMethod("BuildDraftSnapshot", flags)!.Invoke(view, null)!); Field("selectedDoctorId", 5);
+        Field("checkedByTechnologist", "Saddam");
+        var edited = current.Single();
+        var machine = edited.ResultValue;
+        edited.ResultValue = "31"; edited.Flag = "High";
+        await (Task)type.GetMethod("PublishAsync", flags)!.Invoke(view, null)!;
+        Assert.True((bool)type.GetField("showMachineReportPreview", flags)!.GetValue(view)!);
+        var row = await db.LabTestResults.AsNoTracking().SingleAsync(x => x.ID == edited.ID);
+        Assert.Equal("31", row.ResultValue); Assert.Equal("High", row.Flag);
+        Assert.Equal(machine, row.MachineValue); Assert.Equal(7, row.EditedBy); Assert.NotNull(row.EditedAt);
+        Assert.True(row.IsVerified);
+        Assert.Equal("Saddam", (await db.LabSampleCollections.AsNoTracking().SingleAsync(x => x.MemoID == 5201 && x.ServiceID == 41)).Technologist);
+        var other = await db.LabTestResults.AsNoTracking().SingleAsync(x => x.ServiceID != 41);
+        Assert.Equal(other.MachineValue, other.ResultValue); Assert.Null(other.EditedBy);
     }
 
     private sealed class PublishAuth : Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider
@@ -261,6 +300,9 @@ public sealed class LabSpecimenWorkflowTests
     internal sealed class Factory : IDbContextFactory<HpmDbContext>
     {
         private readonly string name = Guid.NewGuid().ToString();
-        public HpmDbContext CreateDbContext() => new(new DbContextOptionsBuilder<HpmDbContext>().UseInMemoryDatabase(name).ConfigureWarnings(x => x.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Options);
+        public string Name => name;
+        // Shared root so a context built with other options (e.g. an interceptor) sees the same data.
+        public static readonly Microsoft.EntityFrameworkCore.Storage.InMemoryDatabaseRoot Root = new();
+        public HpmDbContext CreateDbContext() => new(new DbContextOptionsBuilder<HpmDbContext>().UseInMemoryDatabase(name, Root).ConfigureWarnings(x => x.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Options);
     }
 }

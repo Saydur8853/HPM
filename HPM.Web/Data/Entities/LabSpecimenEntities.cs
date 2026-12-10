@@ -47,6 +47,12 @@ public sealed class LabReportSetting
 {
     public int ServiceID { get; set; }
     [Required, StringLength(50)] public string Department { get; set; } = "";
+    /// <summary>Report layout review: null (not tracked), "Draft" (needs pathologist review) or "Reviewed".</summary>
+    [StringLength(20)] public string? LayoutStatus { get; set; }
+    /// <summary>Why the layout needs a look (e.g. kit-dependent cut-off).</summary>
+    [StringLength(300)] public string? LayoutNote { get; set; }
+    public int? LayoutReviewedBy { get; set; }
+    public DateTime? LayoutReviewedAt { get; set; }
 }
 
 public static class LabTubeCode
