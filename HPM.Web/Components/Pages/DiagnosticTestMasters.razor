@@ -6,6 +6,7 @@
 @inject IJSRuntime JS
 @inject AuthenticationStateProvider AuthStateProvider
 @inject UserManager<AppUser> UserManager
+@inject LabCatalogService LabCatalog
 
 <PageTitle>@I18n.T("Investigations Setup") | @Branding.HospitalName</PageTitle>
 
@@ -21,6 +22,10 @@
         </div>
         <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
             <a class="btn btn-secondary btn-sm" href="/diagnostic/gateway-setup">Machine setup</a>
+            @if (activeGroup == "pathology")
+            {
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="ExportCatalogAsync" title="@I18n.T("Report parameters are saved to App_Data/lab-report-parameters.json automatically after every change. Use this to write the file now.", "প্রতিটি পরিবর্তনের পর রিপোর্ট প্যারামিটার স্বয়ংক্রিয়ভাবে JSON ফাইলে সেভ হয়। এখনই সেভ করতে এটি ব্যবহার করুন।")">⟳ @I18n.T("Save JSON backup", "JSON ব্যাকআপ সেভ")</button>
+            }
             <button type="button" class="btn btn-secondary btn-sm" @onclick="OpenCategoryModal">
                 📂 @I18n.T("Manage Categories", "ক্যাটাগরি ম্যানেজ")
             </button>
@@ -130,6 +135,32 @@
                     }
                 </div>
 
+                @if (editor.DiagnosticType == DiagnosticTestRouting.Pathology)
+                {
+                    <!-- Report department & layout review -->
+                    <div class="dtm-layout-review @(editorLayoutReviewed ? "is-reviewed" : "")">
+                        <label class="dtm-layout-dept">
+                            <span>@I18n.T("Report department", "রিপোর্ট ডিপার্টমেন্ট")</span>
+                            <select class="classic-input" @bind="editorDepartment">
+                                <option value="">@I18n.T("— Not set —", "— নির্ধারিত নয় —")</option>
+                                @foreach (var d in LabReportRules.Departments) { <option value="@d">@d</option> }
+                            </select>
+                        </label>
+                        @if (!string.IsNullOrWhiteSpace(editorLayoutNote))
+                        {
+                            <div class="dtm-layout-note"><strong>@I18n.T("Review note", "যাচাই নোট"):</strong> @editorLayoutNote</div>
+                        }
+                        <label class="dtm-layout-check">
+                            <input type="checkbox" @bind="editorLayoutReviewed" />
+                            <span>@I18n.T("Report layout reviewed & approved by pathologist", "রিপোর্ট লেআউট প্যাথলজিস্ট যাচাই ও অনুমোদন করেছেন")</span>
+                        </label>
+                        @if (editorLayoutReviewed && editorReviewedAt.HasValue)
+                        {
+                            <small class="dtm-layout-meta">@I18n.T("Approved", "অনুমোদিত") @editorReviewedAt.Value.ToString("dd MMM yyyy, hh:mm tt")@(editorReviewedBy is { } by && reviewerNames.TryGetValue(by, out var reviewer) ? $" · {reviewer}" : "")</small>
+                        }
+                    </div>
+                }
+
                 <!-- Report Parameters Inline Setup -->
                 <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:10px 12px; margin-bottom:10px; display:flex; flex-direction:column; gap:10px;">
                     <div style="font-size:12px; font-weight:800; color:#0f172a;">
@@ -189,6 +220,25 @@
                 <div class="dtm-search-wrap"><span>⌕</span><input class="classic-input" type="search" @bind="searchQuery" @bind:event="oninput" placeholder="@I18n.T("Search name, ID, category or parameter...")" /></div>
             </div>
 
+            @if (activeGroup == "pathology")
+            {
+                <div class="dtm-layout-filters">
+                    <select class="classic-input" @bind="departmentFilter" aria-label="@I18n.T("Department")">
+                        <option value="">@I18n.T("All departments", "সব ডিপার্টমেন্ট")</option>
+                        @foreach (var d in LabReportRules.Departments) { <option value="@d">@d (@PathologyServices.Count(s => DepartmentOf(s.ID) == d))</option> }
+                        <option value="@UnassignedDepartment">@I18n.T("Not set", "নির্ধারিত নয়") (@PathologyServices.Count(s => DepartmentOf(s.ID) == null))</option>
+                    </select>
+                    <div class="dtm-layout-chips" role="group" aria-label="@I18n.T("Report layout status")">
+                        @foreach (var (key, label) in LayoutFilters)
+                        {
+                            <button type="button" class="dtm-layout-chip @key @(layoutFilter == key ? "active" : "")" @onclick="() => layoutFilter = key">
+                                @label <b>@PathologyServices.Count(s => key == "all" || LayoutState(s.ID) == key)</b>
+                            </button>
+                        }
+                    </div>
+                </div>
+            }
+
             @if (selectedServiceIds.Count > 0)
             {
                 <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:8px 14px; background:#fef2f2; border-bottom:1px solid #fecaca;">
@@ -238,6 +288,12 @@
                                 <td>
                                     <div style="display:flex; flex-wrap:wrap; align-items:center; gap:5px;">
                                         <strong>@service.Name</strong>
+                                        @if (activeGroup == "pathology")
+                                        {
+                                            var state = LayoutState(service.ID);
+                                            @if (DepartmentOf(service.ID) is { } dept) { <span class="dtm-dept-pill">@dept</span> }
+                                            <span class="dtm-layout-pill @state" title="@(reportSettings.GetValueOrDefault(service.ID)?.LayoutNote)">@LayoutStateLabel(state)</span>
+                                        }
                                         @if (svcParams.Count > 0)
                                         {
                                             <button type="button"
@@ -300,6 +356,7 @@
                                                         <th style="padding:5px 8px; text-align:left;">@I18n.T("Parameter Name")</th>
                                                         <th style="padding:5px 8px; width:90px; text-align:center;">@I18n.T("Unit")</th>
                                                         <th style="padding:5px 8px; text-align:left;">@I18n.T("Reference Normal Range")</th>
+                                                        <th style="padding:5px 8px; width:110px; text-align:left;">@I18n.T("Type")</th>
                                                     </tr>
                                                 </thead>
                                                 <tbody>
@@ -309,7 +366,8 @@
                                                             <td style="padding:5px 8px; text-align:center; color:#64748b;">@p.SortOrder</td>
                                                             <td style="padding:5px 8px; font-weight:600; color:#0f172a;">@p.ParameterName</td>
                                                             <td style="padding:5px 8px; text-align:center;"><span class="pill" style="font-size:10px;">@(string.IsNullOrWhiteSpace(p.Unit) ? "—" : p.Unit)</span></td>
-                                                            <td style="padding:5px 8px; color:#475569;">@(string.IsNullOrWhiteSpace(p.ReferenceRange) ? "—" : p.ReferenceRange)</td>
+                                                            <td style="padding:5px 8px; color:#475569; white-space:pre-line;">@(string.IsNullOrWhiteSpace(p.ReferenceRange) ? "—" : p.ReferenceRange)</td>
+                                                            <td style="padding:5px 8px; color:#64748b;">@(p.IsHeading ? I18n.T("Section heading") : p.IsOptional && string.IsNullOrWhiteSpace(p.Unit) && string.IsNullOrWhiteSpace(p.ReferenceRange) ? I18n.T("Remark (if filled)") : p.IsOptional ? I18n.T("Optional (Nil)") : I18n.T("Required"))</td>
                                                         </tr>
                                                     }
                                                 </tbody>
@@ -576,6 +634,36 @@
         }
     }
 
+    private const string UnassignedDepartment = "__none__";
+    private Dictionary<int, LabReportSetting> reportSettings = [];
+    private HashSet<int> servicesWithParameters = [];
+    private Dictionary<int, string> reviewerNames = [];
+    private string departmentFilter = "";
+    private string layoutFilter = "all";
+    private string editorDepartment = "";
+    private string? editorLayoutNote;
+    private bool editorLayoutReviewed;
+    private DateTime? editorReviewedAt;
+    private int? editorReviewedBy;
+    private (string Key, string Label)[] LayoutFilters =>
+    [
+        ("all", I18n.T("All", "সব")),
+        ("review", I18n.T("Needs review", "যাচাই বাকি")),
+        ("none", I18n.T("No parameters", "প্যারামিটার নেই")),
+        ("reviewed", I18n.T("Reviewed", "যাচাই হয়েছে"))
+    ];
+    private string? DepartmentOf(int serviceId) => reportSettings.TryGetValue(serviceId, out var s) && !string.IsNullOrWhiteSpace(s.Department) ? s.Department : null;
+    // none: no report parameters; review: parameters not yet approved by a pathologist; reviewed: approved.
+    private string LayoutState(int serviceId) =>
+        !servicesWithParameters.Contains(serviceId) ? "none"
+        : reportSettings.GetValueOrDefault(serviceId)?.LayoutStatus == "Reviewed" ? "reviewed" : "review";
+    private string LayoutStateLabel(string state) => state switch
+    {
+        "none" => I18n.T("No parameters", "প্যারামিটার নেই"),
+        "reviewed" => I18n.T("Reviewed", "যাচাই হয়েছে"),
+        _ => I18n.T("Needs review", "যাচাই বাকি")
+    };
+
     private string activeGroup = "pathology";
     private string searchQuery = string.Empty;
     private string message = string.Empty;
@@ -643,6 +731,12 @@
         get
         {
             var result = ActiveServices;
+            if (activeGroup == "pathology")
+            {
+                if (departmentFilter == UnassignedDepartment) result = result.Where(s => DepartmentOf(s.ID) == null);
+                else if (!string.IsNullOrEmpty(departmentFilter)) result = result.Where(s => DepartmentOf(s.ID) == departmentFilter);
+                if (layoutFilter != "all") result = result.Where(s => LayoutState(s.ID) == layoutFilter);
+            }
             if (!string.IsNullOrWhiteSpace(searchQuery))
             {
                 var term = searchQuery.Trim();
@@ -670,6 +764,11 @@
         var diagnosticIds = categories.Where(DiagnosticTestRouting.IsDiagnosticCategory).Select(c => c.ID).ToHashSet();
         services = await db.Services.AsNoTracking().Where(s => s.CategoryID != null && diagnosticIds.Contains(s.CategoryID.Value)).OrderBy(s => s.Name).ToListAsync();
         allParameters = await db.LabTestParameters.AsNoTracking().OrderBy(p => p.ServiceID).ThenBy(p => p.SortOrder).ToListAsync();
+        servicesWithParameters = allParameters.Where(p => !p.IsHeading).Select(p => p.ServiceID).ToHashSet();
+        reportSettings = await db.LabReportSettings.AsNoTracking().ToDictionaryAsync(x => x.ServiceID);
+        var reviewerIds = reportSettings.Values.Where(x => x.LayoutReviewedBy != null).Select(x => x.LayoutReviewedBy!.Value).Distinct().ToList();
+        reviewerNames = reviewerIds.Count == 0 ? [] : (await db.Users.AsNoTracking().Where(u => reviewerIds.Contains(u.Id)).ToListAsync())
+            .ToDictionary(u => u.Id, u => u.GetEffectiveName());
     }
 
     private void SwitchGroup(string group) { activeGroup = group; searchQuery = string.Empty; message = string.Empty; ResetEditor(); }
@@ -706,6 +805,12 @@
         newParamUnit = string.Empty;
         newParamRange = string.Empty;
         newParamOrder = editorParams.Count > 0 ? editorParams.Max(p => p.SortOrder) + 1 : 1;
+        var setting = reportSettings.GetValueOrDefault(service.ID);
+        editorDepartment = setting?.Department ?? "";
+        editorLayoutNote = setting?.LayoutNote;
+        editorLayoutReviewed = setting?.LayoutStatus == "Reviewed";
+        editorReviewedAt = setting?.LayoutReviewedAt;
+        editorReviewedBy = setting?.LayoutReviewedBy;
         message = string.Empty;
     }
 
@@ -792,11 +897,61 @@
             }
         }
         await db.SaveChangesAsync();
+
+        if (editor.DiagnosticType == DiagnosticTestRouting.Pathology)
+            await SaveReportSettingAsync(db);
         HospitalMasterCacheService.InvalidateGlobalCache();
 
         Success(I18n.T(isNew ? "Investigation & parameters added successfully." : "Investigation & parameters updated successfully."));
         await LoadAsync();
         ResetEditor(clearMessage: false);
+    }
+
+    private async Task ExportCatalogAsync()
+    {
+        try
+        {
+            await LabCatalog.ExportAsync();
+            Success(I18n.T("Report parameters saved to the JSON backup (App_Data/lab-report-parameters.json).", "রিপোর্ট প্যারামিটার JSON ব্যাকআপে সেভ হয়েছে (App_Data/lab-report-parameters.json)।"));
+        }
+        catch (Exception ex)
+        {
+            Fail(I18n.T("Could not write the JSON backup: ") + ex.GetBaseException().Message);
+        }
+    }
+
+    // Report department and pathologist approval of the layout, stored per test in Lab_Report_Setting.
+    private async Task SaveReportSettingAsync(HpmDbContext db)
+    {
+        var setting = await db.LabReportSettings.SingleOrDefaultAsync(x => x.ServiceID == editor.ID);
+        var department = LabReportRules.Departments.FirstOrDefault(d => d == editorDepartment);
+        if (setting == null)
+        {
+            if (department == null && !editorLayoutReviewed) return;
+            setting = new LabReportSetting { ServiceID = editor.ID };
+            db.LabReportSettings.Add(setting);
+        }
+        // Department is required by the table; a test without one prints under "Unassigned".
+        if (department == null)
+        {
+            if (setting.LayoutStatus == null && !editorLayoutReviewed) { db.LabReportSettings.Remove(setting); await db.SaveChangesAsync(); return; }
+            Fail(I18n.T("Select the report department before approving the layout.", "লেআউট অনুমোদনের আগে রিপোর্ট ডিপার্টমেন্ট নির্বাচন করুন।"));
+            if (db.Entry(setting).State == EntityState.Added) db.Entry(setting).State = EntityState.Detached;
+            return;
+        }
+        setting.Department = department;
+        if (editorLayoutReviewed && setting.LayoutStatus != "Reviewed")
+        {
+            var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            setting.LayoutStatus = "Reviewed";
+            setting.LayoutReviewedAt = DateTime.Now;
+            setting.LayoutReviewedBy = int.TryParse(principal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var uid) ? uid : null;
+        }
+        else if (!editorLayoutReviewed && setting.LayoutStatus == "Reviewed")
+        {
+            setting.LayoutStatus = "Draft"; setting.LayoutReviewedAt = null; setting.LayoutReviewedBy = null;
+        }
+        await db.SaveChangesAsync();
     }
 
     private async Task DeleteAsync()
@@ -839,6 +994,7 @@
         newParamUnit = string.Empty;
         newParamRange = string.Empty;
         newParamOrder = 1;
+        editorDepartment = ""; editorLayoutNote = null; editorLayoutReviewed = false; editorReviewedAt = null; editorReviewedBy = null;
         if (clearMessage) message = string.Empty;
     }
 

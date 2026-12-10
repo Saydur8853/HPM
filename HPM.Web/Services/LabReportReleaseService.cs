@@ -15,7 +15,7 @@ public static class LabReportRules
     {
         var rows = results.Where(x => !string.Equals(x.Flag, "Header", StringComparison.OrdinalIgnoreCase)).ToList();
         var expected = parameters.Where(x => !x.IsHeading).ToList();
-        if (expected.Count == 0) return "Configure report parameters before verifying this test.";
+        if (expected.Count == 0) return "No report parameters are set up for this test. Add them in Test setup / Edit report layout.";
         foreach (var parameter in expected)
         {
             var matches = rows.Where(x => x.ParameterID == parameter.ID || (x.ParameterID == null && x.ParameterName.Trim() == parameter.ParameterName.Trim())).ToList();
@@ -67,6 +67,7 @@ public sealed class LabReportReleaseService(IDbContextFactory<HpmDbContext> fact
             throw new InvalidOperationException("A result's ordered test occurrence was changed or removed. Reconcile the result.");
         foreach (var service in serviceIds.Distinct())
         {
+            var testName = (await db.Services.Where(x => x.ID == service).Select(x => x.Name).FirstOrDefaultAsync(ct))?.Trim() is { Length: > 0 } n ? n : $"Test {service}";
             var parameters = await db.LabTestParameters.Where(x => x.ServiceID == service).ToListAsync(ct);
             var ordered = items.Where(x => x.TestID == service).ToList();
             var repeated = ordered.Sum(x => x.Quantity) > 1;
@@ -76,7 +77,7 @@ public sealed class LabReportReleaseService(IDbContextFactory<HpmDbContext> fact
                 var result = rows.Where(x => x.ServiceID == service && ((x.MemoItemID == item.ID && x.Occurrence == occurrence)
                     || (!repeated && x.MemoItemID == null))).ToList();
                 var missing = LabReportRules.CheckComplete(parameters, result, checkUnits: !requireVerified);
-                if (missing != null) throw new InvalidOperationException($"Test {service}, occurrence {occurrence}: {missing}");
+                if (missing != null) throw new InvalidOperationException(repeated ? $"{testName} (sample {occurrence}): {missing}" : $"{testName}: {missing}");
                 if (requireVerified && result.Any(x => !x.IsVerified)) throw new InvalidOperationException("Final report requires verification of every result.");
                 foreach (var id in result.Where(x => x.SpecimenID != null).Select(x => x.SpecimenID!.Value).Distinct())
                 {

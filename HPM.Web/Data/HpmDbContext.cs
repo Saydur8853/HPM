@@ -1793,6 +1793,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         sample.Property(x => x.Workstation).HasMaxLength(100);
         sample.Property(x => x.Status).HasMaxLength(30);
         sample.Property(x => x.Remarks).HasMaxLength(200);
+        sample.Property(x => x.Technologist).HasMaxLength(100);
         sample.HasIndex(x => new { x.MemoID, x.ServiceID }).IsUnique();
         sample.HasOne<Service>().WithMany().HasForeignKey(x => x.ServiceID).OnDelete(DeleteBehavior.Restrict);
 
@@ -1814,6 +1815,11 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         result.Property(x => x.CancelledBy).HasColumnName("Cancelled_By");
         result.Property(x => x.CancelledAt).HasColumnName("Cancelled_At").HasColumnType("datetime");
         result.Property(x => x.CancellationReason).HasColumnName("Cancellation_Reason").HasMaxLength(500);
+        result.Property(x => x.MachineValue).HasColumnName("Machine_Value").HasMaxLength(4000);
+        result.Property(x => x.MachineFlag).HasColumnName("Machine_Flag").HasMaxLength(30);
+        result.Property(x => x.EditedBy).HasColumnName("Edited_By");
+        result.Property(x => x.EditedAt).HasColumnName("Edited_At").HasColumnType("datetime");
+        result.Ignore(x => x.IsEditedFromMachine);
         result.HasIndex(x => new { x.MemoID, x.ServiceID });
         result.HasQueryFilter(x => x.Status != "Cancelled");
     }
@@ -1838,6 +1844,10 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         history.HasOne<LabSpecimen>().WithMany().HasForeignKey(x => x.SpecimenID).OnDelete(DeleteBehavior.Restrict);
         var department = b.Entity<LabReportSetting>();
         department.ToTable("Lab_Report_Setting"); department.HasKey(x => x.ServiceID);
+        department.Property(x => x.LayoutStatus).HasColumnName("Layout_Status").HasMaxLength(20);
+        department.Property(x => x.LayoutNote).HasColumnName("Layout_Note").HasMaxLength(300);
+        department.Property(x => x.LayoutReviewedBy).HasColumnName("Layout_Reviewed_By");
+        department.Property(x => x.LayoutReviewedAt).HasColumnName("Layout_Reviewed_At").HasColumnType("datetime");
         department.HasOne<Service>().WithMany().HasForeignKey(x => x.ServiceID).OnDelete(DeleteBehavior.Restrict);
         b.Entity<LabTestResult>().HasIndex(x => x.SpecimenID);
     }

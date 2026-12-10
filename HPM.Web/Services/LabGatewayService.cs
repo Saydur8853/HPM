@@ -132,6 +132,9 @@ public sealed class LabGatewayService(IDbContextFactory<HpmDbContext> factory)
             "L" or "LL" or "LOW" => "Low",
             _ => "Abnormal"
         };
+        // Preserve the analyzer's own value; staff may later edit ResultValue/Flag for the report.
+        result.MachineValue = result.ResultValue; result.MachineFlag = result.Flag;
+        result.EditedBy = null; result.EditedAt = null;
         result.IsVerified = false; result.ReportedAt = null; result.ReportedBy = null;
         row.MemoID = memo; row.ServiceID = service;
         row.SpecimenID = tube?.ID;

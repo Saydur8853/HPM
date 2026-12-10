@@ -6,6 +6,7 @@
 @inject NavigationManager NavigationManager
 @inject IBarcodeQrService BarcodeQr
 @inject LabSpecimenService Specimens
+@inject LabTubeLabelPreferences TubeLabelPreferences
 @inject IServiceProvider ServiceProvider
 @using CollectionItem = HPM.Web.Services.SampleCollectionQueueItem
 @implements IDisposable
@@ -139,6 +140,13 @@
                                                     @onclick="() => ViewBillAsync(item)"
                                                     title="@I18n.T("View Cash Memo / Bill Paper")">
                                                 @(item.IsPaid ? I18n.T("View Bill - Paid") : item.IsIpdBill ? I18n.T("View Bill - IPD") : I18n.T("View Bill - Due"))
+                                            </button>
+                                            <button type="button"
+                                                    class="btn btn-primary sample-action-btn sample-print-all-labels-btn"
+                                                    disabled="@(PrintableTubeCount(item.MemoID) == 0)"
+                                                    title="@(PrintableTubeCount(item.MemoID) == 0 ? I18n.T("Create a tube before printing labels.") : I18n.T("Choose and print this bill's tube labels."))"
+                                                    @onclick="() => OpenBulkLabelModalAsync(item)">
+                                                @I18n.T("Print all labels") (@PrintableTubeCount(item.MemoID))
                                             </button>
                                         </td>
                                         <td rowspan="@groupSize" class="@mergedClass">
@@ -521,6 +529,101 @@
     </div>
 }
 
+@if (showBulkLabelModal && bulkLabelBill != null)
+{
+    var selectedBulkLabels = bulkLabelChoices.Where(x => x.Selected).ToList();
+    <div class="diag-modal-backdrop" @onclick="CloseBulkLabelModal" style="z-index: 2075;">
+        <div class="sample-bulk-label-modal-dialog" @onclick:stopPropagation="true">
+            <div class="sample-modal-header">
+                <div class="sample-modal-title-wrap">
+                    <div class="sample-modal-title-row">
+                        <strong class="sample-bill-id">#@bulkLabelBill.ID</strong>
+                        <h3>@I18n.T("Print tube labels")</h3>
+                    </div>
+                    <small class="sample-modal-sub">@bulkLabelBill.PatientName · PID: @(string.IsNullOrWhiteSpace(bulkLabelBill.PatientID) ? I18n.T("Walk-in") : bulkLabelBill.PatientID)</small>
+                </div>
+                <button type="button" class="sample-modal-close" @onclick="CloseBulkLabelModal" title="@I18n.T("Close")">✕</button>
+            </div>
+            <div class="sample-modal-body sample-bulk-label-body">
+                @if (!string.IsNullOrWhiteSpace(bulkLabelMessage))
+                {
+                    <div class="sample-modal-alert @(bulkLabelMessageIsError ? "danger" : "success")" role="status">@bulkLabelMessage</div>
+                }
+
+                <section class="sample-modal-card">
+                    <div class="sample-modal-card-head">
+                        <div><h4>@I18n.T("Tube label size")</h4><small>@I18n.T("Saved sizes are shared with lab users on this server.")</small></div>
+                    </div>
+                    @RenderLabelSizePicker(true)
+                </section>
+
+                <div class="sample-bulk-label-grid">
+                    <section class="sample-modal-card sample-bulk-label-selection">
+                        <div class="sample-modal-card-head">
+                            <div><h4>@I18n.T("Choose tube labels")</h4><small>@selectedBulkLabels.Count / @bulkLabelChoices.Count @I18n.T("selected")</small></div>
+                            <div class="sample-modal-select-links">
+                                <button type="button" class="sample-link-btn" @onclick="() => ToggleAllBulkLabels(true)">@I18n.T("Select all")</button>
+                                <span>·</span>
+                                <button type="button" class="sample-link-btn" @onclick="() => ToggleAllBulkLabels(false)">@I18n.T("Clear")</button>
+                            </div>
+                        </div>
+                        <div class="sample-bulk-label-choice-list">
+                            @foreach (var choice in bulkLabelChoices)
+                            {
+                                <label class="sample-bulk-label-choice @(choice.Selected ? "selected" : "")">
+                                    <input type="checkbox" @bind="choice.Selected" disabled="@bulkLabelBusy" />
+                                    <span class="sample-bulk-label-choice-main">
+                                        <strong>@choice.Tube.Barcode</strong>
+                                        <small>@I18n.T(choice.Tube.SpecimenType) · @TubeTestNames(choice.Tube)</small>
+                                    </span>
+                                </label>
+                            }
+                        </div>
+                    </section>
+
+                    <section class="sample-modal-card sample-bulk-label-preview-card">
+                        <div class="sample-modal-card-head">
+                            <div><h4>@I18n.T("Print preview")</h4><small>@labelWidth × @labelHeight mm · @selectedBulkLabels.Count @I18n.T("labels")</small></div>
+                            <button type="button" class="btn btn-secondary sample-action-btn"
+                                    disabled="@(bulkLabelBusy || !LabelSizeValid || selectedBulkLabels.Count == 0)"
+                                    @onclick="PrintTestTubeLabelAsync">@I18n.T("Test print")</button>
+                        </div>
+                        @if (selectedBulkLabels.Count == 0)
+                        {
+                            <div class="sample-history-hint sample-bulk-label-empty">@I18n.T("Select at least one tube label.")</div>
+                        }
+                        else
+                        {
+                            <div class="sample-bulk-label-preview-scroll">
+                                <div id="batch-tube-labels-print"
+                                     class="lab-tube-label-batch"
+                                     data-label-width="@labelWidth"
+                                     data-label-height="@labelHeight">
+                                    @foreach (var choice in selectedBulkLabels)
+                                    {
+                                        @RenderModalSticker(bulkLabelBill, choice.Tube, null)
+                                    }
+                                </div>
+                            </div>
+                            <div class="sample-test-label-source" aria-hidden="true">
+                                @RenderModalSticker(bulkLabelBill, selectedBulkLabels[0].Tube, "tube-label-test-print")
+                            </div>
+                        }
+                    </section>
+                </div>
+            </div>
+            <div class="sample-modal-footer">
+                <button type="button" class="btn btn-secondary tickets-btn" @onclick="CloseBulkLabelModal" disabled="@bulkLabelBusy">@I18n.T("Close")</button>
+                <button type="button" class="btn btn-primary tickets-btn"
+                        disabled="@(bulkLabelBusy || !LabelSizeValid || selectedBulkLabels.Count == 0)"
+                        @onclick="PrintSelectedTubeLabelsAsync">
+                    @(bulkLabelBusy ? I18n.T("Preparing...") : $"{I18n.T("Print selected labels")} ({selectedBulkLabels.Count})")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
 @if (showCollectionModal && modalBill != null && modalLabelOnly && modalLabelTube != null)
 {
     <div class="diag-modal-backdrop" @onclick="CloseCollectionModal" style="z-index: 2050;">
@@ -540,13 +643,14 @@
                         @modalMessage
                     </div>
                 }
+                @RenderLabelSizePicker(false)
                 @RenderModalSticker(modalBill, modalLabelTube)
             </div>
             <div class="sample-modal-footer">
                 <button type="button" class="btn btn-secondary tickets-btn" @onclick="CloseCollectionModal">@I18n.T("Close")</button>
                 <button type="button"
                         class="btn btn-primary tickets-btn"
-                        disabled="@(modalBusy || modalLabelTube.Status is "Rejected" or "Replaced")"
+                        disabled="@(modalBusy || !LabelSizeValid || modalLabelTube.Status is "Rejected" or "Replaced")"
                         @onclick="PrintModalLabelAsync">
                     @I18n.T("Print Label")
                 </button>
@@ -713,10 +817,11 @@ else if (showCollectionModal && modalBill != null)
                             <button type="button" class="btn btn-secondary sample-action-btn" @onclick="() => modalLabelTube = null">@I18n.T("Hide")</button>
                         </div>
                         <div class="sample-modal-label-wrap">
+                            @RenderLabelSizePicker(false)
                             @RenderModalSticker(modalBill, modalLabelTube)
                             <button type="button"
                                     class="btn btn-primary tickets-btn"
-                                    disabled="@(modalBusy || modalLabelTube.Status is "Rejected" or "Replaced")"
+                                    disabled="@(modalBusy || !LabelSizeValid || modalLabelTube.Status is "Rejected" or "Replaced")"
                                     @onclick="PrintModalLabelAsync">
                                 @I18n.T("Print Label")
                             </button>
@@ -778,6 +883,22 @@ else if (showCollectionModal && modalBill != null)
     private string modalRejectReason = "";
     private string modalMessage = "";
     private bool modalMessageIsError;
+
+    // Multi-label printing and shared physical tube-label stock sizes.
+    private bool showBulkLabelModal;
+    private bool bulkLabelBusy;
+    private CashMemoDInvestigation? bulkLabelBill;
+    private List<BulkTubeLabelChoice> bulkLabelChoices = [];
+    private string bulkLabelMessage = "";
+    private bool bulkLabelMessageIsError;
+    private List<LabTubeLabelPreferences.Preset> labelPresets = [];
+    private string selectedLabelPresetName = LabTubeLabelPreferences.DefaultPresetName;
+    private string labelPresetName = LabTubeLabelPreferences.DefaultPresetName;
+    private int labelWidth = 50;
+    private int labelHeight = 28;
+    private bool LabelSizeValid => labelWidth is >= LabTubeLabelPreferences.MinWidthMm and <= LabTubeLabelPreferences.MaxWidthMm
+        && labelHeight is >= LabTubeLabelPreferences.MinHeightMm and <= LabTubeLabelPreferences.MaxHeightMm;
+
     private static readonly string[] DefaultQuickContainers = ["Serum", "EDTA", "Urine", "Plasma", "Stool"];
     private IEnumerable<string> ModalContainerOptions => modalContainerDefaults.Values
         .Concat(modalTubes.Select(x => x.SpecimenType))
@@ -789,6 +910,7 @@ else if (showCollectionModal && modalBill != null)
     protected override async Task OnInitializedAsync()
     {
         I18n.OnLanguageChanged += LanguageChanged;
+        ApplyLabelSettings(await TubeLabelPreferences.LoadAsync());
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
         currentUserName = AppUser.GetEffectiveName(principal);
         if (int.TryParse(principal.FindFirstValue(System.Security.Claims.ClaimTypes.NameIdentifier), out var uid))
@@ -855,6 +977,10 @@ else if (showCollectionModal && modalBill != null)
     }
 
     private void FilterItems() => filteredItems = items.Where(x => x.Matches(statusFilter, search, dateFrom, dateTo)).ToList();
+
+    private int PrintableTubeCount(long memoId) => filteredItems
+        .Where(x => x.MemoID == memoId && x.TubeID != null && x.Status is not ("Rejected" or "Replaced"))
+        .Select(x => x.TubeID!.Value).Distinct().Count();
 
     private Task SearchOrRefreshAsync() => ResetAndLoadAsync();
     private Task ResetAndLoadAsync() { page = 1; return LoadAsync(); }
@@ -954,6 +1080,141 @@ else if (showCollectionModal && modalBill != null)
         if (item.ReceivedAt is { } received) parts.Add($"{I18n.T("Received")}: {received:dd MMM yyyy hh:mm tt}");
         if (item.CompletedAt is { } completed) parts.Add($"{I18n.T("Completed")}: {completed:dd MMM yyyy hh:mm tt}");
         return string.Join(" | ", parts);
+    }
+
+    private async Task OpenBulkLabelModalAsync(CollectionItem item)
+    {
+        showBulkLabelModal = true;
+        bulkLabelBusy = true;
+        bulkLabelMessage = "";
+        bulkLabelMessageIsError = false;
+        bulkLabelBill = null;
+        bulkLabelChoices = [];
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            bulkLabelBill = await db.EmergencyMemos.AsNoTracking().SingleOrDefaultAsync(x => x.ID == item.MemoID && x.ModuleID == 2);
+            if (bulkLabelBill == null) throw new InvalidOperationException(I18n.T("Bill not found."));
+            var tubes = await db.LabSpecimens.AsNoTracking().Include(x => x.Tests)
+                .Where(x => x.MemoID == item.MemoID && x.Status != "Rejected" && x.Status != "Replaced")
+                .OrderBy(x => x.ID).ToListAsync();
+            bulkLabelChoices = tubes.Select(x => new BulkTubeLabelChoice { Tube = x, Selected = true }).ToList();
+            if (bulkLabelChoices.Count == 0)
+            {
+                bulkLabelMessage = I18n.T("This bill has no printable tube labels.");
+                bulkLabelMessageIsError = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            bulkLabelMessage = ex.GetBaseException().Message;
+            bulkLabelMessageIsError = true;
+        }
+        finally { bulkLabelBusy = false; }
+    }
+
+    private void CloseBulkLabelModal()
+    {
+        if (bulkLabelBusy) return;
+        showBulkLabelModal = false;
+        bulkLabelBill = null;
+        bulkLabelChoices = [];
+        bulkLabelMessage = "";
+        bulkLabelMessageIsError = false;
+    }
+
+    private void ToggleAllBulkLabels(bool selected)
+    {
+        foreach (var choice in bulkLabelChoices) choice.Selected = selected;
+    }
+
+    private async Task PrintSelectedTubeLabelsAsync()
+    {
+        if (bulkLabelBill == null || !LabelSizeValid) return;
+        var selected = bulkLabelChoices.Where(x => x.Selected).Select(x => x.Tube).ToList();
+        if (selected.Count == 0) return;
+        bulkLabelBusy = true;
+        bulkLabelMessage = "";
+        try
+        {
+            var user = await GetCurrentUserIdAsync();
+            foreach (var tube in selected)
+                await Specimens.TransitionAsync(tube.ID, "Label print requested", user);
+            await JS.InvokeVoidAsync("hpm.printElement", "batch-tube-labels-print", $"Bill {bulkLabelBill.ID} tube labels");
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            bulkLabelMessage = ex.Message;
+            bulkLabelMessageIsError = true;
+        }
+        finally { bulkLabelBusy = false; }
+    }
+
+    private async Task PrintTestTubeLabelAsync()
+    {
+        if (!LabelSizeValid || !bulkLabelChoices.Any(x => x.Selected)) return;
+        await JS.InvokeVoidAsync("hpm.printElement", "tube-label-test-print", "Tube label test print");
+    }
+
+    private async Task SelectLabelPresetAsync(ChangeEventArgs e)
+    {
+        var name = e.Value?.ToString() ?? "";
+        try { ApplyLabelSettings(await TubeLabelPreferences.SelectAsync(name)); }
+        catch (Exception ex) when (ex is ArgumentException or IOException)
+        {
+            SetLabelPreferenceMessage(ex.Message, true);
+        }
+    }
+
+    private async Task SaveLabelPresetAsync()
+    {
+        try
+        {
+            ApplyLabelSettings(await TubeLabelPreferences.SavePresetAsync(labelPresetName, labelWidth, labelHeight));
+            SetLabelPreferenceMessage(I18n.T("Tube label size saved."), false);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            SetLabelPreferenceMessage(ex.Message, true);
+        }
+    }
+
+    private async Task DeleteLabelPresetAsync()
+    {
+        try
+        {
+            ApplyLabelSettings(await TubeLabelPreferences.DeleteAsync(selectedLabelPresetName));
+            SetLabelPreferenceMessage(I18n.T("Tube label size deleted."), false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SetLabelPreferenceMessage(ex.Message, true);
+        }
+    }
+
+    private void ApplyLabelSettings(LabTubeLabelPreferences.Settings settings)
+    {
+        labelPresets = settings.Presets.OrderBy(x => x.Name).ToList();
+        var selected = labelPresets.FirstOrDefault(x => string.Equals(x.Name, settings.SelectedPresetName, StringComparison.OrdinalIgnoreCase))
+            ?? labelPresets.First();
+        selectedLabelPresetName = selected.Name;
+        labelPresetName = selected.Name;
+        labelWidth = selected.WidthMm;
+        labelHeight = selected.HeightMm;
+    }
+
+    private void SetLabelPreferenceMessage(string text, bool error)
+    {
+        if (showBulkLabelModal)
+        {
+            bulkLabelMessage = text;
+            bulkLabelMessageIsError = error;
+        }
+        else
+        {
+            modalMessage = text;
+            modalMessageIsError = error;
+        }
     }
 
     private async Task OpenCollectionModalAsync(CollectionItem item, long? labelTubeId = null, long? recollectTubeId = null, bool labelOnly = false, long? focusTubeId = null)
@@ -1199,7 +1460,7 @@ else if (showCollectionModal && modalBill != null)
 
     private async Task PrintModalLabelAsync()
     {
-        if (modalLabelTube == null || modalBill == null) return;
+        if (modalLabelTube == null || modalBill == null || !LabelSizeValid) return;
         try
         {
             var user = await GetCurrentUserIdAsync();
@@ -1281,12 +1542,49 @@ else if (showCollectionModal && modalBill != null)
         </section>
     };
 
-    private RenderFragment RenderModalSticker(CashMemoDInvestigation bill, LabSpecimen tube) => __builder =>
+    private RenderFragment RenderLabelSizePicker(bool allowManage) => __builder =>
     {
-        <div id="modal-tube-label"
+        <div class="tube-label-size-picker @(allowManage ? "manage" : "compact")">
+            <label>
+                <span>@I18n.T("Saved size")</span>
+                <select class="classic-input" value="@selectedLabelPresetName" @onchange="SelectLabelPresetAsync" disabled="@bulkLabelBusy">
+                    @foreach (var preset in labelPresets)
+                    {
+                        <option value="@preset.Name">@preset.Name (@preset.WidthMm × @preset.HeightMm mm)</option>
+                    }
+                </select>
+            </label>
+            <label>
+                <span>@I18n.T("Width (mm)")</span>
+                <input type="number" class="classic-input" min="@LabTubeLabelPreferences.MinWidthMm" max="@LabTubeLabelPreferences.MaxWidthMm" @bind="labelWidth" />
+            </label>
+            <label>
+                <span>@I18n.T("Height (mm)")</span>
+                <input type="number" class="classic-input" min="@LabTubeLabelPreferences.MinHeightMm" max="@LabTubeLabelPreferences.MaxHeightMm" @bind="labelHeight" />
+            </label>
+            @if (allowManage)
+            {
+                <label class="tube-label-preset-name">
+                    <span>@I18n.T("Preset name")</span>
+                    <input class="classic-input" maxlength="60" @bind="labelPresetName" placeholder="@I18n.T("e.g. Small EDTA tube")" />
+                </label>
+                <button type="button" class="btn btn-primary sample-action-btn" disabled="@(bulkLabelBusy || !LabelSizeValid || string.IsNullOrWhiteSpace(labelPresetName))" @onclick="SaveLabelPresetAsync">@I18n.T("Save size")</button>
+                <button type="button" class="btn btn-secondary sample-action-btn" disabled="@(bulkLabelBusy || labelPresets.Count <= 1)" @onclick="DeleteLabelPresetAsync">@I18n.T("Delete")</button>
+            }
+        </div>
+        @if (!LabelSizeValid)
+        {
+            <small class="tube-label-size-error">@I18n.T($"Width must be {LabTubeLabelPreferences.MinWidthMm}–{LabTubeLabelPreferences.MaxWidthMm} mm and height {LabTubeLabelPreferences.MinHeightMm}–{LabTubeLabelPreferences.MaxHeightMm} mm.")</small>
+        }
+    };
+
+    private RenderFragment RenderModalSticker(CashMemoDInvestigation bill, LabSpecimen tube, string? elementId = "modal-tube-label") => __builder =>
+    {
+        <div id="@elementId"
              class="lab-unique-tube-label sample-modal-sticker-preview"
-             data-label-width="50"
-             data-label-height="28">
+             data-label-width="@labelWidth"
+             data-label-height="@labelHeight"
+             style="width:@(labelWidth)mm;min-height:@(labelHeight)mm">
             <div><strong>PID: @(string.IsNullOrWhiteSpace(bill.PatientID) ? I18n.T("Walk-in") : bill.PatientID)</strong></div>
             <div class="sample-sticker-row">
                 <div class="sample-sticker-code-col">
@@ -1313,6 +1611,12 @@ else if (showCollectionModal && modalBill != null)
         public int ServiceID { get; set; }
         public int Occurrence { get; set; }
         public string Name { get; set; } = "";
+        public bool Selected { get; set; }
+    }
+
+    private sealed class BulkTubeLabelChoice
+    {
+        public required LabSpecimen Tube { get; init; }
         public bool Selected { get; set; }
     }
 
