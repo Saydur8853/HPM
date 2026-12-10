@@ -33,6 +33,7 @@ public sealed class LabSpecimenRenderingTests
         services.AddSingleton<IDbContextFactory<HpmDbContext>>(factory);
         services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
         services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton<LabSpecimenService>();
+        services.AddSingleton(new LabTubeLabelPreferences(Path.Combine(AppContext.BaseDirectory, "specimen-preview", "fixture-label-sizes.json")));
         services.AddSingleton<AuthenticationStateProvider, Auth>(); services.AddSingleton<IJSRuntime, NoJs>();
         services.AddSingleton<NavigationManager, Nav>();
         await using var provider = services.BuildServiceProvider();
@@ -44,6 +45,7 @@ public sealed class LabSpecimenRenderingTests
         Assert.DoesNotContain("Receive in lab", html);
         Assert.Contains("Serum", html);
         Assert.Contains("sample-queue-tab active\" aria-pressed=\"true\">All Statuses", html);
+        Assert.Contains("Print all labels", html);
         Assert.Contains($"tube={id}", html);
         Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(html, "class=\"sample-history-codes\"").Count);
         var folder = Path.Combine(AppContext.BaseDirectory, "specimen-preview"); Directory.CreateDirectory(folder);

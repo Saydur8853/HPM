@@ -73,6 +73,8 @@ builder.Services.AddSingleton(sp => new LabPrintPreferences(Path.Combine(
     sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", "lab-print-preferences.json")));
 builder.Services.AddSingleton(sp => new LabSpecimenPreferences(Path.Combine(
     sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", "lab-specimen-defaults.json")));
+builder.Services.AddSingleton(sp => new LabTubeLabelPreferences(Path.Combine(
+    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", "lab-tube-label-sizes.json")));
 builder.Services.AddSingleton<UserWorkspacePreferences>();
 builder.Services.AddSingleton<StoreInventoryService>();
 builder.Services.AddSingleton<LedgerReportingService>();
