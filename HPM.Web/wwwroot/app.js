@@ -1181,8 +1181,8 @@ window.hpm = {
             ${isTubeLabelBatch ? `
             @page { size: ${labelWidth}mm ${labelHeight}mm; margin: 0; }
             * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-            html, body { margin: 0 !important; padding: 0 !important; width: ${labelWidth}mm !important; background: white; color: black; font-family: Arial, sans-serif; }
-            .lab-tube-label-batch { display: block !important; width: ${labelWidth}mm !important; margin: 0 !important; padding: 0 !important; }
+            html, body { margin: 0 !important; padding: 0 !important; width: ${labelWidth}mm !important; height: auto !important; min-height: 0 !important; background: white; color: black; font-family: Arial, sans-serif; }
+            .lab-tube-label-batch { display: block !important; width: ${labelWidth}mm !important; height: auto !important; margin: 0 !important; padding: 0 !important; gap: 0 !important; }
             .lab-tube-label-batch .lab-unique-tube-label {
                 display: block !important; width: ${labelWidth}mm !important; height: ${labelHeight}mm !important;
                 min-height: ${labelHeight}mm !important; max-height: ${labelHeight}mm !important;
@@ -1190,6 +1190,7 @@ window.hpm = {
                 font-size: 8.5px; line-height: 1.2; overflow: hidden !important;
                 break-after: page; page-break-after: always;
             }
+            .lab-tube-label-batch .lab-unique-tube-label + .lab-unique-tube-label { break-before: page; page-break-before: always; }
             .lab-tube-label-batch .lab-unique-tube-label:last-child { break-after: auto; page-break-after: auto; }
             .lab-tube-label-batch .lab-unique-tube-label svg { display: block; width: 100%; max-width: 100%; height: 9mm; margin: 0.8mm auto; }
             ` : isUniqueTubeLabel ? `
