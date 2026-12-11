@@ -68,7 +68,7 @@ public sealed class HpmSyncWorker(GatewayConfig config, HttpClient http)
                 throw new InvalidOperationException("This database is bound to a different HPM gateway or URL. Keep the original destination; use a new gateway database for another hospital.");
         }
         var pending = new List<(long Id, GatewayResultRequest Request, int Attempts)>();
-        await using (var query = new NpgsqlCommand("SELECT id,sync_event_id,device_id,sample_id,test_code,result_value,unit,reference_range,flag,completed_at_raw,source_status,sync_attempts FROM results WHERE hpm_sent_at IS NULL AND NOT sync_blocked AND sync_next_at<=now() ORDER BY id LIMIT 50", db))
+        await using (var query = new NpgsqlCommand("SELECT id,sync_event_id,device_id,COALESCE(hpm_sample_id,sample_id),test_code,result_value,unit,reference_range,flag,completed_at_raw,source_status,sync_attempts FROM results WHERE hpm_sent_at IS NULL AND NOT sync_blocked AND sync_next_at<=now() ORDER BY id LIMIT 50", db))
         await using (var r = await query.ExecuteReaderAsync(ct))
         {
             while (await r.ReadAsync(ct)) pending.Add((r.GetInt64(0), new GatewayResultRequest

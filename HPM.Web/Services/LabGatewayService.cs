@@ -69,9 +69,9 @@ public sealed class LabGatewayService(IDbContextFactory<HpmDbContext> factory)
             memo = tube.MemoID;
             if (!await db.EmergencyMemos.AnyAsync(x => x.ID == memo && x.PatientID == tube.PatientID, ct))
                 return "Patient identity on the bill changed after tube allocation. Review the specimen.";
-            var services = tube.Tests.Select(x => x.ServiceID).Distinct().ToArray();
+            var specimenId = tube.ID;
             var maps = await db.LabGatewayMappings.Where(x => x.GatewayID == row.GatewayID && x.DeviceID == row.DeviceID
-                && x.TestCode == row.TestCode && services.Contains(x.ServiceID)).ToListAsync(ct);
+                && x.TestCode == row.TestCode && db.LabSpecimenTests.Any(ordered => ordered.SpecimenID == specimenId && ordered.ServiceID == x.ServiceID)).ToListAsync(ct);
             var candidates = (from link in tube.Tests join map in maps on link.ServiceID equals map.ServiceID select (link, map)).ToList();
             if (candidates.Count == 0) return "No machine test mapping exists for this tube's ordered tests.";
             if (candidates.Count != 1) return "Ambiguous result: more than one ordered test/occurrence matches. Review mapping and specimen assignments; no result was copied.";

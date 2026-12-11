@@ -1,10 +1,11 @@
 using System.Text;
+using Hpm.LabIntegration;
 
 namespace Asoftpro.LabGateway;
 
 public static class MindrayAstmParser
 {
-    public static ParsedMessage Parse(string raw)
+    public static ParsedMessage Parse(string raw, bool useInpOutpTubeBarcode = false)
     {
         var records = raw.Split('\r', StringSplitOptions.RemoveEmptyEntries);
         if (records.Length < 2 || !records[0].StartsWith("H|\\^&|") || !records[^1].StartsWith("L|"))
@@ -19,11 +20,17 @@ public static class MindrayAstmParser
             return new([], "QC", "QC sample retained; no patient results created.");
         if (type.LastOrDefault() != "00001") return new([], "Rejected", "Unsupported Mindray message type; retained for review.");
         var results = new List<ParsedResult>();
-        var sample = ""; var time = ""; var index = 0;
+        var sampleByBarcode = new Dictionary<string, string>(StringComparer.Ordinal);
+        var sample = ""; var inpOutpId = ""; var time = ""; var index = 0;
         foreach (var record in records)
         {
             index++; var f = record.Split('|');
-            if (f[0] == "P") sample = "";
+            if (f[0] == "P")
+            {
+                sample = "";
+                // labXpert ASTM P record, fifth field: patient ID shown as Inp./outp. ID.
+                inpOutpId = Decode(Field(f, 4)).Trim();
+            }
             if (f[0] == "O") { sample = Decode(Field(f, 2)).Split('^')[0]; time = Field(f, 6); }
             if (f[0] != "R") continue;
             var identifier = Field(f, 2).Split('^');
@@ -31,8 +38,18 @@ public static class MindrayAstmParser
             if (IsMetadata(code, name)) continue;
             if (sample.Length == 0 || code.Length == 0 || Field(f, 3).Length == 0)
                 return new([], "Rejected", "Sample ID, test code or result is missing; no partial results saved.");
+            if (useInpOutpTubeBarcode && !LabSampleCode.IsTubeBarcode(inpOutpId))
+                return new([], "Rejected", "Inp./outp. ID must contain the complete HPM tube barcode for this connection. Check the raw message and resend the corrected sample.");
+            if (useInpOutpTubeBarcode && sample != inpOutpId &&
+                (LabSampleCode.IsTubeBarcode(sample) || LabSampleCode.TryParse(sample, out _, out _)))
+                return new([], "Rejected", "Sample ID and Inp./outp. ID identify different possible HPM specimens. Resolve the conflicting IDs on the analyzer before resending.");
+            if (useInpOutpTubeBarcode && !sampleByBarcode.TryAdd(inpOutpId, sample) && sampleByBarcode[inpOutpId] != sample)
+                return new([], "Rejected", "Different analyzer samples share the same Inp./outp. tube barcode in this message. Check each tube before resending.");
             results.Add(new(sample, code, Decode(Field(f, 3)), Decode(Field(f, 4)), Field(f, 5), Field(f, 6), time, index)
-                { TestName = name, SourceStatus = Field(f, 8).Trim() });
+            {
+                TestName = name, SourceStatus = Field(f, 8).Trim(), InpOutpId = inpOutpId,
+                HpmSampleId = useInpOutpTubeBarcode ? inpOutpId : null
+            });
         }
         return new(results, results.Count > 0 ? "Received" : "No results", "Mindray ASTM message retained; results await matching and verification.");
     }
