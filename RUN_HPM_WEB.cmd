@@ -39,6 +39,12 @@ rem 2. Check and ensure SQL Server is running
 echo [2/3] Checking SQL Server (%HPM_SQL_SERVICE%)...
 sc query "%HPM_SQL_SERVICE%" >nul 2>&1
 if errorlevel 1 (
+    rem A developer can set a per-user connection for this launcher.
+    if not defined ConnectionStrings__HpmDatabase if exist "%LOCALAPPDATA%\HPM-Web\development-connection.txt" set /p "ConnectionStrings__HpmDatabase=" < "%LOCALAPPDATA%\HPM-Web\development-connection.txt"
+    if defined ConnectionStrings__HpmDatabase (
+        echo Using the development database connection.
+        goto sqlready
+    )
     echo WARNING: Named SQL service not found. HPM will use its configured connection.
     goto sqlready
 )

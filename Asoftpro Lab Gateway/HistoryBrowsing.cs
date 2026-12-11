@@ -64,6 +64,7 @@ public static class HistoryQuery
         request.Filter.Validate();
         if (request.Page < 0 || request.Anchor < 0) throw new ArgumentException("Invalid history page.");
         var table = kind == HistoryKind.Results ? "results" : "raw_messages";
+        var mindrayHematology = device == "BC760";
         var conditions = new List<string> { "device_id=@device" };
         var parameters = new Dictionary<string, object> { ["device"] = device };
         if (request.Anchor.HasValue) { conditions.Add("id<=@anchor"); parameters["anchor"] = request.Anchor.Value; }
@@ -80,12 +81,14 @@ public static class HistoryQuery
             var columns = kind == HistoryKind.Results
                 ? new[] { "sample_id", "test_code", "test_name", "result_value", "status", "source_status" }
                 : new[] { "parse_status", "detail", "payload" };
+            if (kind == HistoryKind.Results && mindrayHematology) columns = [.. columns, "inp_outp_id", "hpm_sample_id"];
             conditions.Add("(" + string.Join(" OR ", columns.Select(c => $"{c} ILIKE @search ESCAPE '\\'")) + ")");
             parameters["search"] = "%" + request.Filter.Search.Trim().Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
         }
+        var mindrayColumns = mindrayHematology ? """inp_outp_id AS "Inp Outp ID",COALESCE(hpm_sample_id,sample_id) AS "HPM match ID",""" : "";
         var select = count ? "COALESCE(MAX(id),0), COUNT(*)" : kind == HistoryKind.Results
-            ? """
-                id AS "ID",sample_id AS "Sample",test_code AS "Test code",test_name AS "Test",source_status AS "Device status",result_value AS "Result",unit AS "Unit",reference_range AS "Reference range",flag AS "Flag",completed_at_raw AS "Analyzer time",status AS "Status",received_at AS "Received"
+            ? $"""
+                id AS "ID",sample_id AS "Sample",{mindrayColumns}test_code AS "Test code",test_name AS "Test",source_status AS "Device status",result_value AS "Result",unit AS "Unit",reference_range AS "Reference range",flag AS "Flag",completed_at_raw AS "Analyzer time",status AS "Status",received_at AS "Received"
                 """
             : """id AS "ID",received_at AS "Received",parse_status AS "Status",detail AS "Detail",payload""";
         var tail = "";

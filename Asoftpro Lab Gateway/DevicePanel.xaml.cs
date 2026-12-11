@@ -108,7 +108,10 @@ public partial class DevicePanel : UserControl
         HistoryRow_Selected(sender, e);
     }
     private void Results_AutoGeneratingColumn(object sender, DataGridAutoGeneratingColumnEventArgs e)
-    { if (e.PropertyName == "ID") e.Cancel = true; }
+    {
+        if (e.PropertyName == "ID") e.Cancel = true;
+        if (e.PropertyName == "Inp Outp ID") e.Column.Header = "Inp./outp. ID";
+    }
     private void Messages_AutoGeneratingColumn(object sender, DataGridAutoGeneratingColumnEventArgs e)
     { if (e.PropertyName == "payload") e.Cancel = true; }
 }

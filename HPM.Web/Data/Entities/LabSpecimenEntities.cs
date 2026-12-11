@@ -76,6 +76,5 @@ public static class LabTubeCode
     /// True when the text has the shape of a tube barcode (10-digit dated or 12-digit legacy). Whether the tube
     /// exists is decided by looking up <see cref="LabSpecimen.Barcode"/>.
     /// </summary>
-    public static bool IsTubeCode(string? code) =>
-        code is { Length: 10 or 12 } && code[0] is >= '1' and <= '9' && code.All(c => c is >= '0' and <= '9');
+    public static bool IsTubeCode(string? code) => Hpm.LabIntegration.LabSampleCode.IsTubeBarcode(code);
 }

@@ -22,6 +22,8 @@ public partial class ConnectionWindow : Window
         BindIp.Text = settings.BindAddress; DeviceIp.Text = settings.DeviceAddress; DevicePort.Text = settings.Port.ToString();
         Framing.SelectedIndex = settings.FrameMode == "StandardChecksum" ? 1 : 0;
         FramingFields.Visibility = deviceId == "MAGLUMI800" ? Visibility.Visible : Visibility.Collapsed;
+        Bc760BarcodeFields.Visibility = deviceId == "BC760" ? Visibility.Visible : Visibility.Collapsed;
+        UseInpOutpBarcode.IsChecked = settings.UseInpOutpTubeBarcode;
         Enabled.IsChecked = settings.Enabled;
         if (deviceId == "BS240") DeviceInstructions.Text = "Device: TCP/IP, ASTM 1394 or HL7, Unidirectional. Gateway detects the protocol automatically. Enter this mother PC IP and listener port (7118). Enable Auto Connect, Retry after Disconnect and Send Complete Samples. Resend a completed sample after reconnecting; verify sample IDs, test codes and values against the analyzer.";
         if (deviceId == "BC760") DeviceInstructions.Text = "Device: Network Connection, ASTM, labXpert 20.0. Leave labXpert as Server unchecked. Enter this mother PC IP and port (5001). Enable Sample Direct Communication; 2-Way LIS/HIS: Not enabled. Disable Auto transmit QC data; leave graphs and histograms off.";
@@ -48,7 +50,8 @@ public partial class ConnectionWindow : Window
                 if (string.IsNullOrWhiteSpace(BindIp.Text) || string.IsNullOrWhiteSpace(DeviceIp.Text)) throw new ArgumentException("Enter both PC addresses.");
                 if (!int.TryParse(DevicePort.Text, out var port)) throw new ArgumentException("Enter a valid listener port.");
                 config.SetDevice(deviceId, new DeviceConnection { BindAddress = BindIp.Text.Trim(), DeviceAddress = DeviceIp.Text.Trim(), Port = port,
-                    FrameMode = deviceId == "BC760" || Framing.SelectedIndex == 1 ? "StandardChecksum" : "MaglumiLegacy" });
+                    FrameMode = deviceId == "BC760" || Framing.SelectedIndex == 1 ? "StandardChecksum" : "MaglumiLegacy",
+                    UseInpOutpTubeBarcode = deviceId == "BC760" && UseInpOutpBarcode.IsChecked == true });
             }
             else config.SetDevice(deviceId, new DeviceConnection { Port = config.GetDevice(deviceId).Port });
             config.Validate(); saving = true; SaveButton.IsEnabled = false; CancelButton.IsEnabled = false; Enabled.IsEnabled = false; ConnectionFields.IsEnabled = false;

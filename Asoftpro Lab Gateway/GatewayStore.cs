@@ -18,7 +18,7 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
 
     public async Task SaveMessageAsync(string raw, CancellationToken ct)
     {
-        var parsed = deviceId == DeviceId ? AstmParser.Parse(raw) : deviceId == "BC760" ? MindrayAstmParser.Parse(raw)
+        var parsed = deviceId == DeviceId ? AstmParser.Parse(raw) : deviceId == "BC760" ? MindrayAstmParser.Parse(raw, config.GetDevice(deviceId).UseInpOutpTubeBarcode)
             : deviceId == "BS240" ? Bs240Session.Parse(raw) : Hl7Parser.Parse(raw, deviceId);
         var hash = Convert.ToHexString(SHA256.HashData((deviceId == DeviceId ? Encoding.Latin1 : Encoding.UTF8).GetBytes(raw)));
         await using var db = new NpgsqlConnection(config.ConnectionString);
@@ -40,12 +40,14 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
             foreach (var r in parsed.Results)
             {
                 await using var result = new NpgsqlCommand("""
-                    INSERT INTO results(message_id,device_id,sample_id,test_code,result_value,unit,reference_range,flag,completed_at_raw,record_index,test_name,source_status)
-                    VALUES (@message,@device,@sample,@test,@value,@unit,@range,@flag,@completed,@index,@testname,@sourcestatus)
+                    INSERT INTO results(message_id,device_id,sample_id,inp_outp_id,hpm_sample_id,test_code,result_value,unit,reference_range,flag,completed_at_raw,record_index,test_name,source_status)
+                    VALUES (@message,@device,@sample,@inpOutp,@hpmSample,@test,@value,@unit,@range,@flag,@completed,@index,@testname,@sourcestatus)
                     """, db, tx);
                 result.Parameters.AddWithValue("message", (long)id);
                 result.Parameters.AddWithValue("device", deviceId);
                 result.Parameters.AddWithValue("sample", r.SampleId);
+                result.Parameters.AddWithValue("inpOutp", r.InpOutpId);
+                result.Parameters.AddWithValue("hpmSample", NpgsqlTypes.NpgsqlDbType.Text, (object?)r.HpmSampleId ?? DBNull.Value);
                 result.Parameters.AddWithValue("test", r.TestCode);
                 result.Parameters.AddWithValue("value", r.Value);
                 result.Parameters.AddWithValue("unit", r.Unit);
@@ -164,6 +166,8 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
           UNIQUE(message_id,record_index));
         ALTER TABLE results ADD COLUMN IF NOT EXISTS test_name text NOT NULL DEFAULT '';
         ALTER TABLE results ADD COLUMN IF NOT EXISTS source_status text NOT NULL DEFAULT '';
+        ALTER TABLE results ADD COLUMN IF NOT EXISTS inp_outp_id text NOT NULL DEFAULT '';
+        ALTER TABLE results ADD COLUMN IF NOT EXISTS hpm_sample_id text;
         ALTER TABLE results ADD COLUMN IF NOT EXISTS sync_event_id uuid NOT NULL DEFAULT gen_random_uuid();
         ALTER TABLE results ADD COLUMN IF NOT EXISTS hpm_sent_at timestamptz;
         ALTER TABLE results ADD COLUMN IF NOT EXISTS sync_blocked boolean NOT NULL DEFAULT false;

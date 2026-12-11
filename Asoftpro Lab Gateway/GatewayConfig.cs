@@ -126,6 +126,7 @@ public sealed class DeviceConnection
     public string DeviceAddress { get; set; } = "";
     public int Port { get; set; }
     public string FrameMode { get; set; } = "MaglumiLegacy";
+    public bool UseInpOutpTubeBarcode { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Enabled => !string.IsNullOrWhiteSpace(BindAddress) || !string.IsNullOrWhiteSpace(DeviceAddress);
     public void Validate(int databasePort)

@@ -126,6 +126,10 @@ public sealed class LabGatewaySqlTests
                 incomingId = await db.LabGatewayIncomingResults.Where(x => x.EventID == payload.EventId).Select(x => x.ID).SingleAsync();
                 var term = "TEST0000002";
                 Assert.Single(await db.LabGatewayIncomingResults.Where(x => db.LabSpecimens.Any(t => x.SampleID == t.Barcode && t.PatientID == term)).ToListAsync());
+                var tubeCodes = new[] { payload.SampleId };
+                var tubeBills = await db.LabSpecimens.Where(x => EF.Constant(tubeCodes).Contains(x.Barcode)).ToDictionaryAsync(x => x.Barcode, x => x.MemoID);
+                var billIds = tubeBills.Values.ToArray();
+                Assert.Equal(tubeBill, await db.EmergencyMemos.Where(x => EF.Constant(billIds).Contains(x.ID)).Select(x => x.ID).SingleAsync());
             }
             Assert.Contains("Imported as unverified", await service.ImportAsync(incomingId, 7));
             await using (var db = factory.CreateDbContext())

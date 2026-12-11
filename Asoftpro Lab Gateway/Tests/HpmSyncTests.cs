@@ -82,6 +82,36 @@ public sealed class HpmSyncTests
         Assert.Equal(2L, (await store.QueryAsync("SELECT count(*) FROM results")).Rows[0][0]);
     }
 
+    [PostgresFact]
+    public async Task Bc760_stores_both_ids_and_delivers_the_configured_tube_barcode()
+    {
+        await using var cluster = await TestCluster.StartAsync();
+        cluster.Config.HpmSync = Settings();
+        cluster.Config.SetDevice("BC760", new DeviceConnection { Port = 5001, UseInpOutpTubeBarcode = true });
+        var store = new GatewayStore(cluster.Config, "BC760");
+        await store.InitializeAsync();
+        await store.SaveMessageAsync(MindrayTests.BcTubeMessage, CancellationToken.None);
+        await store.SaveMessageAsync(MindrayTests.BcTubeMessage, CancellationToken.None);
+        var row = (await store.QueryAsync("SELECT sample_id, inp_outp_id, hpm_sample_id FROM results")).Rows.Cast<System.Data.DataRow>().Single();
+        Assert.Equal("2", row["sample_id"]);
+        Assert.Equal("2612110001", row["inp_outp_id"]);
+        Assert.Equal("2612110001", row["hpm_sample_id"]);
+        var history = await store.ReadHistoryAsync("BC760", HistoryKind.Results, new(new("2612110001")));
+        var visible = history.Rows.Rows.Cast<System.Data.DataRow>().Single();
+        Assert.Equal("2", visible["Sample"]);
+        Assert.Equal("2612110001", visible["Inp Outp ID"]);
+        Assert.Equal("2612110001", visible["HPM match ID"]);
+
+        cluster.Config.GetDevice("BC760").UseInpOutpTubeBarcode = false;
+        using var http = new HttpClient(new Handler(async request =>
+        {
+            var payload = (await request.Content!.ReadFromJsonAsync<GatewayResultRequest>())!;
+            Assert.Equal("2612110001", payload.SampleId);
+            return Receipt(payload.EventId);
+        }));
+        Assert.Equal(1, await new HpmSyncWorker(cluster.Config, http).SyncOnceAsync());
+    }
+
     private static HpmSyncSettings Settings(string url = "https://hpm.example.com/hospital") => new() { Enabled = true, BaseUrl = url, GatewayId = Guid.NewGuid(), ApiToken = new string('A', 64) };
     private static HttpResponseMessage Receipt(Guid id) => new(HttpStatusCode.OK) { Content = JsonContent.Create(new GatewayReceipt(id, "Stored")) };
     private sealed class Handler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler

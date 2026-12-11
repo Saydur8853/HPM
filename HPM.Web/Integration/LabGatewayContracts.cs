@@ -23,6 +23,9 @@ public sealed record GatewayReceipt(Guid EventId, string Status);
 
 public static class LabSampleCode
 {
+    public static bool IsTubeBarcode(string? code) =>
+        code is { Length: 10 or 12 } && code[0] is >= '1' and <= '9' && code.All(c => c is >= '0' and <= '9');
+
     public static bool TryParse(string? value, out long memoId, out int serviceId)
     {
         memoId = 0; serviceId = 0;

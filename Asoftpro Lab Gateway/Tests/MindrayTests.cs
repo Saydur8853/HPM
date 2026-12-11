@@ -29,6 +29,7 @@ public class MindrayTests
     }
 
     public const string BcMessage = "H|\\^&|1||Mindray^LabXpert^||||||Automated Count^00001|P|LIS2-A2|20140909170247\rP|1|||patientID2001|Michael^Jordan\rO|1|40139349110||||20140805085635\rR|1|^Take Mode^^08001|A||^|^^^^^^\rR|2|^Analyzer^^09001|2#||^|^^^^^^\rR|3|^WBC^^6690-2|15.22|10&S&9/L|4.00^12.00|H^^A^^^^\rR|4|^RBC Histogram. Left Line^^15051|29||^|^^^^^^\rL|1|N\r";
+    public static string BcTubeMessage => BcMessage.Replace("patientID2001", "2612110001").Replace("O|1|40139349110", "O|1|2");
     public const string BsMessage = "MSH|^~\\&|Mindray|BS-240|||20120508094822||ORU^R01|1|P|2.3.1||||0||ASCII|||\rPID|1|1001|||Mike\rOBR|1|12345678|10|^|Y|20120405193926|20120405193914\rOBX|1|NM|2|TBil|100|umol/L|-|N|||F||100|20120405194245|||0|\rOBX|2|NM|5|ALT|98.2|U/L|-|H|||F||98.2|20120405194403|||0|\r";
 
     [Fact] public void BcAstmUsesMindrayCodeAndKeepsFlagsWithoutMetadataResults()
@@ -49,6 +50,50 @@ public class MindrayTests
     }
     [Fact] public void BcMissingSampleRejectsWholeMessage()
     { var p = MindrayAstmParser.Parse(BcMessage.Replace("O|1|40139349110", "O|1|")); Assert.Equal("Rejected", p.Status); Assert.Empty(p.Results); }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, "2612110001")]
+    public void BcKeepsBothIdentifiersAndOnlyUsesInpOutpBarcodeWhenConfigured(bool useInpOutp, string? expected)
+    {
+        var result = Assert.Single(MindrayAstmParser.Parse(BcTubeMessage, useInpOutp).Results);
+        Assert.Equal("2", result.SampleId);
+        Assert.Equal("2612110001", result.InpOutpId);
+        Assert.Equal(expected, result.HpmSampleId);
+    }
+
+    [Theory]
+    [InlineData("2", "", "must contain")]
+    [InlineData("2", "patient123", "must contain")]
+    [InlineData("2612110002", "2612110001", "different possible")]
+    [InlineData("SMP-25-12", "2612110001", "different possible")]
+    public void BcHoldsMissingAndConflictingBarcodes(string sample, string inpOutpId, string expected)
+    {
+        var message = BcTubeMessage.Replace("O|1|2|", $"O|1|{sample}|").Replace("2612110001|Michael", $"{inpOutpId}|Michael");
+        var parsed = MindrayAstmParser.Parse(message, useInpOutpTubeBarcode: true);
+        Assert.Equal("Rejected", parsed.Status);
+        Assert.Empty(parsed.Results);
+        Assert.Contains(expected, parsed.Detail);
+    }
+
+    [Fact]
+    public void BcDoesNotBorrowAnInpOutpIdFromThePreviousPatient()
+    {
+        var message = BcTubeMessage.Replace("L|1|N", "P|2\rO|1|3\rR|1|^WBC^^6690-2|14\rL|1|N");
+        var parsed = MindrayAstmParser.Parse(message, useInpOutpTubeBarcode: true);
+        Assert.Equal("Rejected", parsed.Status);
+        Assert.Empty(parsed.Results);
+    }
+
+    [Fact]
+    public void BcDoesNotSendTwoAnalyzerSamplesUnderOneInpOutpBarcode()
+    {
+        var message = BcTubeMessage.Replace("L|1|N", "O|2|3\rR|1|^WBC^^6690-2|14\rL|1|N");
+        var parsed = MindrayAstmParser.Parse(message, useInpOutpTubeBarcode: true);
+        Assert.Equal("Rejected", parsed.Status);
+        Assert.Empty(parsed.Results);
+        Assert.Contains("share the same", parsed.Detail);
+    }
 
     [Fact] public void BsChemistryUsesBarcodeAndChannelNumber()
     {

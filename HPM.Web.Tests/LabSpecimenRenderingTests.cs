@@ -81,6 +81,7 @@ public sealed class LabSpecimenRenderingTests
         Assert.Contains("DRAFT", html); Assert.DoesNotContain("VERIFIED FINAL REPORT", html);
         Assert.Contains("delta-hosp-banner", html); Assert.Contains("delta-barcodes-strip", html);
         Assert.Contains("delta-patient-box", html); Assert.Contains("delta-signatures-row", html);
+        Assert.True(html.IndexOf("Invoice No", StringComparison.Ordinal) < html.IndexOf("Patient Name", StringComparison.Ordinal));
         Assert.Contains("Reference Value", html); Assert.DoesNotContain("order 11 / occurrence", html);
         Assert.Contains("P000125", html); Assert.Contains("5201", html); Assert.Contains("PENDING", html);
         var folder = Path.Combine(AppContext.BaseDirectory, "specimen-preview"); Directory.CreateDirectory(folder);

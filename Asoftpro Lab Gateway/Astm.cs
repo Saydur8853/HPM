@@ -7,6 +7,8 @@ public sealed record ParsedResult(string SampleId, string TestCode, string Value
 {
     public string TestName { get; init; } = "";
     public string SourceStatus { get; init; } = "";
+    public string InpOutpId { get; init; } = "";
+    public string? HpmSampleId { get; init; }
 }
 public sealed record ParsedMessage(IReadOnlyList<ParsedResult> Results, string Status, string Detail);
 
