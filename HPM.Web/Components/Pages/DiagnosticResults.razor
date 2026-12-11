@@ -493,6 +493,14 @@
                 <div class="results-date-controls" style="display:flex; align-items:center; gap:4px;">
                     @if (!IsImagingMode && !IsSpecialMode)
                     {
+                        <select class="classic-input results-department-filter" aria-label="@I18n.T("Filter by department")"
+                                value="@queueDepartmentFilter" @onchange="OnQueueDepartmentChanged">
+                            <option value="all">@I18n.T("All departments")</option>
+                            @foreach (var department in QueueDepartmentOptions)
+                            {
+                                <option value="@department">@department</option>
+                            }
+                        </select>
                         <div class="results-date-preset-tabs" role="group" aria-label="@I18n.T("Queue date range")">
                             <button type="button" class="results-date-preset-btn @(queueDatePreset == "all" ? "active" : "")"
                                     aria-pressed="@(queueDatePreset == "all")" @onclick='() => SetQueueDatePresetAsync("all")'>
@@ -1222,6 +1230,7 @@
     private List<RecentOrderDto> filteredQueueOrders = [];
     private string queueSearchQuery = "";
     private string queueStatusFilter = "all"; // "all", "Pending", "InProcess", "Verified"
+    private string queueDepartmentFilter = "all";
     private DateTime? queueDateFilter;
     private DateTime? queueDateFrom;
     private DateTime? queueDateTo;
@@ -1252,6 +1261,7 @@
 
     private List<Service> services = [];
     private Dictionary<int, ServiceCategory> categories = [];
+    private Dictionary<int, string> reportDepartments = [];
     private List<DoctorsProfile> doctors = [];
     private List<LabConsultant> labConsultants = [];
     private List<AnalyzerNotePreset> analyzerNotePresets = [];
@@ -1311,6 +1321,7 @@
         public int VerifiedTests { get; set; }
         public string OverallStatus { get; set; } = "Pending";
         public List<string> TestNames { get; set; } = [];
+        public List<string> Departments { get; set; } = [];
         public List<(long ID, string Barcode)> AwaitingReceiptTubes { get; set; } = [];
     }
 
@@ -1339,6 +1350,9 @@
         await LoadAnalyzerNotePresetsAsync();
         services = await db.Services.AsNoTracking().ToListAsync();
         categories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(x => x.ID);
+        reportDepartments = await db.LabReportSettings.AsNoTracking()
+            .Where(x => x.Department != "")
+            .ToDictionaryAsync(x => x.ServiceID, x => x.Department);
         await LoadRecentOrdersAsync(db);
         loadedModeKey = CurrentRouteModeKey;
         initialized = true;
@@ -1560,6 +1574,8 @@
                 VerifiedTests = verifiedTests,
                 OverallStatus = overall,
                 TestNames = validItems.Select(x => ServiceName(x.TestID)).ToList(),
+                Departments = validItems.Select(x => QueueDepartmentName(x.TestID))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList(),
                 AwaitingReceiptTubes = awaitingTubes ?? []
             });
         }
@@ -1578,6 +1594,10 @@
         else if (queueStatusFilter != "all")
         {
             q = q.Where(x => x.OverallStatus == queueStatusFilter);
+        }
+        if (!IsImagingMode && !IsSpecialMode && queueDepartmentFilter != "all")
+        {
+            q = q.Where(x => x.Departments.Contains(queueDepartmentFilter, StringComparer.OrdinalIgnoreCase));
         }
         if (!string.IsNullOrWhiteSpace(queueSearchQuery))
         {
@@ -1624,6 +1644,28 @@
     {
         queueStatusFilter = filter;
         FilterQueueOrders();
+    }
+
+    private void OnQueueDepartmentChanged(ChangeEventArgs e)
+    {
+        queueDepartmentFilter = e.Value?.ToString() ?? "all";
+        FilterQueueOrders();
+    }
+
+    private IEnumerable<string> QueueDepartmentOptions => reportDepartments.Values
+        .Concat(recentOrderDtos.SelectMany(x => x.Departments))
+        .Where(x => !string.IsNullOrWhiteSpace(x))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(x => x, StringComparer.OrdinalIgnoreCase);
+
+    private string QueueDepartmentName(int serviceId)
+    {
+        if (reportDepartments.TryGetValue(serviceId, out var department) && !string.IsNullOrWhiteSpace(department))
+            return department;
+        var service = services.FirstOrDefault(x => x.ID == serviceId);
+        return service?.CategoryID is int categoryId && categories.TryGetValue(categoryId, out var category)
+            ? category.Name
+            : I18n.T("Unassigned");
     }
 
     private void ClearQueueSearch()
