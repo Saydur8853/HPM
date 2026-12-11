@@ -1,6 +1,7 @@
 @page "/diagnostic/gateway-setup"
 @attribute [Authorize(Roles = RoleNames.Administrator)]
 @inject IDbContextFactory<HpmDbContext> DbFactory
+@inject LabGatewayService LabGateway
 @using System.Security.Cryptography
 
 <PageTitle>Lab Gateway Setup | @Branding.HospitalName</PageTitle>
@@ -47,9 +48,9 @@
     </fieldset>
     <fieldset id="gateway-mapping" disabled="@busy" class="card p-3">
         <legend>Machine test mapping</legend>
-        <p>Use the exact code shown in Incoming results. To print in another unit (e.g. 10^3/uL → /Cmm), enter the analyzer unit, a factor and a number format; the report parameter's unit is printed. The analyzer's original value stays in Incoming results.</p>
+        <p>Use the exact code and unit sent by the analyzer. To print in another unit, enter the analyzer unit, a conversion factor and a number format.</p>
         <div class="row g-2">
-            <label class="col-md-4">Gateway<select class="form-select" @bind="selectedGateway"><option value="@Guid.Empty">Select gateway</option>@foreach (var g in gateways) { <option value="@g.ID">@g.Name</option> }</select></label>
+            <label class="col-md-4">Gateway<select class="form-select" @bind="selectedGateway"><option value="@Guid.Empty">Select gateway</option>@foreach (var g in gateways) { <option value="@g.ID">@g.Name · @g.ID</option> }</select></label>
             <label class="col-md-4">Analyzer<select class="form-select" @bind="device"><option>MAGLUMI800</option><option>BS240</option><option>BC760</option></select></label>
             <label class="col-md-4">Analyzer test code<input class="form-control" @bind="testCode" maxlength="100" /></label>
             <label class="col-md-12">HPM test / report parameter<select class="form-select" @bind="parameterId"><option value="0">Select parameter</option>@foreach (var p in parameters.Where(x => !x.IsHeading)) { <option value="@p.ID">@ServiceName(p.ServiceID) — @p.ParameterName (@p.Unit)</option> }</select></label>
@@ -61,6 +62,25 @@
             <div class="col-md-3 align-self-end"><small>e.g. WBC: unit 10^3/uL, × 1000, format 4,330 → report /Cmm</small></div>
         </div>
         <button class="btn btn-primary mt-2" @onclick="SaveMappingAsync">Save mapping</button>
+        @if (device == "BC760")
+        {
+            <div class="row g-2 mt-2 align-items-end">
+                <label class="col-md-6">
+                    CBC report
+                    <select class="form-select" @bind="bc760ReportService">
+                        <option value="0">Select a CBC report</option>
+                        @foreach (var service in services.Where(x => LabGatewayService.IsBc760CbcReport(x.Value)).OrderBy(x => x.Value))
+                        {
+                            <option value="@service.Key">@service.Value (#@service.Key)</option>
+                        }
+                    </select>
+                </label>
+                <div class="col-md-6">
+                    <button type="button" class="btn btn-secondary" disabled="@(bc760ReportService == 0 || !gateways.Any(g => g.ID == selectedGateway && g.Enabled))" @onclick="AddBc760CbcMappingsAsync">Auto-map BC-760 CBC</button>
+                </div>
+                <small>ESR, NRBC and PDW need separate review. Existing mappings are kept.</small>
+            </div>
+        }
         <div class="table-responsive mt-3"><table class="table"><thead><tr><th>Gateway</th><th>Analyzer / code</th><th>HPM parameter</th><th>Unit / conversion</th><th>Action</th></tr></thead><tbody>
         @foreach (var m in mappings)
         {
@@ -82,6 +102,7 @@
     private Guid selectedGateway;
     private Guid issuedGateway;
     private int parameterId;
+    private int bc760ReportService;
     private string analyzerUnit = "", valueFormat = "";
     private decimal valueFactor = 1;
     private bool busy;
@@ -154,7 +175,15 @@
         var converts = valueFactor != 1m || valueFormat != "" || machineUnit != reportUnit;
         map.ParameterID = parameter.ID; map.ExpectedUnit = machineUnit;
         map.ValueFactor = valueFactor; map.ValueFormat = valueFormat == "" ? null : valueFormat; map.ReportUnit = converts ? reportUnit : null;
-        await db.SaveChangesAsync(); message = "Mapping saved. Retry any waiting results from the inbox."; await LoadAsync();
+        await db.SaveChangesAsync(); message = "Mapping saved. Reopen the pathology report to load any matching machine results."; await LoadAsync();
+    });
+    private Task AddBc760CbcMappingsAsync() => RunAsync(async () =>
+    {
+        var outcome = await LabGateway.AddBc760CbcMappingsAsync(selectedGateway, bc760ReportService);
+        await LoadAsync();
+        message = $"BC-760 CBC mappings added: {outcome.Added}. Existing mappings kept: {outcome.AlreadyMapped}.";
+        if (outcome.NeedsReview.Count > 0)
+            message += $" Check parameter names, units or overlapping codes for: {string.Join(", ", outcome.NeedsReview)}.";
     });
     private Task RemoveMappingAsync(int id) => RunAsync(async () =>
     {

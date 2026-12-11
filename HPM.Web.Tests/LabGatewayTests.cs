@@ -12,6 +12,42 @@ public sealed class LabGatewayTests
     private static readonly Guid GatewayId = Guid.Parse("881aab05-d7dc-4df7-98e5-0dcc1f109020");
 
     [Fact]
+    public async Task Bc760_preset_keeps_manual_mappings_and_only_adds_unique_compatible_cbc_parameters()
+    {
+        var factory = await SeedAsync();
+        await using (var db = factory.CreateDbContext())
+        {
+            (await db.Services.SingleAsync()).Name = "CBC, ESR";
+            db.LabTestParameters.AddRange(
+                new LabTestParameter { ServiceID = 32, ParameterName = "Total Leucocyte Count", Unit = "10^9/L" },
+                new LabTestParameter { ServiceID = 32, ParameterName = "Haematocrit/PCV", Unit = "L/L" },
+                new LabTestParameter { ServiceID = 32, ParameterName = "ESR (Westergren Method)", Unit = "mm in 1st hour" },
+                new LabTestParameter { ServiceID = 32, ParameterName = "NRBC", Unit = "%" },
+                new LabTestParameter { ServiceID = 32, ParameterName = "MCV", Unit = "fL" },
+                new LabTestParameter { ServiceID = 32, ParameterName = "MCV", Unit = "fL" });
+            await db.SaveChangesAsync();
+        }
+
+        var service = new LabGatewayService(factory);
+        var outcome = await service.AddBc760CbcMappingsAsync(GatewayId, 32);
+        Assert.Equal(1, outcome.Added);
+        Assert.Equal(1, outcome.AlreadyMapped);
+        Assert.Contains("Haematocrit/PCV", outcome.NeedsReview);
+        Assert.Contains("MCV", outcome.NeedsReview);
+        Assert.Equal(0, (await service.AddBc760CbcMappingsAsync(GatewayId, 32)).Added);
+
+        await using var verify = factory.CreateDbContext();
+        var mappings = await verify.LabGatewayMappings.ToListAsync();
+        Assert.Equal(2, mappings.Count);
+        Assert.Contains(mappings, x => x.TestCode == "HGB" && x.ParameterID == 7);
+        var wbc = Assert.Single(mappings, x => x.TestCode == "6690-2");
+        Assert.Equal("10^3/uL", wbc.ExpectedUnit);
+        Assert.Equal("10^9/L", wbc.ReportUnit);
+        Assert.Equal(1m, wbc.ValueFactor);
+        Assert.Empty(verify.LabTestResults);
+    }
+
+    [Fact]
     public async Task Result_is_matched_to_bill_and_parameter_and_imported_unverified_only_once()
     {
         var factory = await SeedAsync(); var service = new LabGatewayService(factory); var payload = Payload(); payload.Flag = "H^^A^^^^";
