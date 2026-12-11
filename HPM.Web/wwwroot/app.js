@@ -1168,7 +1168,7 @@ window.hpm = {
         const isTubeLabel = isTubeLabelBatch || isUniqueTubeLabel || elementId === 'sample-sticker-print' || elementId === 'tube-label-print' || elementId === 'imaging-tag-print' || (source && (source.classList.contains('specimen-tube-label') || source.classList.contains('tube-labels-container') || source.classList.contains('sample-sticker-label') || source.classList.contains('imaging-study-tag')));
         const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt'))));
         const isA5 = !isTubeLabel && ((source && (source.classList.contains('a5-memo-sheet') || source.classList.contains('print-a5-sheet'))) || (elementId === 'diagnostic-print' && source && !source.classList.contains('print-a4-sheet')));
-        const isLabReport = elementId === 'lab-report-print';
+        const isLabReport = elementId === 'lab-report-print' || elementId === 'lab-machine-copy-print';
         const isPadReport = !!source.querySelector('.delta-pad-mode');
         const padFooterGapCm = isPadReport ? Math.min(5, Math.max(0,
             parseFloat(getComputedStyle(source.querySelector('.delta-pad-mode')).getPropertyValue('--lab-pad-footer-gap')) || 0)) : 0;

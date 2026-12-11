@@ -1,7 +1,28 @@
+using System.Diagnostics;
+
 namespace Asoftpro.LabGateway;
 
 public static class ApplicationDeployment
 {
+    public const string ExecutableName = "Asoftpro Lab Gateway.exe";
+
+    public static bool IsExternalRelease(string executable, string installed) =>
+        File.Exists(installed) && File.Exists(executable)
+        && string.Equals(Path.GetFileName(executable), ExecutableName, StringComparison.OrdinalIgnoreCase)
+        && !SameDirectory(Path.GetDirectoryName(executable)!, Path.GetDirectoryName(installed)!)
+        && !File.Exists(Path.ChangeExtension(executable, ".dll"));
+
+    public static bool IsNewerRelease(string executable, string installed) =>
+        IsExternalRelease(executable, installed)
+        && ReadVersion(executable) is { } incoming && ReadVersion(installed) is { } current && incoming > current;
+
+    private static Version? ReadVersion(string path)
+    {
+        var info = FileVersionInfo.GetVersionInfo(path);
+        return string.IsNullOrWhiteSpace(info.FileVersion) ? null
+            : new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
+    }
+
     private static bool SameDirectory(string source, string destination) =>
         Path.GetFullPath(source).TrimEnd(Path.DirectorySeparatorChar).Equals(
             Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);

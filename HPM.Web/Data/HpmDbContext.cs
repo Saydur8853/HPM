@@ -29,6 +29,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<PatientEncounter> PatientEncounters => Set<PatientEncounter>();
     public DbSet<CashMemoDInvestigation> EmergencyMemos => Set<CashMemoDInvestigation>();
     public DbSet<CashMemoSubDInvestigation> EmergencyMemoItems => Set<CashMemoSubDInvestigation>();
+    public DbSet<DiagnosticPackage> DiagnosticPackages => Set<DiagnosticPackage>();
     public DbSet<DiagnosticCashMemoReturn> DiagnosticCashMemoReturns => Set<DiagnosticCashMemoReturn>();
     public DbSet<DiagnosticCashMemoReturnItem> DiagnosticCashMemoReturnItems => Set<DiagnosticCashMemoReturnItem>();
     public DbSet<CashMemoOT> OTCashMemos => Set<CashMemoOT>();
@@ -757,10 +758,23 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         item.HasKey(x => x.ID);
         item.Property(x => x.MemoID).HasColumnName("Memo_ID");
         item.Property(x => x.TestID).HasColumnName("Test_ID");
-        item.Property(x => x.Rate).HasColumnType("numeric(18,0)");
+        item.Property(x => x.Rate).HasColumnType("numeric(20,2)");
         item.Property(x => x.DiscountPercent).HasColumnName("Discount_Percent").HasColumnType("numeric(5,2)");
         item.Property(x => x.DiscountAmount).HasColumnName("Discount_Amount").HasColumnType("numeric(18,2)").HasDefaultValue(0m);
+        item.Property(x => x.PackageName).HasMaxLength(120);
         item.HasIndex(x => new { x.MemoID, x.SLNo }).IsUnique();
+
+        var package = b.Entity<DiagnosticPackage>();
+        package.ToTable("Diagnostic_Package", table => table.HasCheckConstraint("CK_Diagnostic_Package_Fee", "[Fee] >= 0"));
+        package.Property(x => x.Name).HasMaxLength(120).IsRequired();
+        package.Property(x => x.Fee).HasPrecision(18, 2);
+        package.HasIndex(x => x.Name).IsUnique();
+        package.HasMany(x => x.Items).WithOne().HasForeignKey(x => x.PackageId);
+
+        var packageItem = b.Entity<DiagnosticPackageItem>();
+        packageItem.ToTable("Diagnostic_Package_Item", table => table.HasCheckConstraint("CK_Diagnostic_Package_Item_Quantity", "[Quantity] > 0"));
+        packageItem.HasKey(x => new { x.PackageId, x.ServiceId });
+        packageItem.HasOne<Service>().WithMany().HasForeignKey(x => x.ServiceId).OnDelete(DeleteBehavior.Restrict);
     }
 
     private static void ConfigureDiagnosticReturns(ModelBuilder b)
@@ -1816,6 +1830,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         result.Property(x => x.CancelledAt).HasColumnName("Cancelled_At").HasColumnType("datetime");
         result.Property(x => x.CancellationReason).HasColumnName("Cancellation_Reason").HasMaxLength(500);
         result.Property(x => x.MachineValue).HasColumnName("Machine_Value").HasMaxLength(4000);
+        result.HasOne(x => x.MachineSourceResult).WithMany().HasForeignKey(x => x.MachineSourceResultId)
+            .HasConstraintName("FK_Lab_Test_Result_MachineSourceResult").OnDelete(DeleteBehavior.Restrict);
         result.Property(x => x.MachineFlag).HasColumnName("Machine_Flag").HasMaxLength(30);
         result.Property(x => x.EditedBy).HasColumnName("Edited_By");
         result.Property(x => x.EditedAt).HasColumnName("Edited_At").HasColumnType("datetime");

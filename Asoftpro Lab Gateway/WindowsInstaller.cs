@@ -19,6 +19,86 @@ public static class WindowsInstaller
     private static string AdminFile => Path.Combine(GatewayConfig.Root, "postgres.options");
     private static readonly HttpClient DownloadClient = new() { Timeout = TimeSpan.FromMinutes(30) };
 
+    internal static async Task UpgradeAsync(string source, string installed)
+    {
+        if (!Program.IsAdministrator()) throw new InvalidOperationException("Run the Gateway update as administrator.");
+        FileStream setupLock;
+        try { setupLock = new FileStream(Path.Combine(GatewayConfig.Root, "setup.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException error) { throw new InvalidOperationException("Another Gateway setup or update is already running.", error); }
+        await using var lease = setupLock;
+        if (!ApplicationDeployment.IsNewerRelease(source, installed)) return;
+        if (!ServiceExists(GatewayConfig.ServiceName)) throw new InvalidOperationException("The Gateway receiver service is missing. Run setup to repair the installation.");
+
+        var config = GatewayConfig.Load();
+        var staged = installed + "." + Guid.NewGuid().ToString("N") + ".update";
+        var backup = staged + ".previous";
+        try
+        {
+            File.Copy(source, staged);
+            try
+            {
+                await StopReceiverAsync();
+                await CloseInstalledPortalsAsync(installed);
+                await new GatewayStore(config).InitializeAsync();
+                File.Replace(staged, installed, backup);
+                await StartReceiverAsync();
+            }
+            catch (Exception upgradeError)
+            {
+                try
+                {
+                    if (File.Exists(backup))
+                    {
+                        await StopReceiverAsync();
+                        if (File.Exists(installed)) File.Replace(backup, installed, null);
+                        else File.Move(backup, installed);
+                    }
+                    await StartReceiverAsync();
+                }
+                catch (Exception restoreError)
+                {
+                    throw new InvalidOperationException("The Gateway update failed and the receiver could not be restored. Check the Windows service before retrying.", new AggregateException(upgradeError, restoreError));
+                }
+                throw;
+            }
+            DeleteUpgradeFile(backup);
+        }
+        finally { DeleteUpgradeFile(staged); }
+    }
+
+    private static async Task CloseInstalledPortalsAsync(string installed)
+    {
+        foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(installed)))
+        {
+            using (process)
+            {
+                string? path;
+                try { path = process.MainModule?.FileName; }
+                catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { continue; }
+                if (!string.Equals(path, installed, StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    if (process.CloseMainWindow())
+                    {
+                        try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)); }
+                        catch (System.TimeoutException) { }
+                    }
+                    // Older tray portals hide on WM_CLOSE and must exit before their EXE can be replaced.
+                    if (!process.HasExited) process.Kill();
+                    await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch (Exception error) when ((error is InvalidOperationException or System.ComponentModel.Win32Exception) && process.HasExited) { }
+            }
+        }
+    }
+
+    private static void DeleteUpgradeFile(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { GatewayDiagnostics.Error("Gateway", "Setup", "UPGRADE_CLEANUP_FAILED", error, "Review the temporary Gateway update files in the installation folder."); }
+    }
+
     public static async Task InstallAsync(GatewayConfig config, bool managed, string adminUser, string adminPassword, IProgress<string> progress, string? existingServiceName = null)
     {
         var log = new SetupLog(progress, config.Password, adminPassword);
@@ -297,6 +377,16 @@ public static class WindowsInstaller
             if (service.Status != ServiceControllerStatus.StopPending) service.Stop();
             await Task.Run(() => service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(45)));
         }
+    }
+
+    private static async Task StartReceiverAsync()
+    {
+        using var service = new ServiceController(GatewayConfig.ServiceName);
+        if (service.Status == ServiceControllerStatus.Running) return;
+        if (service.Status == ServiceControllerStatus.StopPending)
+            await Task.Run(() => service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(45)));
+        if (service.Status == ServiceControllerStatus.Stopped) service.Start();
+        await Task.Run(() => service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(45)));
     }
 
     private static Task RunAsync(string executable, IEnumerable<string> arguments, TimeSpan timeout, bool allowFailure = false, SetupLog? log = null)

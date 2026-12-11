@@ -85,6 +85,8 @@ public sealed class LabTestResult
     // The analyzer's original value and flag, kept unchanged; ResultValue/Flag hold what the report prints.
     [StringLength(4000)] public string? MachineValue { get; set; }
     [StringLength(30)] public string? MachineFlag { get; set; }
+    public long? MachineSourceResultId { get; set; }
+    public LabGatewayIncomingResult? MachineSourceResult { get; set; }
     public int? EditedBy { get; set; }
     public DateTime? EditedAt { get; set; }
     public bool IsEditedFromMachine => MachineValue != null && !string.Equals(ResultValue?.Trim(), MachineValue.Trim(), StringComparison.Ordinal);

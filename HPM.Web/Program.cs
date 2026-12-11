@@ -482,6 +482,9 @@ app.MapPost("/account/update-profile-submit", async (HttpContext http, IAntiforg
 
 app.MapPublicAppointmentBooking();
 
+app.MapGet("/diagnostic/gateway-results", (long? bill) => Results.LocalRedirect(bill > 0
+    ? $"/diagnostic/pathology-results?memoId={bill}" : "/diagnostic/pathology-results")).RequireAuthorization();
+
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 

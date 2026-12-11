@@ -246,6 +246,66 @@ public sealed class LabSpecimenWorkflowTests
     }
 
     [Fact]
+    public async Task Report_opening_preserves_machine_source_and_existing_editable_draft()
+    {
+        var f = await SeedAsync(); var specimens = new LabSpecimenService(f);
+        var tube = await specimens.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await specimens.TransitionAsync(tube, "Collect", 7);
+        await specimens.TransitionAsync(tube, "Receive", 8);
+        var barcode = await CodeAsync(f, tube);
+        var gateway = new LabGatewayService(f);
+        await using (var db = f.CreateDbContext())
+        {
+            var map = await db.LabGatewayMappings.SingleAsync(x => x.TestCode == "ALT");
+            map.ExpectedUnit = "ukat/L"; map.ReportUnit = "U/L"; map.ValueFactor = 60;
+            db.LabTestResults.Add(new() { MemoID = 5201, ServiceID = 41, ParameterID = 1, ParameterName = "ALT", ResultValue = "42", Unit = "U/L" });
+            await db.SaveChangesAsync();
+        }
+        await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "0.5", Unit = "ukat/L", SourceStatus = "F" });
+        Assert.Equal(new long[] { 5201 }, await gateway.BillsWithMachineResultsAsync([5201, 5278]));
+        Assert.Empty((await gateway.FillReportDraftAsync(5201, 41, 7)).Runs);
+        await gateway.FillReportDraftAsync(5201, 41, 7);
+
+        await using var verify = f.CreateDbContext();
+        var result = await verify.LabTestResults.Include(x => x.MachineSourceResult).SingleAsync();
+        Assert.Equal("42", result.ResultValue);
+        Assert.Equal("30", result.MachineValue);
+        Assert.Equal("0.5", result.MachineSourceResult!.Value);
+        Assert.Equal("ukat/L", result.MachineSourceResult.Unit);
+        Assert.Equal(tube, result.SpecimenID);
+        Assert.False(result.IsVerified);
+        result.ResultValue = "45";
+        await verify.SaveChangesAsync();
+        Assert.Equal("0.5", (await verify.LabGatewayIncomingResults.SingleAsync()).Value);
+    }
+
+    [Fact]
+    public async Task Report_opening_requires_run_selection_and_confirmation_for_missing_final_status()
+    {
+        var f = await SeedAsync(); var specimens = new LabSpecimenService(f);
+        var tube = await specimens.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await specimens.TransitionAsync(tube, "Collect", 7);
+        await specimens.TransitionAsync(tube, "Receive", 8);
+        var barcode = await CodeAsync(f, tube);
+        var gateway = new LabGatewayService(f);
+        await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "20", Unit = "U/L", SourceStatus = "F", CompletedAtRaw = "20261212110000" });
+        await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "25", Unit = "U/L", CompletedAtRaw = "20261212120000" });
+        var runs = (await gateway.FillReportDraftAsync(5201, 41, 7)).Runs;
+        Assert.Equal(2, runs.Count);
+        var chosen = Assert.Single(runs.Where(x => x.NeedsFinalStatusConfirmation));
+        Assert.Equal(2, (await gateway.FillReportDraftAsync(5201, 41, 7, chosen.Id)).Runs.Count);
+        await using (var verify = f.CreateDbContext()) Assert.Empty(await verify.LabTestResults.ToListAsync());
+
+        await gateway.FillReportDraftAsync(5201, 41, 7, chosen.Id, confirmMissingStatus: true);
+        await gateway.FillReportDraftAsync(5201, 41, 7);
+        await using var db = f.CreateDbContext();
+        var result = await db.LabTestResults.SingleAsync();
+        Assert.Equal("25", result.ResultValue);
+        Assert.False(result.IsVerified);
+        Assert.Equal("Received", (await db.LabGatewayIncomingResults.SingleAsync(x => x.Value == "20")).Status);
+    }
+
+    [Fact]
     public async Task Parent_with_imported_aliquot_values_cannot_be_rejected_and_parameter_rename_does_not_allow_overwrite()
     {
         var f = await SeedAsync(); var s = new LabSpecimenService(f);

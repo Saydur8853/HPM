@@ -14,12 +14,80 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
         await db.OpenAsync(ct);
         await using var cmd = new NpgsqlCommand(Schema, db);
         await cmd.ExecuteNonQueryAsync(ct);
+        await RecoverBc760HistoryAsync(db, ct);
     }
 
-    public async Task SaveMessageAsync(string raw, CancellationToken ct)
+    private static async Task RecoverBc760HistoryAsync(NpgsqlConnection db, CancellationToken ct)
     {
-        var parsed = deviceId == DeviceId ? AstmParser.Parse(raw) : deviceId == "BC760" ? MindrayAstmParser.Parse(raw, config.GetDevice(deviceId).UseInpOutpTubeBarcode)
+        await using var tx = await db.BeginTransactionAsync(ct);
+        await using var migration = new NpgsqlCommand("INSERT INTO gateway_schema(version) VALUES(5) ON CONFLICT DO NOTHING", db, tx);
+        if (await migration.ExecuteNonQueryAsync(ct) == 0) return;
+
+        await using var select = new NpgsqlCommand("""
+            SELECT m.id,m.payload FROM raw_messages m
+            WHERE m.device_id='BC760' AND m.id>@after AND EXISTS (
+                SELECT 1 FROM results r WHERE r.message_id=m.id AND r.device_id='BC760' AND r.inp_outp_id='')
+            ORDER BY m.id LIMIT 50
+            """, db, tx);
+        var after = select.Parameters.AddWithValue("after", 0L);
+        await using var update = new NpgsqlCommand("""
+            UPDATE results r SET inp_outp_id=p.inp_outp_id
+            FROM unnest(@indexes,@samples,@codes,@ids) AS p(record_index,sample_id,test_code,inp_outp_id)
+            WHERE r.message_id=@message AND r.device_id='BC760' AND r.inp_outp_id=''
+              AND r.record_index=p.record_index AND r.sample_id=p.sample_id AND r.test_code=p.test_code
+            """, db, tx);
+        var messageId = update.Parameters.AddWithValue("message", 0L);
+        var indexes = update.Parameters.AddWithValue("indexes", Array.Empty<int>());
+        var samples = update.Parameters.AddWithValue("samples", Array.Empty<string>());
+        var codes = update.Parameters.AddWithValue("codes", Array.Empty<string>());
+        var ids = update.Parameters.AddWithValue("ids", Array.Empty<string>());
+        while (true)
+        {
+            var batch = new List<(long Id, string Payload)>();
+            await using (var rows = await select.ExecuteReaderAsync(ct))
+                while (await rows.ReadAsync(ct)) batch.Add((rows.GetInt64(0), rows.GetString(1)));
+            if (batch.Count == 0) break;
+
+            foreach (var message in batch)
+            {
+                var results = MindrayAstmParser.Parse(message.Payload).Results.Where(result => result.InpOutpId.Length > 0).ToArray();
+                if (results.Length == 0) continue;
+                messageId.Value = message.Id;
+                indexes.Value = results.Select(result => result.RecordIndex).ToArray();
+                samples.Value = results.Select(result => result.SampleId).ToArray();
+                codes.Value = results.Select(result => result.TestCode).ToArray();
+                ids.Value = results.Select(result => result.InpOutpId).ToArray();
+                await update.ExecuteNonQueryAsync(ct);
+            }
+            after.Value = batch[^1].Id;
+        }
+        await tx.CommitAsync(ct);
+    }
+
+    public async Task SaveMessageAsync(string raw, CancellationToken ct) => await SaveMessageAsync(raw, null, ct);
+
+    public async Task<bool> QueueSavedBc760ForHpmAsync(long messageId, string tubeBarcode, CancellationToken ct)
+    {
+        if (deviceId != "BC760" || !Hpm.LabIntegration.LabSampleCode.IsTubeBarcode(tubeBarcode))
+            throw new ArgumentException("Scan or enter the complete HPM tube barcode from the specimen label.");
+        string raw;
+        await using (var db = new NpgsqlConnection(config.ConnectionString))
+        {
+            await db.OpenAsync(ct);
+            await using var select = new NpgsqlCommand("SELECT payload FROM raw_messages WHERE id=@id AND device_id='BC760' AND parse_status='Received'", db);
+            select.Parameters.AddWithValue("id", messageId);
+            raw = await select.ExecuteScalarAsync(ct) as string
+                ?? throw new InvalidOperationException("Select a saved BC-760 result message.");
+        }
+        return await SaveMessageAsync(raw, tubeBarcode, ct);
+    }
+
+    private async Task<bool> SaveMessageAsync(string raw, string? confirmedTube, CancellationToken ct)
+    {
+        var parsed = deviceId == DeviceId ? AstmParser.Parse(raw) : deviceId == "BC760" ? MindrayAstmParser.Parse(raw, confirmedTube != null || config.GetDevice(deviceId).UseInpOutpTubeBarcode)
             : deviceId == "BS240" ? Bs240Session.Parse(raw) : Hl7Parser.Parse(raw, deviceId);
+        if (confirmedTube != null && (parsed.Results.Count == 0 || parsed.Results.Any(r => r.HpmSampleId != confirmedTube)))
+            throw new InvalidOperationException("The scanned barcode must match the Inp./outp. ID for all results in this message.");
         var hash = Convert.ToHexString(SHA256.HashData((deviceId == DeviceId ? Encoding.Latin1 : Encoding.UTF8).GetBytes(raw)));
         await using var db = new NpgsqlConnection(config.ConnectionString);
         await db.OpenAsync(ct);
@@ -35,9 +103,33 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
         insert.Parameters.AddWithValue("status", parsed.Status);
         insert.Parameters.AddWithValue("detail", parsed.Detail);
         var id = await insert.ExecuteScalarAsync(ct);
+        var resultsToSave = parsed.Results;
+        var detail = parsed.Detail;
+        if (id == null && deviceId == "BC760" && parsed.Results.Any(r => r.HpmSampleId != null && r.HpmSampleId != r.SampleId))
+        {
+            // Keep previously queued event payloads immutable. A verified barcode-mode replay gets its own event IDs.
+            await using var original = new NpgsqlCommand("""
+                SELECT r.record_index FROM results r JOIN raw_messages m ON m.id=r.message_id
+                WHERE m.device_id=@device AND m.fingerprint=@hash AND r.hpm_sample_id IS NULL
+                """, db, tx);
+            original.Parameters.AddWithValue("device", deviceId);
+            original.Parameters.AddWithValue("hash", hash);
+            var originalIndexes = new HashSet<int>();
+            await using (var rows = await original.ExecuteReaderAsync(ct))
+                while (await rows.ReadAsync(ct)) originalIndexes.Add(rows.GetInt32(0));
+            resultsToSave = parsed.Results.Where(r => r.HpmSampleId != null && r.HpmSampleId != r.SampleId
+                && originalIndexes.Contains(r.RecordIndex)).ToArray();
+            if (resultsToSave.Count > 0)
+            {
+                detail = "BC-760 transmission received again using Inp./outp. ID for HPM matching. Original results retained.";
+                insert.Parameters["hash"].Value = hash + ":bc760-inp-outp";
+                insert.Parameters["detail"].Value = detail;
+                id = await insert.ExecuteScalarAsync(ct);
+            }
+        }
         if (id != null)
         {
-            foreach (var r in parsed.Results)
+            foreach (var r in resultsToSave)
             {
                 await using var result = new NpgsqlCommand("""
                     INSERT INTO results(message_id,device_id,sample_id,inp_outp_id,hpm_sample_id,test_code,result_value,unit,reference_range,flag,completed_at_raw,record_index,test_name,source_status)
@@ -65,7 +157,7 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
             detail=@detail WHERE id=@device
             """, db, tx);
         update.Parameters.AddWithValue("hasresults", parsed.Results.Count > 0);
-        update.Parameters.AddWithValue("detail", id == null ? "Duplicate transmission acknowledged; no duplicate results created." : parsed.Detail);
+        update.Parameters.AddWithValue("detail", id == null ? "Duplicate transmission acknowledged; no duplicate results created." : detail);
         update.Parameters.AddWithValue("device", deviceId);
         await update.ExecuteNonQueryAsync(ct);
         await tx.CommitAsync(ct);
@@ -74,7 +166,8 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
                 "Open this device's Messages tab for the original message. Check protocol, sample ID and test mapping; order downloads are not supported.");
         else if (id != null)
             GatewayDiagnostics.Write("Info", deviceId, "Results", "MESSAGE_SAVED", "Analyzer message saved.",
-                $"Status: {parsed.Status}; result rows: {parsed.Results.Count}.", "Open the device Results or Messages tab. Capture does not mean clinical approval.");
+                $"Status: {parsed.Status}; result rows: {resultsToSave.Count}.", "Open the device Results or Messages tab. Capture does not mean clinical approval.");
+        return id != null;
     }
 
     public async Task StageFrameAsync(byte[] frame, CancellationToken ct)

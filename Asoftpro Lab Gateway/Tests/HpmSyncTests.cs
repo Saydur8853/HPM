@@ -112,6 +112,89 @@ public sealed class HpmSyncTests
         Assert.Equal(1, await new HpmSyncWorker(cluster.Config, http).SyncOnceAsync());
     }
 
+    [PostgresFact]
+    public async Task Resending_bc760_in_barcode_mode_keeps_the_old_event_and_queues_one_corrected_copy()
+    {
+        await using var cluster = await TestCluster.StartAsync();
+        cluster.Config.HpmSync = Settings();
+        var store = new GatewayStore(cluster.Config, "BC760");
+        await store.InitializeAsync();
+        await store.SaveMessageAsync(MindrayTests.BcTubeMessage, CancellationToken.None);
+        var original = (Guid)(await store.QueryAsync("SELECT sync_event_id FROM results")).Rows[0][0];
+        using (var unauthorized = new HttpClient(new Handler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)))))
+            Assert.Equal(0, await new HpmSyncWorker(cluster.Config, unauthorized).SyncOnceAsync());
+        await store.QueryAsync("UPDATE results SET sync_next_at=now()+interval '1 hour'");
+
+        cluster.Config.SetDevice("BC760", new DeviceConnection { Port = 5001, UseInpOutpTubeBarcode = true });
+        await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => store.SaveMessageAsync(MindrayTests.BcTubeMessage, CancellationToken.None)));
+
+        var rows = (await store.QueryAsync("SELECT sample_id,hpm_sample_id,sync_event_id,sync_attempts FROM results ORDER BY id")).Rows;
+        Assert.Equal(2, rows.Count);
+        Assert.Equal("2", rows[0]["sample_id"]);
+        Assert.Equal(DBNull.Value, rows[0]["hpm_sample_id"]);
+        Assert.Equal(original, rows[0]["sync_event_id"]);
+        Assert.Equal(1, rows[0]["sync_attempts"]);
+        Assert.Equal("2", rows[1]["sample_id"]);
+        Assert.Equal("2612110001", rows[1]["hpm_sample_id"]);
+        Assert.NotEqual(original, rows[1]["sync_event_id"]);
+
+        using var http = new HttpClient(new Handler(async request =>
+        {
+            var payload = (await request.Content!.ReadFromJsonAsync<GatewayResultRequest>())!;
+            Assert.Equal("2612110001", payload.SampleId);
+            Assert.Equal(rows[1]["sync_event_id"], payload.EventId);
+            return Receipt(payload.EventId);
+        }));
+        Assert.Equal(1, await new HpmSyncWorker(cluster.Config, http).SyncOnceAsync());
+    }
+
+    [PostgresFact]
+    public async Task Saved_bc760_message_can_be_queued_only_for_its_confirmed_tube_barcode()
+    {
+        await using var cluster = await TestCluster.StartAsync();
+        var store = new GatewayStore(cluster.Config, "BC760");
+        await store.InitializeAsync();
+        await store.SaveMessageAsync(MindrayTests.BcTubeMessage, CancellationToken.None);
+        var messageId = (long)(await store.QueryAsync("SELECT id FROM raw_messages")).Rows[0][0];
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.QueueSavedBc760ForHpmAsync(messageId, "2612110002", CancellationToken.None));
+        Assert.Equal(1L, (await store.QueryAsync("SELECT count(*) FROM results")).Rows[0][0]);
+        Assert.True(await store.QueueSavedBc760ForHpmAsync(messageId, "2612110001", CancellationToken.None));
+        Assert.False(await store.QueueSavedBc760ForHpmAsync(messageId, "2612110001", CancellationToken.None));
+
+        var rows = (await store.QueryAsync("SELECT sample_id,hpm_sample_id FROM results ORDER BY id")).Rows;
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(DBNull.Value, rows[0]["hpm_sample_id"]);
+        Assert.Equal("2", rows[1]["sample_id"]);
+        Assert.Equal("2612110001", rows[1]["hpm_sample_id"]);
+    }
+
+    [PostgresFact]
+    public async Task Upgrade_recovers_bc760_history_ids_without_changing_delivery()
+    {
+        await using var cluster = await TestCluster.StartAsync();
+        var store = new GatewayStore(cluster.Config, "BC760");
+        await store.InitializeAsync();
+        var message = MindrayTests.BcTubeMessage.Replace("L|1|N", "P|2\rO|1|3\rR|1|^WBC^^6690-2|14\rL|1|N");
+        await store.SaveMessageAsync(message, CancellationToken.None);
+        await store.QueryAsync("""
+            UPDATE results SET inp_outp_id='',hpm_sent_at=now() WHERE sample_id='2';
+            DELETE FROM gateway_schema WHERE version=5;
+            """);
+
+        await store.InitializeAsync();
+        await store.InitializeAsync();
+
+        var history = await store.ReadHistoryAsync("BC760", HistoryKind.Results, new(new("2612110001")));
+        var recovered = Assert.Single(history.Rows.Rows.Cast<System.Data.DataRow>());
+        Assert.Equal("2", recovered["Sample"]);
+        Assert.Equal("2612110001", recovered["Inp Outp ID"]);
+        Assert.Equal("2", recovered["HPM match ID"]);
+        var counts = await store.QueryAsync("SELECT count(*) FILTER (WHERE hpm_sent_at IS NOT NULL), count(*) FILTER (WHERE inp_outp_id='') FROM results");
+        Assert.Equal(1L, counts.Rows[0][0]);
+        Assert.Equal(1L, counts.Rows[0][1]);
+    }
+
     private static HpmSyncSettings Settings(string url = "https://hpm.example.com/hospital") => new() { Enabled = true, BaseUrl = url, GatewayId = Guid.NewGuid(), ApiToken = new string('A', 64) };
     private static HttpResponseMessage Receipt(Guid id) => new(HttpStatusCode.OK) { Content = JsonContent.Create(new GatewayReceipt(id, "Stored")) };
     private sealed class Handler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler

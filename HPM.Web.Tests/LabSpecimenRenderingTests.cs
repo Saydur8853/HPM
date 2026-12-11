@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using HPM.Web.Components.Common;
 using HPM.Web.Components.Pages;
 using HPM.Web.Data;
 using HPM.Web.Data.Entities;
@@ -8,7 +9,9 @@ using HPM.Web.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
 using Microsoft.EntityFrameworkCore;
@@ -17,6 +20,69 @@ namespace HPM.Web.Tests;
 
 public sealed class LabSpecimenRenderingTests
 {
+    [Fact]
+    public async Task Opening_pathology_report_renders_arrival_indicator_and_prefilled_machine_value()
+    {
+        var factory = await LabSpecimenWorkflowTests.SeedAsync();
+        var specimens = new LabSpecimenService(factory);
+        var tubeId = await specimens.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await specimens.TransitionAsync(tubeId, "Collect", 7);
+        await specimens.TransitionAsync(tubeId, "Receive", 7);
+        string barcode;
+        await using (var db = factory.CreateDbContext()) barcode = await db.LabSpecimens.Where(x => x.ID == tubeId).Select(x => x.Barcode).SingleAsync();
+        var gateway = new LabGatewayService(factory);
+        await gateway.ReceiveAsync(Guid.Parse("881aab05-d7dc-4df7-98e5-0dcc1f109020"), new()
+        { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "25", Unit = "U/L", SourceStatus = "F" });
+
+        var services = new ServiceCollection(); services.AddLogging(); services.AddMemoryCache();
+        services.AddSingleton<IDbContextFactory<HpmDbContext>>(factory);
+        services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
+        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton(specimens); services.AddSingleton(gateway);
+        services.AddSingleton<IWebHostEnvironment, RenderingEnvironment>();
+        services.AddSingleton<AuthenticationStateProvider, Auth>(); services.AddSingleton<IJSRuntime, NoJs>();
+        services.AddSingleton<NavigationManager, PathologyNav>(); services.AddSingleton<IComponentActivator, FixtureActivator>();
+        services.AddSingleton(sp => new LabCatalogService(Path.Combine(AppContext.BaseDirectory, "missing-lab-catalog.json"), sp, sp.GetRequiredService<ILogger<LabCatalogService>>()));
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
+        var html = await renderer.Dispatcher.InvokeAsync(async () => (await renderer.RenderComponentAsync<DiagnosticResults>()).ToHtmlString());
+        Assert.Contains("results-machine-arrival", html);
+        Assert.Contains("results-entry-modal", html);
+        Assert.Contains("Machine Values", html);
+        Assert.Contains("value=\"25\"", html);
+        Assert.Contains("Print Machine Copy", html);
+    }
+
+    [Fact]
+    public async Task Machine_copy_prints_raw_analyzer_values_and_excludes_edits_and_signatures()
+    {
+        var services = new ServiceCollection(); services.AddLogging(); services.AddMemoryCache();
+        services.AddSingleton<IDbContextFactory<HpmDbContext>>(await LabSpecimenWorkflowTests.SeedAsync());
+        services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
+        services.AddSingleton<IBarcodeQrService, BarcodeQrService>();
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
+        var html = await renderer.Dispatcher.InvokeAsync(async () => (await renderer.RenderComponentAsync<LabMachineCopy>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(LabMachineCopy.Bill)] = new CashMemoDInvestigation { ID = 5201, PatientName = "Fixture" },
+                [nameof(LabMachineCopy.TestName)] = "CBC",
+                [nameof(LabMachineCopy.Results)] = new List<LabTestResult>
+                {
+                    new() { ParameterName = "Haemoglobin", MachineValue = "15.5", ResultValue = "14.2", Unit = "g/dL",
+                        MachineSourceResult = new() { SampleID = "2612090001", Value = "155", Unit = "g/L" } },
+                    new() { ParameterName = "Manual-only parameter", ResultValue = "3" }
+                }
+            }))).ToHtmlString());
+        Assert.Contains("Machine copy", html);
+        Assert.Contains("2612090001", html);
+        Assert.Contains(">155<", html);
+        Assert.Contains(">g/L<", html);
+        Assert.DoesNotContain("14.2", html);
+        Assert.DoesNotContain("15.5", html);
+        Assert.DoesNotContain("Manual-only parameter", html);
+        Assert.DoesNotContain("signature", html, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task Collection_queue_defaults_to_all_and_renders_bill_date_once_per_tube()
     {
@@ -133,6 +199,7 @@ public sealed class LabSpecimenRenderingTests
             var component = (IComponent)Activator.CreateInstance(type)!;
             if (component is LabDepartmentReports reports) reports.BillId = 5201;
             if (component is LabSpecimens specimens) { specimens.BillId = 5201; Specimens = specimens; }
+            if (component is DiagnosticResults results) results.memoId = 5201;
             return component;
         }
     }
@@ -142,6 +209,16 @@ public sealed class LabSpecimenRenderingTests
             new Claim(ClaimTypes.NameIdentifier, "7"), new Claim(ClaimTypes.Role, RoleNames.Administrator)], "Fixture"))));
     }
     private sealed class Nav : NavigationManager { public Nav() => Initialize("http://localhost/", "http://localhost/diagnostic/department-reports?bill=5201"); }
+    private sealed class PathologyNav : NavigationManager { public PathologyNav() => Initialize("http://localhost/", "http://localhost/diagnostic/pathology-results?memoId=5201"); }
+    private sealed class RenderingEnvironment : IWebHostEnvironment
+    {
+        public string ApplicationName { get; set; } = "HPM.Web.Tests";
+        public string EnvironmentName { get; set; } = "Development";
+        public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
+        public string WebRootPath { get; set; } = AppContext.BaseDirectory;
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+        public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
+    }
     private sealed class NoJs : IJSRuntime
     {
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => ValueTask.FromResult(default(TValue)!);

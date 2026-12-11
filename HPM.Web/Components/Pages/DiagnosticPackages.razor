@@ -1,0 +1,263 @@
+@page "/diagnostic/packages"
+@attribute [Authorize(Roles = RoleNames.Administrator)]
+@inject IDbContextFactory<HpmDbContext> DbFactory
+
+<PageTitle>@I18n.T("Diagnostic Packages", "ডায়াগনস্টিক প্যাকেজ") | @Branding.HospitalName</PageTitle>
+
+<div class="diagnostic-test-master-page">
+    <div class="diagnostic-classic-topbar dtm-page-header">
+        <div class="tickets-top-left dtm-page-heading">
+            <h1 class="tickets-page-title">@I18n.T("Diagnostic Packages", "ডায়াগনস্টিক প্যাকেজ")</h1>
+        </div>
+        <div class="dtm-header-actions">
+            <a class="btn btn-secondary btn-sm" href="/diagnostic/investigations">@I18n.T("Investigations Setup")</a>
+            <a class="btn btn-secondary btn-sm" href="/diagnostic/billing">@I18n.T("Diagnostic Billing", "ডায়াগনস্টিক বিলিং")</a>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(message))
+    {
+        <div role="status" class="alert @(isError ? "danger" : "success")">@message</div>
+    }
+
+    <div class="package-workspace">
+        <section class="dtm-form-card">
+            <div class="dtm-card-header">
+                <h2>@(editor.Id == 0 ? I18n.T("New package", "নতুন প্যাকেজ") : I18n.T("Edit package", "প্যাকেজ সম্পাদনা"))</h2>
+                @if (editor.Id > 0)
+                {
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="NewPackage" disabled="@busy">@I18n.T("New package", "নতুন প্যাকেজ")</button>
+                }
+            </div>
+            <div class="dtm-form-body">
+                <label><span>@I18n.T("Package name", "প্যাকেজের নাম")</span><InputText class="classic-input" maxlength="120" @bind-Value="editor.Name" /></label>
+                <div class="dtm-field-grid">
+                    <label><span>@I18n.T("Fixed package fee", "নির্ধারিত প্যাকেজ ফি") (@I18n.CurrencySymbol)</span><InputNumber class="classic-input" min="0" step="0.01" @bind-Value="editor.Fee" /></label>
+                    <label class="package-active"><InputCheckbox @bind-Value="editor.IsActive" /> @I18n.T("Available in billing", "বিলিংয়ে দেখাবে")</label>
+                </div>
+
+                <label>
+                    <span>@I18n.T("Search tests or materials", "টেস্ট বা মেটেরিয়াল খুঁজুন")</span>
+                    <input class="classic-input" type="search" @bind="search" @bind:event="oninput" />
+                </label>
+                @if (!string.IsNullOrWhiteSpace(search))
+                {
+                    <div class="package-options">
+                        @foreach (var service in MatchingItems)
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="() => AddItem(service.ID)" disabled="@busy">
+                                @service.Name · @I18n.FormatCurrency(DiagnosticPackagePricing.ListRate(service))
+                                @if (IsMaterial(service))
+                                {
+                                    <small>@I18n.T("Material", "মেটেরিয়াল")</small>
+                                }
+                            </button>
+                        }
+                        @if (!MatchingItems.Any())
+                        {
+                            <small>@I18n.T("No matching items", "কোনো আইটেম পাওয়া যায়নি")</small>
+                        }
+                    </div>
+                }
+
+                <details>
+                    <summary>@I18n.T("Add a new billing material", "নতুন বিলিং মেটেরিয়াল যোগ করুন")</summary>
+                    <div class="dtm-field-grid">
+                        <label><span>@I18n.T("Material name", "মেটেরিয়ালের নাম")</span><InputText class="classic-input" maxlength="200" @bind-Value="materialName" /></label>
+                        <label><span>@I18n.T("Regular rate", "নিয়মিত দর")</span><InputNumber class="classic-input" min="0" step="0.01" @bind-Value="materialRate" /></label>
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="CreateMaterialAsync" disabled="@busy">@I18n.T("Save and add material", "মেটেরিয়াল সেভ ও যোগ করুন")</button>
+                </details>
+
+                @if (editor.Items.Count > 0)
+                {
+                    <table class="data-table">
+                        <thead><tr><th>@I18n.T("Item", "আইটেম")</th><th>@I18n.T("Rate")</th><th>@I18n.T("Qty")</th><th></th></tr></thead>
+                        <tbody>
+                            @foreach (var item in editor.Items)
+                            {
+                                <tr @key="item.ServiceId">
+                                    <td>@ItemName(item.ServiceId)</td>
+                                    <td>@I18n.FormatCurrency(ItemRate(item.ServiceId))</td>
+                                    <td><InputNumber class="classic-input package-qty" min="1" @bind-Value="item.Quantity" aria-label="@I18n.T("Quantity")" /></td>
+                                    <td><button type="button" class="btn btn-secondary btn-sm" @onclick="() => editor.Items.Remove(item)" disabled="@busy">@I18n.T("Remove")</button></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+                <dl class="package-totals">
+                    <dt>@I18n.T("Regular total", "নিয়মিত মোট")</dt><dd>@I18n.FormatCurrency(RegularTotal)</dd>
+                    <dt>@I18n.T("Offer Discount", "অফার ছাড়")</dt><dd>@I18n.FormatCurrency(Math.Max(0m, RegularTotal - editor.Fee))</dd>
+                    <dt>@I18n.T("Payable")</dt><dd><strong>@I18n.FormatCurrency(editor.Fee)</strong></dd>
+                </dl>
+                <div><button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@busy">@I18n.T("Save package", "প্যাকেজ সেভ করুন")</button></div>
+            </div>
+        </section>
+        <section class="dtm-form-card">
+            <div class="dtm-card-header"><h2>@I18n.T("Saved packages", "সেভ করা প্যাকেজ")</h2></div>
+            <div class="dtm-form-body">
+                @if (packages.Count == 0)
+                {
+                    <p>@I18n.T("No packages yet", "এখনো কোনো প্যাকেজ নেই")</p>
+                }
+                @foreach (var package in packages)
+                {
+                    <button type="button" class="btn btn-secondary package-option" @onclick="() => Edit(package)" disabled="@busy" aria-pressed="@(editor.Id == package.Id)">
+                        <strong>@package.Name</strong>
+                        <span>@I18n.FormatCurrency(package.Fee) · @package.Items.Count @I18n.T("items") · @(package.IsActive ? I18n.T("Active") : I18n.T("Inactive"))</span>
+                    </button>
+                }
+            </div>
+        </section>
+    </div>
+</div>
+
+@code {
+    private List<DiagnosticPackage> packages = [];
+    private Dictionary<int, Service> catalog = [];
+    private DiagnosticPackage editor = new();
+    private string search = "";
+    private string materialName = "";
+    private decimal materialRate;
+    private string? message;
+    private bool busy;
+    private bool isError;
+
+    private IEnumerable<Service> MatchingItems => catalog.Values
+        .Where(x => x.Name?.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) == true
+            && editor.Items.All(item => item.ServiceId != x.ID))
+        .OrderBy(x => x.Name).Take(12);
+
+    private decimal RegularTotal => editor.Items.Sum(x => ItemRate(x.ServiceId) * x.Quantity);
+    private string ItemName(int id) => catalog.GetValueOrDefault(id)?.Name ?? $"#{id}";
+    private decimal ItemRate(int id) => catalog.TryGetValue(id, out var service) ? DiagnosticPackagePricing.ListRate(service) : 0m;
+    private static bool IsMaterial(Service service) => service.DiagnosticType == DiagnosticTestRouting.Material;
+
+    protected override async Task OnInitializedAsync() => await ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var (_, _, tests) = await MasterCache.GetDiagnosticCatalogAsync();
+        var materials = await db.Services.AsNoTracking().Where(x => x.DiagnosticType == DiagnosticTestRouting.Material).ToListAsync();
+        catalog = tests.Concat(materials).DistinctBy(x => x.ID).ToDictionary(x => x.ID);
+        packages = await db.DiagnosticPackages.AsNoTracking().Include(x => x.Items).OrderBy(x => x.Name).ToListAsync();
+    }
+
+    private void NewPackage()
+    {
+        editor = new();
+        search = "";
+        message = null;
+    }
+
+    private void Edit(DiagnosticPackage package)
+    {
+        editor = new()
+        {
+            Id = package.Id, Name = package.Name, Fee = package.Fee, IsActive = package.IsActive,
+            Items = package.Items.OrderBy(x => x.ServiceId).Select(x => new DiagnosticPackageItem { ServiceId = x.ServiceId, Quantity = x.Quantity }).ToList()
+        };
+        search = "";
+        message = null;
+    }
+
+    private void AddItem(int serviceId)
+    {
+        if (editor.Items.All(x => x.ServiceId != serviceId))
+            editor.Items.Add(new DiagnosticPackageItem { ServiceId = serviceId });
+        search = "";
+    }
+
+    private async Task CreateMaterialAsync()
+    {
+        var name = materialName.Trim();
+        if (name.Length is 0 or > 200 || materialRate < 0 || materialRate > DiagnosticPackagePricing.MaximumAmount || decimal.Round(materialRate, 2) != materialRate)
+        {
+            SetMessage("Enter a material name and a valid regular rate with up to two decimal places.", true);
+            return;
+        }
+
+        busy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var existing = await db.Services.AsNoTracking().FirstOrDefaultAsync(x => x.DiagnosticType == DiagnosticTestRouting.Material && x.Name == name);
+            if (existing is not null)
+            {
+                SetMessage("A material with this name already exists. Find it using the item search.", true);
+                catalog[existing.ID] = existing;
+                search = existing.Name ?? name;
+                return;
+            }
+            var material = new Service { Name = name, DiagnosticType = DiagnosticTestRouting.Material, SaleRate = materialRate };
+            db.Services.Add(material);
+            await db.SaveChangesAsync();
+            catalog[material.ID] = material;
+            AddItem(material.ID);
+            materialName = "";
+            materialRate = 0;
+            SetMessage("Billing material saved. Save the package to include it.", false);
+        }
+        catch (DbUpdateException)
+        {
+            SetMessage("The material could not be saved. Check the details and try again.", true);
+        }
+        finally { busy = false; }
+    }
+
+    private async Task SaveAsync()
+    {
+        var name = editor.Name.Trim();
+        if (name.Length is 0 or > 120)
+        {
+            SetMessage("Enter a package name of up to 120 characters.", true);
+            return;
+        }
+
+        busy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var ids = editor.Items.Select(x => x.ServiceId).ToArray();
+            var currentItems = await db.Services.AsNoTracking().Where(x => ids.Contains(x.ID)).ToDictionaryAsync(x => x.ID);
+            if (editor.IsActive) DiagnosticPackagePricing.BuildLines(editor, currentItems);
+            else if (editor.Fee < 0 || editor.Fee > DiagnosticPackagePricing.MaximumAmount || decimal.Round(editor.Fee, 2) != editor.Fee
+                || editor.Items.Any(x => x.Quantity < 1 || !currentItems.ContainsKey(x.ServiceId)))
+                throw new InvalidOperationException("Check the fee, items and quantities before saving.");
+            if (await db.DiagnosticPackages.AnyAsync(x => x.Id != editor.Id && x.Name == name))
+                throw new InvalidOperationException("A package with this name already exists.");
+
+            var saved = editor.Id == 0
+                ? new DiagnosticPackage()
+                : await db.DiagnosticPackages.Include(x => x.Items).SingleAsync(x => x.Id == editor.Id);
+            if (saved.Id == 0) db.DiagnosticPackages.Add(saved);
+            saved.Name = name;
+            saved.Fee = editor.Fee;
+            saved.IsActive = editor.IsActive;
+            saved.Items.RemoveAll(x => !ids.Contains(x.ServiceId));
+            foreach (var item in editor.Items)
+            {
+                var stored = saved.Items.FirstOrDefault(x => x.ServiceId == item.ServiceId);
+                if (stored is null)
+                    saved.Items.Add(new DiagnosticPackageItem { ServiceId = item.ServiceId, Quantity = item.Quantity });
+                else
+                    stored.Quantity = item.Quantity;
+            }
+            await db.SaveChangesAsync();
+            await ReloadAsync();
+            Edit(packages.Single(x => x.Id == saved.Id));
+            SetMessage("Package saved.", false);
+        }
+        catch (InvalidOperationException ex) { SetMessage(ex.Message, true); }
+        catch (DbUpdateException) { SetMessage("The package could not be saved. Reload the page and try again.", true); }
+        finally { busy = false; }
+    }
+
+    private void SetMessage(string text, bool error)
+    {
+        message = I18n.T(text);
+        isError = error;
+    }
+}

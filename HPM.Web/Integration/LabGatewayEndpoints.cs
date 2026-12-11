@@ -37,6 +37,10 @@ public static class LabGatewayEndpoints
             catch (System.Text.Json.JsonException) { return Results.BadRequest(new { error = "Invalid JSON." }); }
             if (payload == null || !payload.IsValid()) return Results.BadRequest(new { error = "Invalid result payload or field length." });
             try { return Results.Ok(await service.ReceiveAsync(id, payload, ct)); }
+            catch (ArgumentException error) when (error.ParamName == nameof(GatewayResultRequest.SampleId))
+            {
+                return Results.BadRequest(new { code = "sample_not_registered", error = "No registered HPM tube or billed legacy sample matches this identifier." });
+            }
             catch (InvalidOperationException) { return Results.Conflict(new { error = "Event conflict or gateway disabled. Review configuration; result has not been replaced." }); }
         }).AllowAnonymous().DisableAntiforgery().RequireRateLimiting("lab-gateway");
     }

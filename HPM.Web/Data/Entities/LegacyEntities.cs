@@ -106,6 +106,8 @@ public sealed class CashMemoSubDInvestigation
     [Range(0, 100)] public decimal? DiscountPercent { get; set; }
     /// <summary>All discount carried by this line: its own % plus its share of the bill-level discount.</summary>
     [Range(0, 9999999999999999d)] public decimal DiscountAmount { get; set; }
+    public int? PackageId { get; set; }
+    public string? PackageName { get; set; }
     public CashMemoDInvestigation? Memo { get; set; }
 }
 

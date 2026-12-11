@@ -58,7 +58,17 @@ public sealed class LabGatewayTests
         if (scenario == "missing-mapping") payload.TestCode = "UNKNOWN";
         if (scenario == "wrong-unit") payload.Unit = "g/L";
         if (scenario == "preliminary") payload.SourceStatus = "P";
-        await service.ReceiveAsync(GatewayId, payload);
+        if (scenario is "patient-only" or "missing-bill" or "wrong-test")
+        {
+            await using var oldInbox = factory.CreateDbContext();
+            oldInbox.LabGatewayIncomingResults.Add(new()
+            {
+                GatewayID = GatewayId, EventID = payload.EventId, SampleID = payload.SampleId,
+                DeviceID = payload.DeviceId, TestCode = payload.TestCode, Value = payload.Value
+            });
+            await oldInbox.SaveChangesAsync();
+        }
+        else await service.ReceiveAsync(GatewayId, payload);
         long id;
         await using (var db = factory.CreateDbContext())
         {
@@ -73,6 +83,46 @@ public sealed class LabGatewayTests
         await using var verify = factory.CreateDbContext();
         Assert.Equal("Needs attention", (await verify.LabGatewayIncomingResults.SingleAsync()).Status);
         Assert.DoesNotContain(await verify.LabTestResults.ToListAsync(), x => x.ResultValue == "12.1");
+    }
+
+    [Theory]
+    [InlineData("2")]
+    [InlineData("2612090001")]
+    [InlineData("PATIENT-A")]
+    [InlineData("SMP-9999-32")]
+    [InlineData("SMP-1250-99")]
+    public async Task Unregistered_sample_is_rejected_before_writing_to_the_inbox(string sample)
+    {
+        var factory = await SeedAsync();
+        var service = new LabGatewayService(factory);
+        var payload = Payload();
+        payload.SampleId = sample;
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => service.ReceiveAsync(GatewayId, payload));
+        Assert.Equal(nameof(GatewayResultRequest.SampleId), error.ParamName);
+        await using var db = factory.CreateDbContext();
+        Assert.Empty(await db.LabGatewayIncomingResults.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Registered_tube_can_receive_results_before_collection_and_mapping()
+    {
+        var factory = await SeedAsync();
+        var payload = Payload();
+        payload.SampleId = "2612090001";
+        payload.TestCode = "UNMAPPED";
+        await using (var db = factory.CreateDbContext())
+        {
+            db.LabSpecimens.Add(new() { Barcode = payload.SampleId, MemoID = 1250, PatientID = "PATIENT-A", SpecimenType = "Whole blood" });
+            await db.SaveChangesAsync();
+        }
+
+        var service = new LabGatewayService(factory);
+        Assert.Equal("Stored", (await service.ReceiveAsync(GatewayId, payload)).Status);
+        Assert.Equal("Stored", (await service.ReceiveAsync(GatewayId, payload)).Status);
+        await using var verify = factory.CreateDbContext();
+        Assert.Equal(payload.SampleId, (await verify.LabGatewayIncomingResults.SingleAsync()).SampleID);
+        Assert.Empty(await verify.LabTestResults.ToListAsync());
     }
 
     [Fact]

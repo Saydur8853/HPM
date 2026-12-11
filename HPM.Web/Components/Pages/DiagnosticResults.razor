@@ -14,12 +14,14 @@
 @inject HospitalSetupService Branding
 @inject IWebHostEnvironment HostEnv
 @inject LabSpecimenService Specimens
+@inject LabGatewayService LabGateway
+@inject ILogger<DiagnosticResults> Logger
 @implements IDisposable
 @using HPM.Web.Components.Common
 
 <PageTitle>@I18n.T(IsSpecialMode ? "Special Investigation Report" : IsImagingMode ? "Imaging Report Entry" : "Pathology Results & Report") | @Branding.HospitalName</PageTitle>
 
-<div class="results-classic-fit">
+<div class="results-classic-fit @(IsPathologyMode ? "pathology-results" : "")">
     <!-- Clean Minimal Topbar with Integrated Search -->
     <div class="results-classic-topbar" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
         <div class="tickets-top-left" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -40,10 +42,6 @@
         </div>
 
         <div style="display:flex; align-items:center; gap:6px; flex:0 1 430px; min-width:260px;">
-            @if (!IsImagingMode && !IsSpecialMode)
-            {
-                <a href="@(selectedMemo == null ? "/diagnostic/gateway-results" : $"/diagnostic/gateway-results?bill={selectedMemo.ID}")" class="btn btn-secondary results-machine-link">Machine results</a>
-            }
             <div style="position:relative; flex:1; min-width:0;">
                 <input type="text"
                        class="classic-input"
@@ -238,6 +236,28 @@
                             </div>
                         }
 
+                        @if (IsPathologyMode && (machineDraft.Notice != null || machineDraft.Runs.Count > 0))
+                        {
+                            <div class="results-machine-review" role="status">
+                                @if (machineDraft.Notice != null) { <div>@machineDraft.Notice</div> }
+                                @if (machineDraft.Runs.Count > 0)
+                                {
+                                    <label for="results-machine-run">@I18n.T("Machine run")</label>
+                                    <select id="results-machine-run" class="form-select" @bind="selectedMachineRun" @bind:after="ResetMachineStatusConfirmation">
+                                        <option value="">@I18n.T("Select a run")</option>
+                                        @foreach (var run in machineDraft.Runs)
+                                        {
+                                            <option value="@run.Id">@MachineDeviceName(run.Device) · @run.Barcode · @MachineRunTime(run)</option>
+                                        }
+                                    </select>
+                                    @if (SelectedRunNeedsConfirmation)
+                                    {
+                                        <label><input type="checkbox" @bind="confirmedMachineFinalStatus" /> @I18n.T("I checked the result on the analyzer and confirm it is ready to use.")</label>
+                                    }
+                                    <button type="button" class="btn btn-secondary" disabled="@(loadingMachineDraft || selectedMachineRun == null || (SelectedRunNeedsConfirmation && !confirmedMachineFinalStatus))" @onclick="UseMachineRunAsync">@I18n.T("Use machine run")</button>
+                                }
+                            </div>
+                        }
                         <!-- Clean Parameter / Section Table -->
                         <div id="publish-parameters" tabindex="-1" class="results-param-table-wrap">
                             <table class="data-table">
@@ -245,6 +265,7 @@
                                     <tr>
                                         <th style="width: 34px; text-align:center;">#</th>
                                         <th>@I18n.T(IsImagingMode ? "Section" : "Parameter")</th>
+                                        @if (ShowMachineColumn) { <th class="results-machine-column">@MachineColumnTitle</th> }
                                         <th style="width:@(IsImagingMode ? "430px" : "195px");">@I18n.T(IsImagingMode ? "Findings" : "Result") <span style="color:#dc2626;">*</span></th>
                                         @if (!IsImagingMode)
                                         {
@@ -269,6 +290,17 @@
                                                 }
                                                 else { <span class="results-parameter-label">@row.ParameterName</span> }
                                             </td>
+                                            @if (ShowMachineColumn)
+                                            {
+                                                <td class="results-machine-value">
+                                                    @if (!isHeaderRow && row.MachineValue != null)
+                                                    {
+                                                        <span>@OriginalMachineValue(row)</span>
+                                                        @if (row.MachineSourceResult is { } source && !string.IsNullOrWhiteSpace(source.Unit) && source.Unit != row.Unit)
+                                                        { <small>@source.Unit</small> }
+                                                    }
+                                                </td>
+                                            }
                                             @if (isHeaderRow)
                                             {
                                                 <td colspan="3" style="color:#64748b; font-size:11px; font-style:italic; padding-left:10px;">
@@ -294,7 +326,6 @@
                                                         @if (row.IsEditedFromMachine)
                                                         {
                                                             <div class="results-machine-original" style="display:flex; align-items:center; gap:6px; margin-top:3px; font-size:10.5px; color:#92400e;">
-                                                                <span>@I18n.T("Machine"): <b>@row.MachineValue</b></span>
                                                                 <button type="button" class="tickets-icon-action" style="height:20px; padding:0 6px; font-size:10.5px;" @onclick="() => RestoreMachineValue(row)" title="@I18n.T("Restore the machine value")">@I18n.T("Restore")</button>
                                                             </div>
                                                         }
@@ -471,6 +502,10 @@
                         }
                     </div>
                     <div style="display:flex; align-items:center; gap:6px;">
+                        @if (ShowMachineColumn && ActiveTestHasAnalyzerValues)
+                        {
+                            <button class="btn btn-secondary tickets-btn" type="button" @onclick="PrintMachineCopyAsync">@I18n.T("Print Machine Copy")</button>
+                        }
                         <button class="btn btn-secondary tickets-btn" type="button" @onclick="CloseResultEntryAsync">
                             @I18n.T("Close")
                         </button>
@@ -630,7 +665,11 @@
                                         }
                                         else
                                         {
-                                            <button type="button" class="btn btn-secondary" @onclick="() => SelectOrder(o.ID)">@I18n.T("Open results")</button>
+                                            @if (billsWithMachineResults.Contains(o.ID))
+                                            {
+                                                <span class="results-machine-arrival" role="img" aria-label="Machine results received" title="Machine results received"></span>
+                                            }
+                                            <button type="button" class="btn btn-secondary" disabled="@loadingMachineDraft" @onclick="() => SelectOrder(o.ID)">@I18n.T("Open results")</button>
                                         }
                                         @if (o.OverallStatus == "Verified") { <button type="button" class="btn btn-primary" disabled="@openingPreview" @onclick="() => OpenPublishedPreviewAsync(o.ID)">Preview / Print</button> }
                                     </div></td>
@@ -702,6 +741,13 @@
         </div>
     </div>
 </div>
+
+@if (showResultEntryModal && selectedMemo != null && ShowMachineColumn && ActiveTestHasAnalyzerValues)
+{
+    <div hidden>
+        <LabMachineCopy Bill="selectedMemo" TestName="@ServiceName(activeTestId)" Results="currentTestResults" Training="machineCopyTraining" />
+    </div>
+}
 
 @if (showMachineReportPreview && selectedMemo != null)
 {
@@ -1300,6 +1346,19 @@
     private DateTime? queueDateTo;
     private string queueDatePreset = "all";
     private bool openingPreview;
+    private bool IsPathologyMode => !IsImagingMode && !IsSpecialMode;
+    private readonly CancellationTokenSource machineArrivalLifetime = new();
+    private HashSet<long> billsWithMachineResults = [];
+    private LabGatewayService.MachineDraftOutcome machineDraft = new([]);
+    private long? selectedMachineRun;
+    private bool confirmedMachineFinalStatus;
+    private bool loadingMachineDraft;
+    private bool machineCopyTraining;
+    private bool SelectedRunNeedsConfirmation => machineDraft.Runs.Any(run => run.Id == selectedMachineRun && run.NeedsFinalStatusConfirmation);
+    private bool ShowMachineColumn => IsPathologyMode;
+    private string MachineColumnTitle => currentTestResults.Any(r => r.MachineSourceResult != null)
+        && currentTestResults.Where(r => r.MachineSourceResult != null).All(r => r.MachineSourceResult!.DeviceID == "BC760")
+        ? "BC-760 values" : I18n.T("Machine Values");
 
     private List<LabTestResult> allResults = [];
     private List<LabTestResult> currentTestResults = [];
@@ -1450,6 +1509,41 @@
     }
 
     protected override async Task OnParametersSetAsync() => await SyncRouteModeAsync();
+
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) _ = WatchMachineArrivalsAsync(machineArrivalLifetime.Token);
+        return Task.CompletedTask;
+    }
+
+    private async Task WatchMachineArrivalsAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+                await InvokeAsync(async () => { if (await RefreshMachineArrivalsAsync(ct)) StateHasChanged(); });
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (ObjectDisposedException) when (ct.IsCancellationRequested) { }
+    }
+
+    private async Task<bool> RefreshMachineArrivalsAsync(CancellationToken ct)
+    {
+        if (!IsPathologyMode) return false;
+        try
+        {
+            var arrived = await LabGateway.BillsWithMachineResultsAsync(recentOrderDtos.Select(x => x.ID).ToArray(), ct);
+            if (ct.IsCancellationRequested || !IsPathologyMode || arrived.SetEquals(billsWithMachineResults)) return false;
+            billsWithMachineResults = arrived;
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogDebug(ex, "Could not refresh the pathology machine result indicators.");
+            return false;
+        }
+    }
 
     private void HandleLocationChanged(object? sender, LocationChangedEventArgs e) => _ = InvokeAsync(SyncRouteModeAsync);
 
@@ -1661,6 +1755,7 @@
 
         recentOrderDtos = list;
         FilterQueueOrders();
+        await RefreshMachineArrivalsAsync(machineArrivalLifetime.Token);
     }
 
     private void FilterQueueOrders()
@@ -1800,8 +1895,10 @@
 
     private async Task OpenTestAsync(int testId)
     {
+        if (loadingMachineDraft) return;
         if (testId == activeTestId)
         {
+            if (!showResultEntryModal && IsPathologyMode) await SwitchActiveTest(testId);
             showResultEntryModal = true;
             return;
         }
@@ -1934,6 +2031,7 @@
 
     private async Task LoadMemoAsync()
     {
+        if (loadingMachineDraft) return;
         if (!searchMemoId.HasValue || searchMemoId.Value <= 0)
         {
             Fail(I18n.IsBangla ? "একটি সঠিক মেমো নম্বর লিখুন।" : "Enter a valid diagnostic memo number.");
@@ -1962,9 +2060,10 @@
                 .Distinct()
                 .ToList()
             : [];
-        allResults = await db.LabTestResults.AsNoTracking()
+        allResults = await db.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult)
             .Where(x => x.MemoID == selectedMemo.ID)
             .ToListAsync();
+        machineCopyTraining = IsPathologyMode && await LabTrainingGuard.IsTrainingAsync(db, selectedMemo.ID);
         lastDraftSavedAt = null;
 
         if (orderItems.Count > 0)
@@ -1991,9 +2090,30 @@
         message = "";
     }
 
-    private async Task SwitchActiveTest(int testId)
+    private async Task SwitchActiveTest(int testId, long? selectedRun = null, bool confirmMissingStatus = false)
     {
         activeTestId = testId;
+        machineDraft = new([]);
+        selectedMachineRun = null;
+        confirmedMachineFinalStatus = false;
+        if (IsPathologyMode && !openingPreview && selectedMemo is { } bill && CurrentUserId((await AuthStateProvider.GetAuthenticationStateAsync()).User) is { } reviewer)
+        {
+            loadingMachineDraft = true;
+            try
+            {
+                machineDraft = await LabGateway.FillReportDraftAsync(bill.ID, testId, reviewer, selectedRun, confirmMissingStatus);
+                await using var machineDb = await DbFactory.CreateDbContextAsync();
+                allResults = await machineDb.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult)
+                    .Where(x => x.MemoID == bill.ID).ToListAsync();
+                if (machineDraft.Runs.Count == 1) selectedMachineRun = machineDraft.Runs[0].Id;
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "Could not load machine results for a pathology draft.");
+                machineDraft = new([], "Machine results could not be loaded. Reopen this report to retry.");
+            }
+            finally { loadingMachineDraft = false; }
+        }
         currentTestResults = allResults.Where(r => r.ServiceID == testId).ToList();
         isVerified = currentTestResults.Count > 0 && currentTestResults.All(x => x.IsVerified);
         selectedDoctorId = currentTestResults.Where(x => x.ReportedBy.HasValue).Select(x => x.ReportedBy!.Value).FirstOrDefault();
@@ -2046,6 +2166,7 @@
                     {
                         MemoID = selectedMemo?.ID ?? 0,
                         ServiceID = testId,
+                        ParameterID = t.ID,
                         ParameterName = t.ParameterName,
                         Unit = t.Unit,
                         ReferenceRange = t.ReferenceRange,
@@ -2065,13 +2186,14 @@
         else if (templates.Count > 0)
         {
             manualExtraNames.Clear();
-            if (!IsImagingMode && currentTestResults.Any(x => x.SpecimenID != null))
+            if (IsPathologyMode && currentTestResults.Any(x => x.MachineValue != null || x.SpecimenID != null))
             {
-                foreach (var extra in templates.Where(t => t.IsOptional && !t.IsHeading))
+                foreach (var template in templates)
                 {
-                    manualExtraNames.Add(extra.ParameterName.Trim());
-                    if (!currentTestResults.Any(r => r.ParameterID == extra.ID || string.Equals(r.ParameterName?.Trim(), extra.ParameterName.Trim(), StringComparison.OrdinalIgnoreCase)))
-                        currentTestResults.Add(new LabTestResult { MemoID = selectedMemo?.ID ?? 0, ServiceID = testId, ParameterID = extra.ID, ParameterName = extra.ParameterName, Unit = extra.Unit, ReferenceRange = extra.ReferenceRange, Flag = "Normal" });
+                    if (template.IsOptional && !template.IsHeading && currentTestResults.Any(x => x.SpecimenID != null)) manualExtraNames.Add(template.ParameterName.Trim());
+                    if (!currentTestResults.Any(r => r.ParameterID == template.ID || string.Equals(r.ParameterName?.Trim(), template.ParameterName.Trim(), StringComparison.OrdinalIgnoreCase)))
+                        currentTestResults.Add(new LabTestResult { MemoID = selectedMemo?.ID ?? 0, ServiceID = testId, ParameterID = template.ID,
+                            ParameterName = template.ParameterName, Unit = template.Unit, ReferenceRange = template.ReferenceRange, Flag = template.IsHeading ? "Header" : "Normal" });
                 }
                 // Show rows in report order.
                 currentTestResults = currentTestResults
@@ -2103,6 +2225,26 @@
         }).ToList();
         draftSnapshot = BuildDraftSnapshot();
     }
+
+    private async Task UseMachineRunAsync()
+    {
+        if (loadingMachineDraft || selectedMachineRun is not { } runId || (SelectedRunNeedsConfirmation && !confirmedMachineFinalStatus)) return;
+        if (!await AutoSaveDraftAsync()) return;
+        await SwitchActiveTest(activeTestId, runId, confirmedMachineFinalStatus);
+    }
+
+    private void ResetMachineStatusConfirmation() => confirmedMachineFinalStatus = false;
+
+    private static string MachineRunTime(LabGatewayService.MachineRunOption run) =>
+        DateTime.TryParseExact(run.AnalyzerTime, "yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out var time) ? time.ToString("dd MMM yyyy HH:mm:ss") : $"{run.ReceivedAt:dd MMM yyyy HH:mm:ss} UTC";
+
+    private static string MachineDeviceName(string device) => device switch { "BC760" => "BC-760", "BS240" => "BS-240", "MAGLUMI800" => "MAGLUMI 800", _ => device };
+
+    private static string? OriginalMachineValue(LabTestResult row) => row.MachineSourceResult?.Value ?? row.MachineValue;
+
+    private Task PrintMachineCopyAsync() => !IsPathologyMode || selectedMemo == null || !ActiveTestHasAnalyzerValues ? Task.CompletedTask
+        : JS.InvokeVoidAsync("hpm.printElement", "lab-machine-copy-print", $"Machine copy - D{selectedMemo.ID}").AsTask();
 
     private string BuildDraftSnapshot() => JsonSerializer.Serialize(new
     {
@@ -2702,6 +2844,7 @@
                     {
                         MachineValue = original?.MachineValue,
                         MachineFlag = original?.MachineFlag,
+                        MachineSourceResultId = original?.MachineSourceResultId,
                         EditedBy = edited ? (original!.EditedBy ?? CurrentUserId(principal)) : null,
                         EditedAt = edited ? (original!.EditedAt ?? now) : null,
                         MemoID = selectedMemo.ID,
@@ -2777,7 +2920,14 @@
     private async Task PublishAsync()
     {
         publishFailureVisible = false; publishRecoveryUrl = null;
-        if (!IsImagingMode && selectedMemo != null && allResults.Any(x => x.SpecimenID != null))
+        if (loadingMachineDraft) return;
+        if (IsPathologyMode && machineDraft.Runs.Count > 0)
+        {
+            Fail("Review and choose the machine run before publishing this test.");
+            publishFailureVisible = true;
+            return;
+        }
+        if (!IsImagingMode && selectedMemo != null && (ActiveTestHasAnalyzerValues || allResults.Any(x => x.SpecimenID != null)))
         {
             await PublishMachineReportAsync();
             return;
@@ -3244,6 +3394,9 @@
         allResults.Clear();
         currentTestResults.Clear();
         initialTemplateBackup.Clear();
+        machineDraft = new([]);
+        selectedMachineRun = null;
+        confirmedMachineFinalStatus = false;
         activeTestId = 0;
         queueSearchQuery = "";
         queueStatusFilter = "all";
@@ -3778,6 +3931,8 @@
 
     public void Dispose()
     {
+        machineArrivalLifetime.Cancel();
+        machineArrivalLifetime.Dispose();
         I18n.OnLanguageChanged -= HandleLanguageChanged;
         Navigation.LocationChanged -= HandleLocationChanged;
     }

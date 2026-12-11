@@ -1503,15 +1503,32 @@ namespace HPM.Web.Data.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("ID"));
 
+                    b.Property<decimal>("DiscountAmount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(0m)
+                        .HasColumnName("Discount_Amount");
+
+                    b.Property<decimal?>("DiscountPercent")
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("Discount_Percent");
+
                     b.Property<long>("MemoID")
                         .HasColumnType("bigint")
                         .HasColumnName("Memo_ID");
+
+                    b.Property<int?>("PackageId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("PackageName")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
 
                     b.Property<int>("Quantity")
                         .HasColumnType("int");
 
                     b.Property<decimal>("Rate")
-                        .HasColumnType("numeric(18,0)");
+                        .HasColumnType("numeric(20,2)");
 
                     b.Property<int>("SLNo")
                         .HasColumnType("int");
@@ -1529,6 +1546,48 @@ namespace HPM.Web.Data.Migrations
                         {
                             t.HasCheckConstraint("CK_Cash_Memo_Sub_DInvestigation_Amounts", "[Rate] >= 0 AND [Quantity] > 0");
                         });
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiagnosticPackage", b =>
+                {
+                    b.Property<int>("Id").ValueGeneratedOnAdd().HasColumnType("int");
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+                    b.Property<decimal>("Fee").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<bool>("IsActive").HasColumnType("bit");
+                    b.Property<string>("Name").IsRequired().HasMaxLength(120).HasColumnType("nvarchar(120)");
+                    b.HasKey("Id");
+                    b.HasIndex("Name").IsUnique();
+                    b.ToTable("Diagnostic_Package", null, t => t.HasCheckConstraint("CK_Diagnostic_Package_Fee", "[Fee] >= 0"));
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiagnosticPackageItem", b =>
+                {
+                    b.Property<int>("PackageId").HasColumnType("int");
+                    b.Property<int>("ServiceId").HasColumnType("int");
+                    b.Property<int>("Quantity").HasColumnType("int");
+                    b.HasKey("PackageId", "ServiceId");
+                    b.HasIndex("ServiceId");
+                    b.ToTable("Diagnostic_Package_Item", null, t => t.HasCheckConstraint("CK_Diagnostic_Package_Item_Quantity", "[Quantity] > 0"));
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiagnosticPackageItem", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.DiagnosticPackage", null)
+                        .WithMany("Items")
+                        .HasForeignKey("PackageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("HPM.Web.Data.Entities.Service", null)
+                        .WithMany()
+                        .HasForeignKey("ServiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiagnosticPackage", b =>
+                {
+                    b.Navigation("Items");
                 });
 
             modelBuilder.Entity("HPM.Web.Data.Entities.CashMemoSubOT", b =>
@@ -4038,11 +4097,16 @@ namespace HPM.Web.Data.Migrations
                     b.Property<int?>("Occurrence")
                         .HasColumnType("int");
 
+                    b.Property<long?>("MachineSourceResultId")
+                        .HasColumnType("bigint");
+
                     b.HasKey("ID");
 
                     b.HasIndex("MemoID", "ServiceID");
 
                     b.HasIndex("SpecimenID");
+
+                    b.HasIndex("MachineSourceResultId");
 
                     b.ToTable("Lab_Test_Result", (string)null);
                 });
@@ -8217,6 +8281,17 @@ namespace HPM.Web.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("Lab_Gateway_Mapping", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.LabTestResult", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.LabGatewayIncomingResult", "MachineSourceResult")
+                        .WithMany()
+                        .HasForeignKey("MachineSourceResultId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_Lab_Test_Result_MachineSourceResult");
+
+                    b.Navigation("MachineSourceResult");
                 });
 
             modelBuilder.Entity("HPM.Web.Data.Entities.LabGatewayIncomingResult", b =>
