@@ -354,7 +354,15 @@
                             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px 14px; flex-wrap:wrap;">
                                 <div style="display:flex; align-items:center; gap:8px; flex:0 1 235px; min-width:190px; flex-wrap:nowrap;">
                                     <span style="font-size:11.5px; font-weight:600; color:#475569; white-space:nowrap; width:92px; flex-shrink:0;">@I18n.T(IsImagingMode ? "Radiographer" : "Technologist"):</span>
-                                    <input type="text" class="classic-input" style="width:auto !important; flex:1 1 auto; min-width:90px; height:28px !important; font-size:11.5px;" @bind="checkedByTechnologist" placeholder="@I18n.T("Optional")" />
+                                    <input type="text" class="classic-input" list="technologist-options" autocomplete="off"
+                                           style="width:auto !important; flex:1 1 auto; min-width:90px; height:28px !important; font-size:11.5px;"
+                                           @bind="checkedByTechnologist" placeholder="@I18n.T("Select or type")" />
+                                    <datalist id="technologist-options">
+                                        @foreach (var name in technologistOptions)
+                                        {
+                                            <option value="@name"></option>
+                                        }
+                                    </datalist>
                                 </div>
 
                                 <div style="display:flex; align-items:center; gap:8px; flex:1 1 320px; min-width:0; flex-wrap:nowrap;">
@@ -387,12 +395,9 @@
                                             </optgroup>
                                         }
                                     </InputSelect>
-                                    @if (IsImagingMode || IsSpecialMode)
-                                    {
                                     <button type="button" class="btn btn-secondary tickets-btn" style="height:28px; padding:0 10px; font-size:11px; white-space:nowrap; flex-shrink:0;" @onclick="OpenConsultantModal">
                                         @I18n.T("Manage")
                                     </button>
-                                    }
                                 </div>
 
                                 <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; flex-shrink:0;">
@@ -1258,6 +1263,7 @@
     private string currentUserDisplayName = "Lab Technician";
     private string checkedByTechnologist = "";
     private string defaultTechnologist = "";
+    private List<string> technologistOptions = [];
 
     private List<Service> services = [];
     private Dictionary<int, ServiceCategory> categories = [];
@@ -1345,6 +1351,14 @@
         }
         defaultTechnologist = isPureLabTech ? currentUserDisplayName : "";
         checkedByTechnologist = defaultTechnologist;
+        technologistOptions = await db.LabSampleCollections.AsNoTracking()
+            .Where(x => x.Technologist != null && x.Technologist != "")
+            .Select(x => x.Technologist!)
+            .Distinct()
+            .OrderBy(x => x)
+            .Take(100)
+            .ToListAsync();
+        RememberTechnologist(defaultTechnologist);
         doctors = await db.Doctors.AsNoTracking().Where(x => x.Name != null).ToListAsync();
         labConsultants = await db.LabConsultants.AsNoTracking().Where(x => x.Is_Active).OrderBy(x => x.Name).ToListAsync();
         await LoadAnalyzerNotePresetsAsync();
@@ -1930,9 +1944,11 @@
         {
             currentSampleType = IsImagingMode ? "Digital Film" : "Blood";
         }
-        // The saved technologist for this test wins; otherwise keep the name already typed for this bill.
-        if (!string.IsNullOrWhiteSpace(currentSample?.Technologist)) checkedByTechnologist = currentSample.Technologist;
-        else if (string.IsNullOrWhiteSpace(checkedByTechnologist)) checkedByTechnologist = defaultTechnologist;
+        // Sign-off metadata is test-specific. Never carry another test's technologist into this one.
+        checkedByTechnologist = !string.IsNullOrWhiteSpace(currentSample?.Technologist)
+            ? currentSample.Technologist
+            : defaultTechnologist;
+        RememberTechnologist(checkedByTechnologist);
         if (currentSample != null && !string.IsNullOrWhiteSpace(currentSample.Remarks))
         {
             analyzerMethodNote = currentSample.Remarks;
@@ -2651,6 +2667,7 @@
                         sample.SpecimenType = currentSampleType;
                     }
                     sample.Technologist = CleanTechnologist();
+                    RememberTechnologist(sample.Technologist);
                     if (!IsImagingMode && !string.IsNullOrWhiteSpace(analyzerMethodNote))
                     {
                         var trimmedNote = analyzerMethodNote.Trim();
@@ -2790,6 +2807,14 @@
         return name.Length == 0 ? null : name.Length > 100 ? name[..100] : name;
     }
 
+    private void RememberTechnologist(string? name)
+    {
+        var normalized = name?.Trim();
+        if (string.IsNullOrWhiteSpace(normalized) || technologistOptions.Contains(normalized, StringComparer.OrdinalIgnoreCase)) return;
+        technologistOptions.Add(normalized);
+        technologistOptions = technologistOptions.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
     private void RestoreMachineValue(LabTestResult row)
     {
         if (row.MachineValue == null) return;
@@ -2900,6 +2925,7 @@
                 var trimmed = analyzerMethodNote.Trim();
                 sample.Remarks = trimmed.Length == 0 ? null : trimmed.Length > 200 ? trimmed[..200] : trimmed;
                 sample.Technologist = CleanTechnologist();
+                RememberTechnologist(sample.Technologist);
             }
             var stored = await db.LabTestResults.Where(x => x.MemoID == selectedMemo.ID && x.ServiceID == activeTestId).ToListAsync();
             var machineRows = stored.Where(x => x.SpecimenID != null).ToList();
