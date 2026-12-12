@@ -1209,11 +1209,13 @@ window.hpm = {
         const isPadReport = !!source.querySelector('.delta-pad-mode');
         const padFooterGapCm = isPadReport ? Math.min(5, Math.max(0,
             parseFloat(getComputedStyle(source.querySelector('.delta-pad-mode')).getPropertyValue('--lab-pad-footer-gap')) || 0)) : 0;
-        const needsDevFooter = !isTubeLabel && !source.querySelector('.print-dev-brand-footer');
+        const needsDevFooter = !isTubeLabel && !source.hasAttribute('data-hide-developer-footer')
+            && !source.querySelector('.print-dev-brand-footer');
         const devFooterHtml = needsDevFooter ? this.getDeveloperFooterHtml(isThermal) : '';
         const appCssHref = document.querySelector('link[rel="stylesheet"][href*="app.css"]')?.href || '/app.css';
+        const diagnosticCssHref = document.querySelector('link[rel="stylesheet"][href*="diagnostic-ui.css"]')?.href || '';
         const scopedCssHref = document.querySelector('link[rel="stylesheet"][href*="HPM.Web.styles.css"]')?.href || '';
-        const stylesheetLinks = `<link rel="stylesheet" href="${appCssHref}">${scopedCssHref ? `\n        <link rel="stylesheet" href="${scopedCssHref}">` : ''}`;
+        const stylesheetLinks = `<link rel="stylesheet" href="${appCssHref}">${diagnosticCssHref ? `\n        <link rel="stylesheet" href="${diagnosticCssHref}">` : ''}${scopedCssHref ? `\n        <link rel="stylesheet" href="${scopedCssHref}">` : ''}`;
         printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${safeTitle}</title>
         ${stylesheetLinks}
         <style>

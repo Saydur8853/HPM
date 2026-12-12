@@ -1570,6 +1570,65 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Diagnostic_Package_Item", null, t => t.HasCheckConstraint("CK_Diagnostic_Package_Item_Quantity", "[Quantity] > 0"));
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiagnosticRoom", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Location")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("Diagnostic_Room", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiagnosticRoomAssignment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("CodePrefix")
+                        .HasMaxLength(3)
+                        .HasColumnType("nvarchar(3)");
+
+                    b.Property<int>("RoomId")
+                        .HasColumnType("int");
+
+                    b.Property<int?>("ServiceId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CodePrefix")
+                        .IsUnique()
+                        .HasFilter("[CodePrefix] IS NOT NULL");
+
+                    b.HasIndex("RoomId");
+
+                    b.HasIndex("ServiceId")
+                        .IsUnique()
+                        .HasFilter("[ServiceId] IS NOT NULL");
+
+                    b.ToTable("Diagnostic_Room_Assignment", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Diagnostic_Room_Assignment_Target", "([ServiceId] IS NOT NULL AND [CodePrefix] IS NULL) OR ([ServiceId] IS NULL AND [CodePrefix] IS NOT NULL AND [CodePrefix] IN (N'PAT', N'IMG', N'SPL'))");
+                        });
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.DiagnosticPackageItem", b =>
                 {
                     b.HasOne("HPM.Web.Data.Entities.DiagnosticPackage", null)
@@ -8520,6 +8579,22 @@ namespace HPM.Web.Data.Migrations
                 {
                     b.Navigation("Tests");
                 });
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiagnosticRoomAssignment", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.DiagnosticRoom", "Room")
+                        .WithMany()
+                        .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("HPM.Web.Data.Entities.Service", null)
+                        .WithMany()
+                        .HasForeignKey("ServiceId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.Navigation("Room");
+                });
+
 #pragma warning restore 612, 618
         }
     }

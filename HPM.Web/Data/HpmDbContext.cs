@@ -30,6 +30,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<CashMemoDInvestigation> EmergencyMemos => Set<CashMemoDInvestigation>();
     public DbSet<CashMemoSubDInvestigation> EmergencyMemoItems => Set<CashMemoSubDInvestigation>();
     public DbSet<DiagnosticPackage> DiagnosticPackages => Set<DiagnosticPackage>();
+    public DbSet<DiagnosticRoom> DiagnosticRooms => Set<DiagnosticRoom>();
+    public DbSet<DiagnosticRoomAssignment> DiagnosticRoomAssignments => Set<DiagnosticRoomAssignment>();
     public DbSet<DiagnosticCashMemoReturn> DiagnosticCashMemoReturns => Set<DiagnosticCashMemoReturn>();
     public DbSet<DiagnosticCashMemoReturnItem> DiagnosticCashMemoReturnItems => Set<DiagnosticCashMemoReturnItem>();
     public DbSet<CashMemoOT> OTCashMemos => Set<CashMemoOT>();
@@ -763,6 +765,20 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         item.Property(x => x.DiscountAmount).HasColumnName("Discount_Amount").HasColumnType("numeric(18,2)").HasDefaultValue(0m);
         item.Property(x => x.PackageName).HasMaxLength(120);
         item.HasIndex(x => new { x.MemoID, x.SLNo }).IsUnique();
+
+        var room = b.Entity<DiagnosticRoom>();
+        room.ToTable("Diagnostic_Room");
+        room.Property(x => x.Name).HasMaxLength(100).IsRequired();
+        room.Property(x => x.Location).HasMaxLength(150).IsRequired();
+
+        var roomAssignment = b.Entity<DiagnosticRoomAssignment>();
+        roomAssignment.ToTable("Diagnostic_Room_Assignment", table =>
+            table.HasCheckConstraint("CK_Diagnostic_Room_Assignment_Target", DiagnosticRoomRouting.AssignmentCheck));
+        roomAssignment.Property(x => x.CodePrefix).HasMaxLength(3);
+        roomAssignment.HasIndex(x => x.CodePrefix).IsUnique().HasFilter("[CodePrefix] IS NOT NULL");
+        roomAssignment.HasIndex(x => x.ServiceId).IsUnique().HasFilter("[ServiceId] IS NOT NULL");
+        roomAssignment.HasOne(x => x.Room).WithMany().HasForeignKey(x => x.RoomId).OnDelete(DeleteBehavior.Cascade);
+        roomAssignment.HasOne<Service>().WithMany().HasForeignKey(x => x.ServiceId).OnDelete(DeleteBehavior.Cascade);
 
         var package = b.Entity<DiagnosticPackage>();
         package.ToTable("Diagnostic_Package", table => table.HasCheckConstraint("CK_Diagnostic_Package_Fee", "[Fee] >= 0"));

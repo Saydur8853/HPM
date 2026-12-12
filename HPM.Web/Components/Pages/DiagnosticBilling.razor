@@ -20,7 +20,7 @@
     <div class="diagnostic-classic-topbar">
         <div class="tickets-top-left">
             <h1 class="tickets-page-title">
-                <span>@(editor.ID == 0 ? (isIpdMode ? I18n.T("IPD Cash Memo") : I18n.T("OPD Cash Memo")) : $"{I18n.T("Edit Diagnostic Bill")} #B{editor.ID}")</span>
+                <span>@(editor.ID == 0 ? (isIpdMode ? I18n.T("IPD Cash Memo") : I18n.T("OPD Cash Memo")) : $"{I18n.T("Edit Diagnostic Bill")} B{editor.ID:D8}")</span>
             </h1>
             @if (!string.IsNullOrWhiteSpace(message))
             {
@@ -1109,6 +1109,7 @@
 
 @if (editor.ID > 0)
 {
+    var billRooms = GetBillRooms();
     <!-- Print Layout Switcher & Action Toolbar -->
     <div class="diag-print-toolbar no-print">
         <div class="diag-print-layout-toggle">
@@ -1284,7 +1285,7 @@
 
             <!-- Financial Summary & Payment Breakdown Split -->
             <div class="a5-financial-split">
-                <!-- Left: Stamp, In Words, Mini Payment Table, Prepared By -->
+                <!-- Left: Stamp, In Words, Mini Payment Table -->
                 <div class="a5-fin-left">
                     <div class="a5-stamp-box">
                         @if (netPayable - editor.Paid <= 0)
@@ -1335,9 +1336,6 @@
                         </tbody>
                     </table>
 
-                    <div class="a5-prepared-by">
-                        Prepared By : <strong>@GetCashierName()</strong>
-                    </div>
                 </div>
 
                 <!-- Right: Financial Totals Box -->
@@ -1385,6 +1383,11 @@
                 </div>
             </div>
 
+            <DiagnosticBillRooms Rooms="billRooms" />
+            <div class="a5-prepared-by">
+                Prepared By : <strong>@GetCashierName()</strong>
+            </div>
+
             <!-- Footer Location Instruction -->
             @if (!string.IsNullOrWhiteSpace(Branding.ReceiptHeaderNote) || (!string.IsNullOrWhiteSpace(Branding.ReceiptFooterNote) && !Branding.ReceiptFooterNote.Contains("Valid without physical signature", StringComparison.OrdinalIgnoreCase)))
             {
@@ -1418,7 +1421,7 @@
             }
             <PrintDocumentHeader Title="Official Diagnostic Invoice & Receipt"
                                  Subtitle="@Branding.LabHeaderDept"
-                                 DocNo="@($"B{editor.ID}")"
+                                 DocNo="@($"B{editor.ID:D8}")"
                                  DocNoLabel="Bill No"
                                  BarcodeCode="@(!string.IsNullOrWhiteSpace(editor.PatientID) ? editor.PatientID : $"P{editor.ID}")"
                                  QrPayload="@a4PortalUrl" />
@@ -1430,7 +1433,7 @@
                 <div><span>@I18n.T("Contact No")</span>@(editor.Contact ?? "—")</div>
                 <div><span>@I18n.T("Referred by")</span>@DoctorFormatted(editor.DoctorID)</div>
                 <div><span>@I18n.T("Invoice Date")</span>@editor.TransDate.ToString("dd MMM yyyy hh:mm tt")</div>
-                <div><span>Sample order reference</span><b>Bill @editor.ID — see tube labels</b></div>
+                <div><span>Sample order reference</span><b>Bill B@(editor.ID.ToString("D8")) — see tube labels</b></div>
                 <div><span>@I18n.T("Patient Type")</span>@(editor.PatientType == "2" ? I18n.T("In-Patient (IPD)") : I18n.T("Out-Patient (OPD)"))</div>
                 @if (editor.PatientType == "2")
                 {
@@ -1513,7 +1516,11 @@
             <PrintDocumentFooter SignTitle1="Patient / Attendant"
                                  SignTitle2="Medical Technologist / Lab"
                                  SignTitle3="Cashier"
-                                 PageNumberText="Page 1 of 1" />
+                                 PageNumberText="Page 1 of 1">
+                <BeforePreparedBy>
+                    <DiagnosticBillRooms Rooms="billRooms" />
+                </BeforePreparedBy>
+            </PrintDocumentFooter>
         </div>
     }
 }
@@ -1536,6 +1543,8 @@
     private CashMemoDInvestigation editor = new() { TransDate = DateTime.Now, ModuleID = 2, PatientType = "1" };
     private List<CashMemoDInvestigation> recentMemos = [];
     private List<Service> availableServices = [];
+    private List<DiagnosticRoomAssignment> roomAssignments = [];
+    private Dictionary<int, Service> historicalBillServices = [];
     private Dictionary<int, Service> billingMaterials = [];
     private List<DiagnosticPackage> billPackages = [];
     private bool addingPackage;
@@ -1821,6 +1830,7 @@
             .OrderBy(x => x.GetEffectiveName())
             .ToList();
         (serviceCategoryNames, serviceCategories, availableServices) = await MasterCache.GetDiagnosticCatalogAsync();
+        await LoadRoomAssignmentsAsync(db);
         await LoadBillPackagesAsync(db);
         billingMaterials = await db.Services.AsNoTracking().Where(x => x.DiagnosticType == DiagnosticTestRouting.Material).ToDictionaryAsync(x => x.ID);
         await LoadPaymentMethodsAsync(db);
@@ -3692,7 +3702,14 @@
         if (full != null)
         {
             full.Items = full.Items.OrderBy(x => x.SLNo).ToList();
+            var catalogIds = availableServices.Select(service => service.ID).ToHashSet();
+            var historicalIds = full.Items.Select(item => item.TestID).Distinct().Where(id => !catalogIds.Contains(id)).ToArray();
+            var historical = historicalIds.Length == 0
+                ? new Dictionary<int, Service>()
+                : await db.Services.AsNoTracking().Where(service => EF.Constant(historicalIds).Contains(service.ID)).ToDictionaryAsync(service => service.ID);
+            await LoadRoomAssignmentsAsync(db);
             editor = full;
+            historicalBillServices = historical;
             if (full.Items.Any(x => x.PackageId.HasValue))
             {
                 var materials = await db.Services.AsNoTracking().Where(service => service.DiagnosticType == DiagnosticTestRouting.Material
@@ -3806,6 +3823,20 @@
 
     private async Task PrintAsync() => await JS.InvokeVoidAsync("hpm.printElement", "diagnostic-print");
 
+    private async Task LoadRoomAssignmentsAsync(HpmDbContext db) =>
+        roomAssignments = await db.DiagnosticRoomAssignments.AsNoTracking().Include(x => x.Room).ToListAsync();
+
+    private IReadOnlyList<DiagnosticRoom> GetBillRooms()
+    {
+        if (roomAssignments.Count == 0) return [];
+
+        var tests = editor.Items.Select(item =>
+                availableServices.FirstOrDefault(service => service.ID == item.TestID)
+                ?? historicalBillServices.GetValueOrDefault(item.TestID))
+            .OfType<Service>();
+        return DiagnosticRoomRouting.Resolve(tests, serviceCategories, roomAssignments);
+    }
+
     private async Task HandleDiagScanKeyDown(KeyboardEventArgs e)
     {
         if (e.Key == "Enter")
@@ -3863,8 +3894,8 @@
                 parsedId = smpMemoId;
             }
         }
-        else if (raw.StartsWith("B-", StringComparison.OrdinalIgnoreCase) && long.TryParse(raw[2..], out var bDashId)) { parsedId = bDashId; }
-        else if (raw.StartsWith("B", StringComparison.OrdinalIgnoreCase) && long.TryParse(raw[1..], out var bId)) { parsedId = bId; }
+        else if ((raw.TrimStart('#').StartsWith("B-", StringComparison.OrdinalIgnoreCase) || raw.TrimStart('#').StartsWith("D-", StringComparison.OrdinalIgnoreCase)) && long.TryParse(raw.TrimStart('#')[2..], out var bDashId)) { parsedId = bDashId; }
+        else if ((raw.TrimStart('#').StartsWith("B", StringComparison.OrdinalIgnoreCase) || raw.TrimStart('#').StartsWith("D", StringComparison.OrdinalIgnoreCase)) && long.TryParse(raw.TrimStart('#')[1..], out var bId)) { parsedId = bId; }
         else if (long.TryParse(raw, out var numId))
         {
             parsedId = numId;

@@ -43,7 +43,9 @@ public static class SampleCollectionHistoryQuery
         var term = search.Trim();
         if (term.Length == 0) return query;
         var upper = term.ToUpper();
-        var number = term.StartsWith('D') || term.StartsWith('d') ? term[1..] : term;
+        var number = term.TrimStart('#');
+        if (number.StartsWith("B-", StringComparison.OrdinalIgnoreCase) || number.StartsWith("D-", StringComparison.OrdinalIgnoreCase)) number = number[2..];
+        else if ((number.StartsWith('B') || number.StartsWith('b') || number.StartsWith('D') || number.StartsWith('d')) && number.Length > 1) number = number[1..];
         long.TryParse(number, out var billId);
         var isTube = LabTubeCode.IsTubeCode(term);
         var legacyParts = term.Split('-');
