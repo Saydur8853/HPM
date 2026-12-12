@@ -236,10 +236,42 @@
                             </div>
                         }
 
-                        @if (IsPathologyMode && (machineDraft.Notice != null || machineDraft.Runs.Count > 0))
+                        @if (IsPathologyMode && (machineDraft.Notice != null || machineDraft.Runs.Count > 0 || (machineDraft.ExtraParameters?.Count ?? 0) > 0))
                         {
                             <div class="results-machine-review">
                                 @if (machineDraft.Notice != null) { <div class="results-machine-notice" role="status">@machineDraft.Notice</div> }
+                                @if (machineDraft.ExtraParameters is { Count: > 0 } extraParams)
+                                {
+                                    <div class="results-machine-extras">
+                                        <div class="results-machine-extras-head">
+                                            <span class="results-machine-extras-title">
+                                                @I18n.T($"Extra parameters from {MachineDeviceName(extraParams[0].Device)} (for this report only):", $"{MachineDeviceName(extraParams[0].Device)} থেকে আসা অতিরিক্ত প্যারামিটার (শুধু এই রিপোর্টের জন্য):")
+                                            </span>
+                                            @if (!isVerified)
+                                            {
+                                                <button type="button" class="btn btn-primary btn-sm results-machine-map-all" disabled="@loadingMachineDraft"
+                                                        @onclick="() => IncludeExtraMachineParametersAsync(extraParams.Select(x => x.IncomingId).ToArray())">
+                                                    + @I18n.T("Map All to This Report", "সবগুলো এই রিপোর্টে যোগ করুন") (@extraParams.Count)
+                                                </button>
+                                            }
+                                        </div>
+                                        <div class="results-machine-extras-chips">
+                                            @foreach (var extra in extraParams)
+                                            {
+                                                <button type="button"
+                                                        class="results-machine-extra-chip"
+                                                        disabled="@(loadingMachineDraft || isVerified)"
+                                                        title="@I18n.T($"Insert {extra.Name} into {extra.Group} group for this report only", $"শুধু এই রিপোর্টের {extra.Group} গ্রুপে {extra.Name} যোগ করুন")"
+                                                        @onclick="() => IncludeExtraMachineParametersAsync([extra.IncomingId])">
+                                                    <span class="extra-plus">+</span>
+                                                    <strong>@extra.Name</strong>
+                                                    <span class="extra-val">@extra.Value@(string.IsNullOrWhiteSpace(extra.Unit) ? "" : $" {extra.Unit}")</span>
+                                                    <span class="extra-grp">@extra.Group</span>
+                                                </button>
+                                            }
+                                        </div>
+                                    </div>
+                                }
                                 @if (machineDraft.Runs.Count > 0)
                                 {
                                     <div class="results-machine-run-picker">
@@ -293,7 +325,20 @@
                                                 {
                                                     <InputText class="classic-input" @bind-Value="row.ParameterName" style="font-weight:600; height:28px !important; padding:2px 8px !important;" placeholder="@(isHeaderRow ? "Group Heading" : "Parameter Name")" />
                                                 }
-                                                else { <span class="results-parameter-label">@row.ParameterName</span> }
+                                                else
+                                                {
+                                                    <span class="results-parameter-label">@row.ParameterName</span>
+                                                    @if (!isHeaderRow && row.ID > 0 && row.ParameterID == null && row.MachineSourceResultId != null)
+                                                    {
+                                                        <span class="results-extra-badge">@I18n.T("Report only", "শুধু এই রিপোর্ট")</span>
+                                                        @if (!isVerified)
+                                                        {
+                                                            <button type="button" class="results-extra-remove" disabled="@loadingMachineDraft"
+                                                                    title="@I18n.T("Remove from this report", "এই রিপোর্ট থেকে সরান")"
+                                                                    @onclick="() => RemoveExtraMachineParameterAsync(row)">✕</button>
+                                                        }
+                                                    }
+                                                }
                                             </td>
                                             @if (ShowMachineColumn)
                                             {
@@ -750,7 +795,22 @@
 @if (showResultEntryModal && selectedMemo != null && ShowMachineColumn && ActiveTestHasAnalyzerValues)
 {
     <div hidden>
-        <LabMachineCopy Bill="selectedMemo" TestName="@ServiceName(activeTestId)" Results="currentTestResults" Training="machineCopyTraining" />
+        <LabMachineCopy
+            Bill="selectedMemo"
+            TestName="@ServiceName(activeTestId)"
+            Results="currentTestResults"
+            Training="machineCopyTraining"
+            DepartmentTitle="@GetReportCategoryTitleForTest(activeTestId)"
+            HospitalAddress="@GetFormattedHospitalAddress()"
+            SpecimenType="@currentSampleType"
+            SampleCollectedAt="@GetSampleCollectionTime()"
+            SampleReceivedAt="@GetSampleReceiveTime()"
+            ReferredBy="@DoctorFormatted(selectedMemo.DoctorID)"
+            MethodNote="@analyzerMethodNote"
+            UsePreprintedPad="usePreprintedPad"
+            PadHeaderGapCm="padHeaderGapCm"
+            PadFooterGapCm="padFooterGapCm"
+            PrintedBy="@currentUserDisplayName" />
     </div>
 }
 
@@ -1689,21 +1749,25 @@
         var recentMemoIds = recentCandidates.Select(x => x.ID).ToArray();
         var eligibleStatuses = (IsImagingMode || IsSpecialMode) ? ImagingReadyStatuses : PathologyReadyStatuses;
 
-        var sampleList = await db.LabSampleCollections.AsNoTracking()
-            .Where(x => recentMemoIds.Contains(x.MemoID))
-            .ToListAsync();
+        var sampleList = recentMemoIds.Length == 0
+            ? new List<LabSampleCollection>()
+            : await db.LabSampleCollections.AsNoTracking()
+                .Where(x => EF.Constant(recentMemoIds).Contains(x.MemoID))
+                .ToListAsync();
         var sampleDict = sampleList.ToDictionary(x => (x.MemoID, x.ServiceID));
 
-        var resultsList = await db.LabTestResults.AsNoTracking()
-            .Where(x => recentMemoIds.Contains(x.MemoID))
-            .ToListAsync();
+        var resultsList = recentMemoIds.Length == 0
+            ? new List<LabTestResult>()
+            : await db.LabTestResults.AsNoTracking()
+                .Where(x => EF.Constant(recentMemoIds).Contains(x.MemoID))
+                .ToListAsync();
         var resultsGroup = resultsList.GroupBy(x => (x.MemoID, x.ServiceID)).ToDictionary(g => g.Key, g => g.ToList());
 
         // Collected tubes not yet received in the lab: stage 1 of the pathology workflow.
-        var awaitingTubesByMemo = (IsImagingMode || IsSpecialMode)
+        var awaitingTubesByMemo = (IsImagingMode || IsSpecialMode || recentMemoIds.Length == 0)
             ? new Dictionary<long, List<(long ID, string Barcode)>>()
             : (await db.LabSpecimens.AsNoTracking()
-                .Where(t => recentMemoIds.Contains(t.MemoID) && t.Status == "Collected")
+                .Where(t => EF.Constant(recentMemoIds).Contains(t.MemoID) && t.Status == "Collected")
                 .Select(t => new { t.ID, t.MemoID, t.Barcode })
                 .ToListAsync())
                 .GroupBy(t => t.MemoID)
@@ -2200,10 +2264,8 @@
                         currentTestResults.Add(new LabTestResult { MemoID = selectedMemo?.ID ?? 0, ServiceID = testId, ParameterID = template.ID,
                             ParameterName = template.ParameterName, Unit = template.Unit, ReferenceRange = template.ReferenceRange, Flag = template.IsHeading ? "Header" : "Normal" });
                 }
-                // Show rows in report order.
-                currentTestResults = currentTestResults
-                    .OrderBy(r => templates.FirstOrDefault(t => t.ID == r.ParameterID || string.Equals(t.ParameterName.Trim(), r.ParameterName?.Trim(), StringComparison.OrdinalIgnoreCase))?.SortOrder ?? int.MaxValue)
-                    .ToList();
+                // Show rows in report order, with report-only extra parameters placed inside their related group.
+                currentTestResults = LabGatewayService.OrderResultsWithRelatedGroups(templates, currentTestResults);
             }
             foreach (var row in currentTestResults)
             {
@@ -2247,6 +2309,62 @@
     private static string MachineDeviceName(string device) => device switch { "BC760" => "BC-760", "BS240" => "BS-240", "MAGLUMI800" => "MAGLUMI 800", _ => device };
 
     private static string? OriginalMachineValue(LabTestResult row) => row.MachineSourceResult?.Value ?? row.MachineValue;
+
+    private async Task IncludeExtraMachineParametersAsync(long[] incomingIds)
+    {
+        if (loadingMachineDraft || selectedMemo == null || activeTestId <= 0 || incomingIds.Length == 0) return;
+        var reviewer = CurrentUserId((await AuthStateProvider.GetAuthenticationStateAsync()).User);
+        if (reviewer == null) return;
+        loadingMachineDraft = true;
+        try
+        {
+            var added = await LabGateway.IncludeExtraMachineParametersAsync(selectedMemo.ID, activeTestId, incomingIds, reviewer.Value);
+            loadingMachineDraft = false;
+            await SwitchActiveTest(activeTestId);
+            if (added > 0)
+            {
+                Success(I18n.IsBangla
+                    ? $"{added}টি অতিরিক্ত প্যারামিটার শুধু এই রিপোর্টের সংশ্লিষ্ট গ্রুপে যোগ করা হয়েছে।"
+                    : $"Added {added} extra parameter(s) into their related group for this report only.");
+            }
+        }
+        catch (Exception ex)
+        {
+            Fail(ex.GetBaseException().Message);
+        }
+        finally
+        {
+            loadingMachineDraft = false;
+        }
+    }
+
+    private async Task RemoveExtraMachineParameterAsync(LabTestResult row)
+    {
+        if (loadingMachineDraft || selectedMemo == null || activeTestId <= 0 || row.ID <= 0) return;
+        var reviewer = CurrentUserId((await AuthStateProvider.GetAuthenticationStateAsync()).User);
+        if (reviewer == null) return;
+        loadingMachineDraft = true;
+        try
+        {
+            var removed = await LabGateway.RemoveExtraMachineParameterAsync(row.ID, reviewer.Value);
+            loadingMachineDraft = false;
+            if (removed)
+            {
+                await SwitchActiveTest(activeTestId);
+                Success(I18n.IsBangla
+                    ? $"'{row.ParameterName}' এই রিপোর্ট থেকে সরানো হয়েছে।"
+                    : $"Removed '{row.ParameterName}' from this report.");
+            }
+        }
+        catch (Exception ex)
+        {
+            Fail(ex.GetBaseException().Message);
+        }
+        finally
+        {
+            loadingMachineDraft = false;
+        }
+    }
 
     private Task PrintMachineCopyAsync() => !IsPathologyMode || selectedMemo == null || !ActiveTestHasAnalyzerValues ? Task.CompletedTask
         : JS.InvokeVoidAsync("hpm.printElement", "lab-machine-copy-print", $"Machine copy - D{selectedMemo.ID}").AsTask();

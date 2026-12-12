@@ -655,12 +655,49 @@ window.hpm = {
                 }
             } catch (e) {}
         };
+        this._printWhenReady(printWindow, cleanup);
+    },
+
+    _printWhenReady: function (printWindow, cleanup) {
         printWindow.onafterprint = cleanup;
-        setTimeout(() => {
-            printWindow.focus();
-            printWindow.print();
-            setTimeout(cleanup, 60000);
-        }, 350);
+        let printed = false;
+        const triggerPrint = () => {
+            if (printed) return;
+            printed = true;
+            window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+                printWindow.focus();
+                printWindow.print();
+                setTimeout(cleanup, 60000);
+            }));
+        };
+
+        const doc = printWindow.document;
+        const waitPromises = [];
+        doc.querySelectorAll('link[rel="stylesheet"]').forEach((link) => {
+            try {
+                if (link.sheet) return;
+            } catch (e) {}
+            waitPromises.push(new Promise((resolve) => {
+                link.addEventListener('load', resolve, { once: true });
+                link.addEventListener('error', resolve, { once: true });
+            }));
+        });
+        doc.querySelectorAll('img').forEach((img) => {
+            if (img.complete) return;
+            waitPromises.push(new Promise((resolve) => {
+                img.addEventListener('load', resolve, { once: true });
+                img.addEventListener('error', resolve, { once: true });
+            }));
+        });
+        if (doc.fonts && doc.fonts.ready) {
+            waitPromises.push(doc.fonts.ready.catch(() => {}));
+        }
+
+        const fallbackTimer = setTimeout(triggerPrint, 3000);
+        Promise.all(waitPromises).finally(() => {
+            clearTimeout(fallbackTimer);
+            triggerPrint();
+        });
     },
 
     downloadPatientCardPng: async function (containerId, fileName) {
@@ -1174,8 +1211,11 @@ window.hpm = {
             parseFloat(getComputedStyle(source.querySelector('.delta-pad-mode')).getPropertyValue('--lab-pad-footer-gap')) || 0)) : 0;
         const needsDevFooter = !isTubeLabel && !source.querySelector('.print-dev-brand-footer');
         const devFooterHtml = needsDevFooter ? this.getDeveloperFooterHtml(isThermal) : '';
+        const appCssHref = document.querySelector('link[rel="stylesheet"][href*="app.css"]')?.href || '/app.css';
+        const scopedCssHref = document.querySelector('link[rel="stylesheet"][href*="HPM.Web.styles.css"]')?.href || '';
+        const stylesheetLinks = `<link rel="stylesheet" href="${appCssHref}">${scopedCssHref ? `\n        <link rel="stylesheet" href="${scopedCssHref}">` : ''}`;
         printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${safeTitle}</title>
-        <link rel="stylesheet" href="/app.css">
+        ${stylesheetLinks}
         <style>
             ${this.getDeveloperFooterCss()}
             ${isTubeLabelBatch ? `
@@ -1375,12 +1415,7 @@ window.hpm = {
                 }
             } catch (e) {}
         };
-        printWindow.onafterprint = cleanup;
-        setTimeout(() => {
-            printWindow.focus();
-            printWindow.print();
-            setTimeout(cleanup, 60000);
-        }, 350);
+        this._printWhenReady(printWindow, cleanup);
     },
 
     downloadFile: function (fileName, contentType, base64Data) {
@@ -1529,12 +1564,7 @@ window.hpm = {
                 }
             } catch (e) {}
         };
-        printWindow.onafterprint = cleanup;
-        setTimeout(() => {
-            printWindow.focus();
-            printWindow.print();
-            setTimeout(cleanup, 60000);
-        }, 350);
+        this._printWhenReady(printWindow, cleanup);
     },
 
     initDoctorInfiniteScroll: function (containerId, listId, dotNetRef) {
@@ -1801,12 +1831,31 @@ window.hpm = {
 })();
 
 
-// Esc closes any open dropdown menu (mega menus, settings, user menu) by clicking its backdrop,
+document.addEventListener('click', (event) => {
+    const menu = document.querySelector('details.dtm-more[open]');
+    if (!menu) return;
+    if (!menu.contains(event.target) || event.target.closest('.dtm-more-action')) {
+        menu.open = false;
+    }
+}, true);
+
+// Esc closes any open dropdown menu (mega menus, settings, user menu) or investigation modal by clicking its backdrop,
 // so Blazor's own close handler runs. Ignored while typing in a field inside an open dialog.
 document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
+    const moreMenu = document.querySelector('details.dtm-more[open]');
+    if (moreMenu && !moreMenu.querySelector('.bu-modal-backdrop')) {
+        moreMenu.open = false;
+        e.preventDefault();
+        return;
+    }
     var backdrop = document.querySelector('.phx-scrim, .legacy-menu-backdrop, .header-backoffice-backdrop, .header-settings-backdrop, .user-dropdown-backdrop');
-    if (backdrop) { backdrop.click(); e.preventDefault(); }
+    if (backdrop) { backdrop.click(); e.preventDefault(); return; }
+    const dtmBackdrops = document.querySelectorAll('.dtm-modal-backdrop');
+    if (dtmBackdrops.length > 0) {
+        dtmBackdrops[dtmBackdrops.length - 1].click();
+        e.preventDefault();
+    }
 });
 // Interactive public booking forms need a token and its browser cookie together.
 window.hpmPublicBookingToken = async function () {

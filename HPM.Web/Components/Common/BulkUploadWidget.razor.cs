@@ -264,8 +264,9 @@ public partial class BulkUploadWidget
                     .Select(c => c.Name).OrderBy(x => x).ToList();
                 if (cats.Count == 0)
                     cats = allCats.Select(c => c.Name).OrderBy(x => x).ToList();
-                var catIds = allCats.Select(c => c.ID).ToList();
-                var diagTests = await db.Services.AsNoTracking().Where(x => x.CategoryID != null && catIds.Contains(x.CategoryID.Value)).ToListAsync();
+                var catIds = allCats.Select(c => c.ID).ToArray();
+                var diagTests = catIds.Length == 0 ? [] : await db.Services.AsNoTracking()
+                    .Where(x => x.CategoryID != null && EF.Constant(catIds).Contains(x.CategoryID.Value)).ToListAsync();
                 var catDict = allCats.ToDictionary(x => x.ID);
                 currentRecordCount = diagTests.Count(t => t.CategoryID.HasValue && catDict.TryGetValue(t.CategoryID.Value, out var c)
                     && DiagnosticTestRouting.Resolve(t, c) == targetDiagType);
@@ -466,17 +467,18 @@ public partial class BulkUploadWidget
                 lookupSheets.Add(new("ServiceCategories", ["CategoryName", "ID"], diagCatRows));
                 validations.Add(new(2, "ServiceCategories", diagCatRows.Count));
 
-                var catIds = diagCats.Keys.ToList();
-                var tests = await db.Services.AsNoTracking()
-                    .Where(x => x.CategoryID != null && catIds.Contains(x.CategoryID.Value))
+                var catIds = diagCats.Keys.ToArray();
+                var tests = catIds.Length == 0 ? [] : await db.Services.AsNoTracking()
+                    .Where(x => x.CategoryID != null && EF.Constant(catIds).Contains(x.CategoryID.Value))
                     .OrderBy(x => x.Name)
                     .ToListAsync();
-                var testIds = tests.Select(t => t.ID).ToHashSet();
-                var paramsByService = (await db.LabTestParameters.AsNoTracking()
-                    .Where(p => testIds.Contains(p.ServiceID))
+                var testIds = tests.Select(t => t.ID).ToArray();
+                var parameters = testIds.Length == 0 ? [] : await db.LabTestParameters.AsNoTracking()
+                    .Where(p => EF.Constant(testIds).Contains(p.ServiceID))
                     .OrderBy(p => p.ServiceID)
                     .ThenBy(p => p.SortOrder)
-                    .ToListAsync())
+                    .ToListAsync();
+                var paramsByService = parameters
                     .GroupBy(p => p.ServiceID)
                     .ToDictionary(g => g.Key, g => g.ToList());
 
@@ -1014,8 +1016,9 @@ public partial class BulkUploadWidget
             .GroupBy(x => x.Name.Trim(), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First().ID, StringComparer.OrdinalIgnoreCase);
         var categoryNamesById = allDiagCats.ToDictionary(x => x.ID, x => x.Name);
-        var categoryIds = categories.Values.ToList();
-        var existingServices = await db.Services.Where(x => x.CategoryID != null && categoryIds.Contains(x.CategoryID.Value)).ToListAsync();
+        var categoryIds = categories.Values.ToArray();
+        var existingServices = categoryIds.Length == 0 ? [] : await db.Services
+            .Where(x => x.CategoryID != null && EF.Constant(categoryIds).Contains(x.CategoryID.Value)).ToListAsync();
         var existingById = existingServices.ToDictionary(x => x.ID);
         var existingByName = existingServices
             .Where(x => !string.IsNullOrWhiteSpace(x.Name))
@@ -1136,8 +1139,9 @@ public partial class BulkUploadWidget
         if (!commit || pendingParams.Count == 0) return;
 
         await db.SaveChangesAsync();
-        var serviceIds = groupedTargets.Values.Select(s => s.ID).Where(id => id > 0).ToHashSet();
-        var existingParams = await db.LabTestParameters.Where(p => serviceIds.Contains(p.ServiceID)).ToListAsync();
+        var serviceIds = groupedTargets.Values.Select(s => s.ID).Where(id => id > 0).Distinct().ToArray();
+        var existingParams = serviceIds.Length == 0 ? [] : await db.LabTestParameters
+            .Where(p => EF.Constant(serviceIds).Contains(p.ServiceID)).ToListAsync();
 
         foreach (var (key, paramName, unit, range, sortOrder) in pendingParams)
         {

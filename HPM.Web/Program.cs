@@ -140,7 +140,7 @@ var connectionString = builder.Configuration.GetConnectionString("HpmDatabase")
     ?? throw new InvalidOperationException("Connection string 'HpmDatabase' was not found.");
 
 builder.Services.AddDbContextFactory<HpmDbContext>((sp, options) =>
-    options.UseSqlServer(connectionString, sql => sql.CommandTimeout(30).EnableRetryOnFailure(3, TimeSpan.FromSeconds(2), null))
+    options.UseSqlServer(connectionString, sql => sql.UseCompatibilityLevel(110).CommandTimeout(30).EnableRetryOnFailure(3, TimeSpan.FromSeconds(2), null))
         // Keeps App_Data/lab-report-parameters.json in step with report parameter changes.
         .AddInterceptors(sp.GetRequiredService<LabCatalogSaveInterceptor>()));
 

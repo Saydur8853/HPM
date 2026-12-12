@@ -191,6 +191,71 @@ public sealed class LabGatewayTests
         payload.Value = ""; Assert.False(payload.IsValid()); payload.Value = "12"; payload.EventId = Guid.Empty; Assert.False(payload.IsValid());
     }
 
+    [Fact]
+    public async Task Bc760_extra_parameters_filter_audit_codes_insert_for_one_report_only_and_group_properly()
+    {
+        var factory = await SeedAsync();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.LabTestParameters.AddRange(
+                new LabTestParameter { ID = 8, ServiceID = 32, ParameterName = "Total Leucocyte Count", Unit = "10^9/L", SortOrder = 2 },
+                new LabTestParameter { ID = 9, ServiceID = 32, ParameterName = "Platelet Count", Unit = "10^9/L", SortOrder = 3 },
+                new LabTestParameter { ID = 10, ServiceID = 32, ParameterName = "ESR", Unit = "mm", SortOrder = 4, IsOptional = true });
+            await db.SaveChangesAsync();
+        }
+
+        var service = new LabGatewayService(factory);
+        foreach (var (code, val, unit, range) in new[]
+        {
+            ("16358", "Review", "", "^"),
+            ("09999", "Review", "", "^"),
+            ("51584-1", "0.02", "10^3/uL", "0.00^999.99"),
+            ("32207-3", "15.4", "", "15.0^17.0"),
+            ("10002", "0.187", "%", "0.108^0.282")
+        })
+        {
+            var req = Payload();
+            req.TestCode = code;
+            req.Value = val;
+            req.Unit = unit;
+            req.ReferenceRange = range;
+            await service.ReceiveAsync(GatewayId, req);
+        }
+
+        var draft = await service.FillReportDraftAsync(1250, 32, reviewer: 7);
+        Assert.Null(draft.Notice);
+        Assert.NotNull(draft.ExtraParameters);
+        Assert.Equal(["IMG#", "PDW", "PCT"], draft.ExtraParameters!.Select(x => x.Name).ToArray());
+        Assert.Equal("WBC", draft.ExtraParameters.Single(x => x.Name == "IMG#").Group);
+        Assert.Equal("Platelets", draft.ExtraParameters.Single(x => x.Name == "PDW").Group);
+        Assert.Equal("15.0 - 17.0", draft.ExtraParameters.Single(x => x.Name == "PDW").ReferenceRange);
+
+        var added = await service.IncludeExtraMachineParametersAsync(1250, 32, draft.ExtraParameters.Select(x => x.IncomingId).ToArray(), reviewer: 7);
+        Assert.Equal(3, added);
+
+        await using (var db = factory.CreateDbContext())
+        {
+            // Master layout untouched (only original 4 parameters).
+            Assert.Equal(4, await db.LabTestParameters.CountAsync(x => x.ServiceID == 32));
+            var stored = await db.LabTestResults.Where(x => x.MemoID == 1250 && x.ServiceID == 32).ToListAsync();
+            Assert.Equal(3, stored.Count);
+            Assert.All(stored, r => Assert.Null(r.ParameterID));
+
+            // Group ordering puts IMG# after WBC and PDW/PCT after Platelets (before ESR).
+            var templates = await db.LabTestParameters.Where(x => x.ServiceID == 32).OrderBy(x => x.SortOrder).ToListAsync();
+            var combined = templates.Select(t => new LabTestResult { ParameterID = t.ID, ParameterName = t.ParameterName }).Concat(stored).ToList();
+            var ordered = LabGatewayService.OrderResultsWithRelatedGroups(templates, combined).Select(x => x.ParameterName).ToArray();
+            Assert.Equal(["Haemoglobin", "Total Leucocyte Count", "IMG#", "Platelet Count", "PDW", "PCT", "ESR"], ordered);
+
+            // Removal restores incoming row to Received.
+            var pdwId = stored.Single(x => x.ParameterName == "PDW").ID;
+            Assert.True(await service.RemoveExtraMachineParameterAsync(pdwId, reviewer: 7));
+        }
+
+        var afterRemove = await service.FillReportDraftAsync(1250, 32, reviewer: 7);
+        Assert.Equal(["PDW"], afterRemove.ExtraParameters!.Select(x => x.Name).ToArray());
+    }
+
     internal static GatewayResultRequest Payload() => new() { EventId = Guid.NewGuid(), DeviceId = "BC760", SampleId = "SMP-1250-32", TestCode = "HGB", Value = "12.1", Unit = "g/dL", Flag = "H", SourceStatus = "F" };
     private static async Task<TestFactory> SeedAsync()
     {

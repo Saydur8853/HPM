@@ -8,7 +8,19 @@ namespace HPM.Web.Services;
 public sealed partial class LabGatewayService
 {
     public sealed record MachineRunOption(long Id, string Device, string Barcode, string AnalyzerTime, DateTime ReceivedAt, bool NeedsFinalStatusConfirmation);
-    public sealed record MachineDraftOutcome(IReadOnlyList<MachineRunOption> Runs, string? Notice = null);
+    public sealed record ExtraMachineParameterOption(
+        long IncomingId,
+        string Device,
+        string TestCode,
+        string Name,
+        string Value,
+        string Unit,
+        string Group,
+        string? ReferenceRange);
+    public sealed record MachineDraftOutcome(
+        IReadOnlyList<MachineRunOption> Runs,
+        string? Notice = null,
+        IReadOnlyList<ExtraMachineParameterOption>? ExtraParameters = null);
 
     public async Task<HashSet<long>> BillsWithMachineResultsAsync(long[] billIds, CancellationToken ct = default)
     {
@@ -46,14 +58,67 @@ public sealed partial class LabGatewayService
             var mapped = mappings.Select(x => (x.GatewayID, x.DeviceID.ToUpperInvariant(), x.TestCode.ToUpperInvariant())).ToHashSet();
             var finalOrUnspecified = pending.Where(x => x.SourceStatus is "F" or "").ToList();
             var eligible = finalOrUnspecified.Where(x => mapped.Contains((x.GatewayID, x.DeviceID.ToUpperInvariant(), x.TestCode.ToUpperInvariant()))).ToList();
+            var usedRuns = rows.Where(x => x.Status == "Imported" && x.MemoID == memo && x.ServiceID == service).Select(RunKey).Distinct().ToList();
+            var existingResultNames = (await db.LabTestResults.AsNoTracking()
+                .Where(x => x.MemoID == memo && x.ServiceID == service)
+                .Select(x => x.ParameterName)
+                .ToListAsync(ct))
+                .Select(x => x.Trim())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            List<ExtraMachineParameterOption> BuildExtraOptions(
+                IEnumerable<LabGatewayIncomingResult> sourceRows,
+                (Guid GatewayID, string DeviceID, string SampleID, string CompletedAtRaw)? preferRun)
+            {
+                var unmappedCandidates = sourceRows
+                    .Where(x => !mapped.Contains((x.GatewayID, x.DeviceID.ToUpperInvariant(), x.TestCode.ToUpperInvariant()))
+                        && !IsAnalyzerAuditCode(x.DeviceID, x.TestCode)
+                        && !string.IsNullOrWhiteSpace(x.Value))
+                    .ToList();
+                if (preferRun.HasValue)
+                {
+                    var fromRun = unmappedCandidates.Where(x => RunKey(x) == preferRun.Value).ToList();
+                    if (fromRun.Count > 0) unmappedCandidates = fromRun;
+                }
+                else if (unmappedCandidates.Count > 0)
+                {
+                    var latestRun = unmappedCandidates.GroupBy(RunKey).OrderByDescending(g => g.Max(r => r.ReceivedAt)).First().Key;
+                    unmappedCandidates = unmappedCandidates.Where(x => RunKey(x) == latestRun).ToList();
+                }
+
+                var extras = new List<ExtraMachineParameterOption>();
+                var seenNames = new HashSet<string>(existingResultNames, StringComparer.OrdinalIgnoreCase);
+                foreach (var r in unmappedCandidates.OrderBy(x => x.ID))
+                {
+                    var known = FindKnownExtraParameter(r.DeviceID, r.TestCode);
+                    if (known == null || !seenNames.Add(known.Name)) continue;
+                    var unit = !string.IsNullOrWhiteSpace(known.Unit) ? known.Unit : r.Unit;
+                    var refRange = FormatAnalyzerRange(r.ReferenceRange, known.DefaultReferenceRange);
+                    extras.Add(new ExtraMachineParameterOption(
+                        r.ID, r.DeviceID, r.TestCode, known.Name, r.Value.Trim(), unit, known.Group,
+                        string.IsNullOrWhiteSpace(refRange) ? null : refRange));
+                }
+                return extras;
+            }
+
             if (eligible.Count == 0)
             {
                 if (finalOrUnspecified.Count == 0) return new MachineDraftOutcome([], "Waiting for final machine results.");
-                var codes = finalOrUnspecified.Select(x => $"{x.DeviceID} / {x.TestCode} ({x.Unit})").Distinct().Take(8);
-                return new MachineDraftOutcome([], "Configure test mapping for the incoming machine codes: " + string.Join(", ", codes));
+                var preferredRun = usedRuns.Count == 1 ? usedRuns[0] : ((Guid, string, string, string)?)null;
+                var extraOptions = BuildExtraOptions(finalOrUnspecified, preferredRun);
+                var unknownCodes = finalOrUnspecified
+                    .Where(x => !IsAnalyzerAuditCode(x.DeviceID, x.TestCode) && FindKnownExtraParameter(x.DeviceID, x.TestCode) == null)
+                    .Select(x => $"{x.DeviceID} / {x.TestCode} ({x.Unit})")
+                    .Distinct()
+                    .Take(8)
+                    .ToList();
+
+                var notice = unknownCodes.Count > 0
+                    ? "Configure test mapping for the incoming machine codes: " + string.Join(", ", unknownCodes)
+                    : null;
+                return new MachineDraftOutcome([], notice, extraOptions);
             }
 
-            var usedRuns = rows.Where(x => x.Status == "Imported" && x.MemoID == memo && x.ServiceID == service).Select(RunKey).Distinct().ToList();
             var runs = eligible.GroupBy(RunKey).OrderByDescending(x => x.Max(r => r.ReceivedAt)).ToList();
             if (usedRuns.Count > 0)
             {
@@ -91,6 +156,7 @@ public sealed partial class LabGatewayService
                 row.Status = "Imported";
                 row.ReviewedAt = now;
                 row.ReviewedBy = reviewer;
+                existingResultNames.Add(match.Parameter.ParameterName.Trim());
                 foreach (var (duplicate, _) in candidates.Skip(1))
                 {
                     duplicate.Status = "Duplicate";
@@ -100,7 +166,135 @@ public sealed partial class LabGatewayService
                 }
             }
             await db.SaveChangesAsync(ct);
-            return new MachineDraftOutcome([], issues.Count == 0 ? null : string.Join(" ", issues.Take(3)));
+            var remainingExtras = BuildExtraOptions(finalOrUnspecified, chosenRun.Key);
+            return new MachineDraftOutcome([], issues.Count == 0 ? null : string.Join(" ", issues.Take(3)), remainingExtras);
+        }, IsolationLevel.Serializable, ct);
+
+    /// <summary>
+    /// Adds selected extra analyzer parameters ONLY to this specific report (ParameterID = null),
+    /// leaving the master Lab_Test_Parameter layout untouched for other patients.
+    /// </summary>
+    public Task<int> IncludeExtraMachineParametersAsync(long memo, int service, long[] incomingIds, int reviewer, CancellationToken ct = default) =>
+        ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            var ids = incomingIds.Distinct().ToArray();
+            if (ids.Length == 0) return 0;
+
+            var existingResults = await db.LabTestResults.Where(x => x.MemoID == memo && x.ServiceID == service).ToListAsync(ct);
+            if (existingResults.Count > 0 && existingResults.All(x => x.IsVerified))
+                throw new InvalidOperationException("This report is already verified. Unverify it before adding extra machine parameters.");
+
+            var barcodes = await db.LabSpecimenTests.Where(x => x.ServiceID == service && x.Specimen!.MemoID == memo)
+                .Select(x => x.Specimen!.Barcode).Distinct().ToArrayAsync(ct);
+            var legacy = $"SMP-{memo}-{service}";
+            var incomingRows = await db.LabGatewayIncomingResults
+                .Where(x => EF.Constant(ids).Contains(x.ID) && (x.Status == "Received" || x.Status == "Needs attention"))
+                .ToListAsync(ct);
+            var validRows = incomingRows
+                .Where(x => x.SampleID == legacy || barcodes.Contains(x.SampleID))
+                .OrderBy(x => x.ID)
+                .ToList();
+            if (validRows.Count == 0) return 0;
+
+            var specimenLink = await db.LabSpecimenTests.Include(x => x.Specimen)
+                .Where(x => x.ServiceID == service && x.Specimen!.MemoID == memo)
+                .OrderBy(x => x.ID)
+                .FirstOrDefaultAsync(ct);
+            var tubeRow = existingResults.FirstOrDefault(x => x.SpecimenID != null);
+            var specimenId = tubeRow?.SpecimenID ?? specimenLink?.SpecimenID;
+            var memoItemId = tubeRow?.MemoItemID ?? specimenLink?.MemoItemID;
+            var occurrence = tubeRow?.Occurrence ?? specimenLink?.Occurrence;
+
+            var sample = await db.LabSampleCollections.FirstOrDefaultAsync(x => x.MemoID == memo && x.ServiceID == service, ct);
+            var nowUtc = DateTime.UtcNow;
+            var added = 0;
+
+            foreach (var row in validRows)
+            {
+                var known = FindKnownExtraParameter(row.DeviceID, row.TestCode);
+                if (known == null) continue;
+                if (existingResults.Any(x => string.Equals(x.ParameterName?.Trim(), known.Name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    row.Status = "Duplicate";
+                    row.Detail = $"Already present on this report: {known.Name}.";
+                    row.ReviewedAt = nowUtc;
+                    row.ReviewedBy = reviewer;
+                    continue;
+                }
+
+                var unit = !string.IsNullOrWhiteSpace(known.Unit) ? known.Unit : row.Unit;
+                var refRange = FormatAnalyzerRange(row.ReferenceRange, known.DefaultReferenceRange);
+                var machineFlag = row.Flag.Split('^')[0].Trim().ToUpperInvariant() switch
+                {
+                    "" or "N" or "NORMAL" => "Normal",
+                    "H" or "HH" or "HIGH" => "High",
+                    "L" or "LL" or "LOW" => "Low",
+                    _ => "Abnormal"
+                };
+
+                var value = row.Value.Trim();
+                var result = new LabTestResult
+                {
+                    MemoID = memo,
+                    ServiceID = service,
+                    ParameterID = null,
+                    ParameterName = known.Name,
+                    ResultValue = value,
+                    Unit = string.IsNullOrWhiteSpace(unit) ? null : unit,
+                    ReferenceRange = string.IsNullOrWhiteSpace(refRange) ? null : refRange,
+                    Flag = machineFlag,
+                    SpecimenID = specimenId,
+                    MemoItemID = memoItemId,
+                    Occurrence = occurrence,
+                    MachineValue = value,
+                    MachineFlag = machineFlag,
+                    MachineSourceResultId = row.ID,
+                    Status = "Active"
+                };
+                db.LabTestResults.Add(result);
+                existingResults.Add(result);
+
+                row.Status = "Imported";
+                row.MemoID = memo;
+                row.ServiceID = service;
+                row.SpecimenID = specimenId;
+                row.ReviewedAt = nowUtc;
+                row.ReviewedBy = reviewer;
+                row.Detail = $"Included for this report only: {known.Name}.";
+                added++;
+            }
+
+            if (sample != null && added > 0 && sample.Status != "Completed")
+                sample.Status = "InProcess";
+
+            await db.SaveChangesAsync(ct);
+            return added;
+        }, IsolationLevel.Serializable, ct);
+
+    /// <summary>
+    /// Removes an unverified report-only extra machine parameter (ParameterID == null) and returns its incoming row to Received.
+    /// </summary>
+    public Task<bool> RemoveExtraMachineParameterAsync(long resultId, int reviewer, CancellationToken ct = default) =>
+        ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            var result = await db.LabTestResults.SingleOrDefaultAsync(x => x.ID == resultId, ct);
+            if (result == null || result.ParameterID != null || result.MachineSourceResultId == null) return false;
+            if (result.IsVerified)
+                throw new InvalidOperationException("Cannot remove a verified parameter.");
+
+            var incoming = await db.LabGatewayIncomingResults.SingleOrDefaultAsync(x => x.ID == result.MachineSourceResultId.Value, ct);
+            if (incoming != null)
+            {
+                incoming.Status = "Received";
+                incoming.MemoID = null;
+                incoming.ServiceID = null;
+                incoming.ReviewedAt = DateTime.UtcNow;
+                incoming.ReviewedBy = reviewer;
+                incoming.Detail = "Removed from report draft; available to include again.";
+            }
+            db.LabTestResults.Remove(result);
+            await db.SaveChangesAsync(ct);
+            return true;
         }, IsolationLevel.Serializable, ct);
 
     private static (Guid GatewayID, string DeviceID, string SampleID, string CompletedAtRaw) RunKey(LabGatewayIncomingResult row) =>
