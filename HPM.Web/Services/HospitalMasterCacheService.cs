@@ -137,11 +137,11 @@ public sealed class HospitalMasterCacheService
             var diagCategoryIds = allCats
                 .Where(DiagnosticTestRouting.IsDiagnosticCategory)
                 .Select(c => c.ID)
-                .ToHashSet();
+                .ToArray();
 
-            var services = await db.Services.AsNoTracking()
+            var services = diagCategoryIds.Length == 0 ? [] : await db.Services.AsNoTracking()
                 .Where(s => s.CategoryID != null
-                         && diagCategoryIds.Contains(s.CategoryID.Value)
+                         && EF.Constant(diagCategoryIds).Contains(s.CategoryID.Value)
                          && s.CategoryID != 3
                          && s.CategoryID != 48
                          && s.CategoryID != 71

@@ -1,12 +1,58 @@
+using System.Reflection;
+using HPM.Web.Components.Pages;
 using HPM.Web.Data;
 using HPM.Web.Data.Entities;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace HPM.Web.Tests;
 
 public sealed class DiagnosticPackageTests
 {
+    private const BindingFlags BillingMembers = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+    private static readonly Type BillingType = typeof(DiagnosticBilling);
+
+    [Fact]
+    public async Task Exact_package_code_in_test_dropdown_adds_breakdown_while_a_single_test_still_uses_add()
+    {
+        var factory = new PackageTestFactory();
+        var test = new Service { ID = 1, Name = "CBC", SaleRate = 500m, DiagnosticType = DiagnosticTestRouting.Pathology };
+        var material = new Service { ID = 2, Name = "Tube", SaleRate = 100m, DiagnosticType = DiagnosticTestRouting.Material };
+        var extra = new Service { ID = 3, Name = "Glucose", SaleRate = 200m, DiagnosticType = DiagnosticTestRouting.Pathology };
+        var package = new DiagnosticPackage
+        {
+            Id = 1, Name = "Screening", Fee = 400m,
+            Items = [new() { ServiceId = test.ID }, new() { ServiceId = material.ID }]
+        };
+        var otherPackage = new DiagnosticPackage { Id = 10, Name = "Another screening", Fee = 50m };
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Services.AddRange(test, material, extra);
+            db.DiagnosticPackages.AddRange(package, otherPackage);
+            await db.SaveChangesAsync();
+        }
+
+        var (page, editor) = OpenBilling(factory, [otherPackage, package], [test, extra]);
+
+        await ChooseAsync(page, "pkg-1");
+        Assert.Equal(new[] { test.ID, material.ID }, editor.Items.Select(x => x.TestID));
+        Assert.All(editor.Items, x => Assert.Equal(package.Id, x.PackageId));
+        Assert.Equal(600m, editor.Total);
+        Assert.Equal(200m, editor.Discount);
+        Assert.Equal(400m, editor.Paid);
+
+        await ChooseAsync(page, "Glucose");
+        Assert.Equal(2, editor.Items.Count);
+        await (Task)BillingType.GetMethod("AddItemAsync", BillingMembers)!.Invoke(page, null)!;
+        Assert.Equal(extra.ID, editor.Items[^1].TestID);
+        Assert.Null(editor.Items[^1].PackageId);
+        Assert.Equal(600m, editor.Paid);
+    }
+
     [Fact]
     public void Fixed_fee_preserves_regular_prices_and_refunds_the_net_amount()
     {
@@ -49,7 +95,7 @@ public sealed class DiagnosticPackageTests
     }
 
     [GatewaySqlFact]
-    public async Task Package_migration_persists_snapshots_and_decimal_rates_on_sql_server()
+    public async Task Choosing_package_adds_and_persists_decimal_lines_on_legacy_sql_server()
     {
         var connection = new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("HPM_GATEWAY_TEST_SERVER"))
         {
@@ -60,23 +106,31 @@ public sealed class DiagnosticPackageTests
         try
         {
             await db.Database.MigrateAsync();
+            await db.Database.ExecuteSqlRawAsync("ALTER DATABASE CURRENT SET COMPATIBILITY_LEVEL = 110;");
             await db.Database.ExecuteSqlRawAsync("""
+                IF COL_LENGTH('dbo.Service', 'Discount_Type') IS NULL
+                    ALTER TABLE dbo.Service ADD Discount_Type nvarchar(15) NULL, Discount_Value numeric(18,2) NULL,
+                        Discount_Start datetime2 NULL, Discount_End datetime2 NULL;
                 INSERT INTO [Service] ([Name], [Diagnostic_Type], [Sale_Rate]) VALUES
                 (N'Package CBC', N'Pathology', 150.25), (N'Package Material', N'Material', 10.10)
                 """);
-            var services = await db.Services.Where(x => x.Name!.StartsWith("Package "))
-                .Select(x => new Service { ID = x.ID, DiagnosticType = x.DiagnosticType, SaleRate = x.SaleRate })
-                .ToDictionaryAsync(x => x.ID);
+            var services = await db.Services.AsNoTracking().Where(x => x.Name!.StartsWith("Package ")).ToListAsync();
             var package = new DiagnosticPackage
             {
                 Name = "Screening", Fee = 135.45m,
-                Items = services.Keys.Select(x => new DiagnosticPackageItem { ServiceId = x }).ToList()
+                Items = services.Select(x => new DiagnosticPackageItem { ServiceId = x.ID }).ToList()
             };
             db.DiagnosticPackages.Add(package);
             await db.SaveChangesAsync();
-            var lines = DiagnosticPackagePricing.BuildLines(package, services);
-            for (var i = 0; i < lines.Count; i++) lines[i].SLNo = i + 1;
-            var bill = new CashMemoDInvestigation { PatientName = "Package test", Total = 160.35m, Discount = 24.90m, Items = lines };
+            var (page, bill) = OpenBilling(new PackageTestFactory(options), [package], services);
+            await ChooseAsync(page, DiagnosticPackage.FormatCode(package.Id));
+            Assert.Equal(2, bill.Items.Count);
+            Assert.Equal(160.35m, bill.Total);
+            Assert.Equal(135.45m, bill.Paid);
+            var centers = await AccountingSetup.DiagnosticCentersAsync(db, bill.Items.Select(x => x.TestID));
+            Assert.Equal(2, centers.Count);
+
+            bill.PatientName = "Package test";
             db.EmergencyMemos.Add(bill);
             await db.SaveChangesAsync();
 
@@ -91,5 +145,33 @@ public sealed class DiagnosticPackageTests
             Assert.Equal(135.45m, saved.Items.Sum(x => x.Rate * x.Quantity - x.DiscountAmount));
         }
         finally { await db.Database.EnsureDeletedAsync(); }
+    }
+
+    private static (DiagnosticBilling Page, CashMemoDInvestigation Bill) OpenBilling(
+        IDbContextFactory<HpmDbContext> factory, List<DiagnosticPackage> packages, List<Service> tests)
+    {
+        var page = new DiagnosticBilling();
+        BillingType.GetProperty("DbFactory", BillingMembers)!.SetValue(page, factory);
+        BillingType.GetProperty("Logger", BillingMembers)!.SetValue(page, NullLogger<DiagnosticBilling>.Instance);
+        BillingType.GetField("billPackages", BillingMembers)!.SetValue(page, packages);
+        BillingType.GetField("availableServices", BillingMembers)!.SetValue(page, tests);
+        var bill = (CashMemoDInvestigation)BillingType.GetField("editor", BillingMembers)!.GetValue(page)!;
+        return (page, bill);
+    }
+
+    private static async Task ChooseAsync(DiagnosticBilling page, string query)
+    {
+        BillingType.GetMethod("HandleTestSearchInput", BillingMembers)!.Invoke(page, [new ChangeEventArgs { Value = query }]);
+        await (Task)BillingType.GetMethod("HandleTestSearchKeyDownAsync", BillingMembers)!.Invoke(page, [new KeyboardEventArgs { Key = "Enter" }])!;
+    }
+
+    private sealed class PackageTestFactory(DbContextOptions<HpmDbContext>? configuredOptions = null) : IDbContextFactory<HpmDbContext>
+    {
+        private readonly DbContextOptions<HpmDbContext> options = configuredOptions ?? new DbContextOptionsBuilder<HpmDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning))
+            .Options;
+
+        public HpmDbContext CreateDbContext() => new(options);
     }
 }

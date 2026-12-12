@@ -7,6 +7,8 @@ public sealed class DiagnosticPackage
     public decimal Fee { get; set; }
     public bool IsActive { get; set; } = true;
     public List<DiagnosticPackageItem> Items { get; set; } = [];
+
+    public static string FormatCode(int id) => $"PKG-{id}";
 }
 
 public sealed class DiagnosticPackageItem

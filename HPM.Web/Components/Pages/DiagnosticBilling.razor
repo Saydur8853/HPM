@@ -9,6 +9,7 @@
 @inject PatientSelectionState PatientSelection
 @inject ILogger<DiagnosticBilling> Logger
 @implements IDisposable
+@using System.Data.Common
 @using System.Security.Claims
 @using HPM.Web.Components.Common
 
@@ -351,34 +352,8 @@
                         <!-- Test Selection Section (Matches Hand Sketch: Search | Rate | Qty | Add) -->
                         <div class="diag-section-card">
                             <div class="diag-section-header">
-                                <span class="diag-section-title">@(showPackagePicker ? I18n.T("Add Package", "প্যাকেজ যোগ করুন") : I18n.T("Add test"))</span>
-                                @if (!activeOrderId.HasValue)
-                                {
-                                    <button type="button" class="btn btn-secondary btn-sm" @onclick="TogglePackagesAsync" aria-expanded="@showPackagePicker">
-                                        @(showPackagePicker ? I18n.T("Back to tests", "টেস্টে ফিরুন") : $"+ {I18n.T("Add Package", "প্যাকেজ যোগ করুন")}")
-                                    </button>
-                                }
+                                <span class="diag-section-title">@I18n.T("Add test")</span>
                             </div>
-                            @if (showPackagePicker && !activeOrderId.HasValue)
-                            {
-                                <div class="diag-line-editor">
-                                    <label class="diagnostic-test-search-field">
-                                        <span>@I18n.T("Package", "প্যাকেজ")</span>
-                                        <select class="classic-input" @bind="selectedPackageId" disabled="@(billPackages.Count == 0 || addingPackage)">
-                                            <option value="0">@(billPackages.Count == 0 ? I18n.T("No active packages", "সক্রিয় প্যাকেজ নেই") : I18n.T("Select a package", "প্যাকেজ বেছে নিন"))</option>
-                                            @foreach (var package in billPackages)
-                                            {
-                                                <option value="@package.Id">@package.Name · @I18n.FormatCurrency(package.Fee)</option>
-                                            }
-                                        </select>
-                                    </label>
-                                    <button type="button" class="btn btn-primary btn-sm" @onclick="AddPackageAsync" disabled="@(selectedPackageId == 0 || addingPackage)">
-                                        @I18n.T("Add package items", "প্যাকেজের আইটেম যোগ করুন")
-                                    </button>
-                                </div>
-                            }
-                            else
-                            {
                             <div class="diag-line-editor">
                                 <div class="diagnostic-test-search-field">
                                     <label>
@@ -389,7 +364,8 @@
                                                    @oninput="HandleTestSearchInput"
                                                    @onfocus="ShowTestSuggestions"
                                                    @onblur="HideTestSuggestions"
-                                                   @onkeydown="HandleTestSearchKeyDown"
+                                                   @onkeydown="HandleTestSearchKeyDownAsync"
+                                                   readonly="@addingPackage"
                                                    placeholder="@I18n.T("Search name or code")"
                                                    autocomplete="off" />
                                             @if (selectedTestId > 0 || !string.IsNullOrWhiteSpace(testSearchQuery))
@@ -402,44 +378,52 @@
                                             }
                                         </div>
                                     </label>
-                                    @if (showTestSuggestions && FilteredTests.Any())
+                                    @if (showTestSuggestions && !addingPackage && SearchBillingOptions() is { Count: > 0 } list)
                                     {
                                         <div class="diagnostic-test-suggestions-dropdown">
                                             <div class="diag-test-sugg-header">
-                                                <span>@I18n.T("Matching Tests") (@FilteredTests.Count())</span>
+                                                <span>@(activeOrderId.HasValue ? I18n.T("Matching Tests") : I18n.T("Matching Tests & Packages", "মিলে যাওয়া টেস্ট ও প্যাকেজ")) (@list.Count)</span>
                                                 <span class="diag-test-sugg-hint">↑↓ @I18n.T("Navigate") &bull; ↵ @I18n.T("Select")</span>
                                             </div>
                                             <div class="diag-test-sugg-list">
                                                 @{
-                                                    var list = FilteredTests.ToList();
                                                     for (var i = 0; i < list.Count; i++)
                                                     {
-                                                        var s = list[i];
+                                                        var option = list[i];
                                                         var isHighlighted = i == highlightedTestIndex;
-                                                        var isSelected = s.ID == selectedTestId;
+                                                        var isSelected = option.Test?.ID == selectedTestId;
                                                         <div class="diag-test-option @(isHighlighted ? "active" : "") @(isSelected ? "selected" : "")"
                                                              @onmousedown:preventDefault
-                                                             @onclick="() => SelectTest(s)">
+                                                             @onclick="() => SelectBillingOptionAsync(option)">
                                                             <div class="diag-test-main">
-                                                                <span class="diag-test-code">@DiagnosticTestRouting.FormatCode(s, CategoryById(s.CategoryID))</span>
-                                                                <span class="diag-test-name">@s.Name</span>
-                                                                @if (s.CategoryID.HasValue && serviceCategoryNames.TryGetValue(s.CategoryID.Value, out var catName) && !string.IsNullOrWhiteSpace(catName))
+                                                                <span class="diag-test-code">@option.Code</span>
+                                                                <span class="diag-test-name">@option.Name</span>
+                                                                @if (option.Package is not null)
+                                                                {
+                                                                    <span class="diag-test-cat-badge">@I18n.T("Package", "প্যাকেজ")</span>
+                                                                }
+                                                                else if (option.Test?.CategoryID is int categoryId && serviceCategoryNames.TryGetValue(categoryId, out var catName) && !string.IsNullOrWhiteSpace(catName))
                                                                 {
                                                                     <span class="diag-test-cat-badge">@catName</span>
                                                                 }
                                                             </div>
-                                                            @{
-                                                                var discInfo = DiagnosticTestRouting.EvaluateDiscount(s);
-                                                            }
                                                             <span class="diag-test-rate">
-                                                                @if (discInfo.IsActive)
+                                                                @if (option.Package is { } package)
                                                                 {
-                                                                    <del style="color:#94a3b8; font-weight:500; margin-right:4px;">@I18n.FormatCurrency(discInfo.OriginalRate)</del>
-                                                                    <span style="color:#059669; font-weight:800;">@I18n.FormatCurrency(discInfo.EffectiveRate)</span>
+                                                                    @I18n.FormatCurrency(package.Fee)
                                                                 }
-                                                                else
+                                                                else if (option.Test is { } test)
                                                                 {
-                                                                    @I18n.FormatCurrency(discInfo.OriginalRate)
+                                                                    var discInfo = DiagnosticTestRouting.EvaluateDiscount(test);
+                                                                    @if (discInfo.IsActive)
+                                                                    {
+                                                                        <del style="color:#94a3b8; font-weight:500; margin-right:4px;">@I18n.FormatCurrency(discInfo.OriginalRate)</del>
+                                                                        <span style="color:#059669; font-weight:800;">@I18n.FormatCurrency(discInfo.EffectiveRate)</span>
+                                                                    }
+                                                                    else
+                                                                    {
+                                                                        @I18n.FormatCurrency(discInfo.OriginalRate)
+                                                                    }
                                                                 }
                                                             </span>
                                                         </div>
@@ -456,24 +440,23 @@
                                     <span>@I18n.T("Disc %", "ছাড় %")</span>
                                     <input id="diag-item-discount-input" type="text" inputmode="decimal" class="classic-input diag-qty-input" autocomplete="off" placeholder="0"
                                            disabled="@(isIpdMode || pickedExcluded)"
-                                           @bind="itemDiscountText" @bind:event="oninput" @onkeydown="HandleRateQtyKeyDown" />
+                                           @bind="itemDiscountText" @bind:event="oninput" @onkeydown="HandleRateQtyKeyDownAsync" />
                                 </label>
                                 <label class="diag-input-rate">
                                     <span>@I18n.T("Rate")</span>
                                     @* Bound on every keystroke (as text, so "1." is not reset) so Enter adds the value just typed. *@
                                     <input id="diag-item-rate-input" type="text" inputmode="decimal" class="classic-input bold-number diag-rate-input" autocomplete="off"
-                                           @bind="itemRateText" @bind:event="oninput" @onkeydown="HandleRateQtyKeyDown" />
+                                           @bind="itemRateText" @bind:event="oninput" @onkeydown="HandleRateQtyKeyDownAsync" />
                                 </label>
                                 <label class="diag-input-qty">
                                     <span>@I18n.T("Qty")</span>
                                     <input id="diag-item-qty-input" type="text" inputmode="numeric" class="classic-input diag-qty-input" autocomplete="off"
-                                           @bind="itemQtyText" @bind:event="oninput" @onkeydown="HandleRateQtyKeyDown" />
+                                           @bind="itemQtyText" @bind:event="oninput" @onkeydown="HandleRateQtyKeyDownAsync" />
                                 </label>
-                                <button class="btn btn-secondary tickets-btn diag-add-test-btn" type="button" @onclick="AddItem" title="@I18n.T("Add Test to Bill")">
+                                <button class="btn btn-secondary tickets-btn diag-add-test-btn" type="button" @onclick="AddItemAsync" disabled="@addingPackage" title="@I18n.T("Add Test to Bill")">
                                     + @I18n.T("Add")
                                 </button>
                             </div>
-                            }
                         </div>
 
                         <!-- Clinical Remarks & Instructions -->
@@ -527,13 +510,30 @@
                                     }
                                     else
                                     {
+                                        var packageItems = editor.Items.ToLookup(x => x.PackageId);
                                         @for (var i = 0; i < editor.Items.Count; i++)
                                         {
                                             var idx = i;
                                             var item = editor.Items[idx];
                                             var service = availableServices.FirstOrDefault(s => s.ID == item.TestID);
                                             var itemDisc = service != null ? DiagnosticTestRouting.EvaluateDiscount(service) : default;
-                                            <div class="diag-preview-table-row">
+                                            @if (item.PackageId is int packageId && StartsPackageAt(idx))
+                                            {
+                                                <div class="diag-preview-table-row diag-preview-package">
+                                                    <span class="pcol-name diag-preview-package-name">
+                                                        <span class="diag-test-code">@DiagnosticPackage.FormatCode(packageId)</span>
+                                                        <strong>@item.PackageName</strong>
+                                                    </span>
+                                                    <span class="pcol-amount diag-preview-package-fee">
+                                                        <small>@I18n.T("Package fee", "প্যাকেজ ফি")</small>
+                                                        <strong>@I18n.FormatCurrency(packageItems[packageId].Sum(x => x.Rate * x.Quantity - x.DiscountAmount))</strong>
+                                                    </span>
+                                                    <span class="pcol-del">
+                                                        <button type="button" class="diag-item-del-btn" aria-label="@I18n.T("Remove entire package", "পুরো প্যাকেজ সরান")" title="@I18n.T("Remove entire package", "পুরো প্যাকেজ সরান")" @onclick="() => RemoveItemAsync(idx)">✕</button>
+                                                    </span>
+                                                </div>
+                                            }
+                                            <div class="diag-preview-table-row @(item.PackageId.HasValue ? "diag-preview-package-item" : "")">
                                                 <span class="pcol-sl">@(idx + 1)</span>
                                                 <div class="pcol-name">
                                                     <span class="pcol-test-title">@ServiceName(item.TestID)</span>
@@ -542,11 +542,11 @@
                                                         {
                                                             <span class="diag-test-cat-pill">@catName</span>
                                                         }
-                                                        @if (item.PackageId.HasValue)
+                                                        @if (billingMaterials.ContainsKey(item.TestID))
                                                         {
-                                                            <span class="diag-test-cat-pill">@item.PackageName</span>
+                                                            <span class="diag-test-cat-pill">@I18n.T("Material", "মেটেরিয়াল")</span>
                                                         }
-                                                        else if (DiagnosticTestRouting.IsDiscountExcluded(service))
+                                                        else if (!item.PackageId.HasValue && DiagnosticTestRouting.IsDiscountExcluded(service))
                                                         {
                                                             <span class="pill" style="background:#fee2e2; color:#b91c1c; font-size:10px; font-weight:700; padding:1px 6px;" title="@I18n.T("Bill discount is not applicable to this test.", "এই টেস্টে বিলের ছাড় প্রযোজ্য নয়।")">⛔ @I18n.T("No discount", "ছাড় নেই")</span>
                                                         }
@@ -554,7 +554,7 @@
                                                         {
                                                             <span class="pill" style="background:#fef3c7; color:#92400e; font-size:10px; font-weight:700; padding:1px 6px;" title="@I18n.T("Discount on this test only", "শুধু এই টেস্টের ছাড়")">-@item.DiscountPercent.Value.ToString("0.##")% @I18n.T("test disc.", "টেস্ট ছাড়")</span>
                                                         }
-                                                        else if (service != null && itemDisc.IsActive)
+                                                        else if (!item.PackageId.HasValue && service != null && itemDisc.IsActive)
                                                         {
                                                             <span class="pill" style="background:#dcfce7; color:#166534; font-size:10px; font-weight:700; padding:1px 6px;">
                                                                 -@(service.DiscountType == "Percent" ? $"{service.DiscountValue:0.##}%" : I18n.FormatCurrency(service.DiscountValue ?? 0))
@@ -587,7 +587,10 @@
                                                     }
                                                 </strong>
                                                 <span class="pcol-del">
-                                                    <button type="button" class="diag-item-del-btn" title="@(item.PackageId.HasValue ? I18n.T("Remove entire package", "পুরো প্যাকেজ সরান") : I18n.T("Delete"))" @onclick="() => RemoveItemAsync(idx)">✕</button>
+                                                    @if (!item.PackageId.HasValue)
+                                                    {
+                                                        <button type="button" class="diag-item-del-btn" title="@I18n.T("Delete")" @onclick="() => RemoveItemAsync(idx)">✕</button>
+                                                    }
                                                 </span>
                                             </div>
                                         }
@@ -1243,14 +1246,19 @@
                     </tr>
                 </thead>
                 <tbody>
-                    @foreach (var item in editor.Items)
+                    @for (var i = 0; i < editor.Items.Count; i++)
                     {
-                        <tr>
+                        var item = editor.Items[i];
+                        @if (item.PackageId is int packageId && StartsPackageAt(i))
+                        {
+                            <tr class="diag-receipt-package">
+                                <td class="a5-cell-code diag-receipt-package-code">@DiagnosticPackage.FormatCode(packageId)</td>
+                                <td colspan="5"><strong>@item.PackageName</strong></td>
+                            </tr>
+                        }
+                        <tr class="@(item.PackageId.HasValue ? "diag-receipt-package-item" : "")">
                             <td class="a5-cell-code">H@(item.TestID.ToString("D4"))</td>
-                            <td class="a5-cell-name">
-                                @ServiceName(item.TestID)
-                                @if (item.PackageId.HasValue) { <small> · @item.PackageName</small> }
-                            </td>
+                            <td class="a5-cell-name diag-receipt-test-name">@ServiceName(item.TestID)</td>
                             <td class="a5-cell-disc" style="text-align: center;">@(item.DiscountPercent is > 0m && OwnItemDiscount(item) > 0 ? $"{item.DiscountPercent.Value:0.##}%" : "—")</td>
                             <td class="a5-cell-delivery">@GetExpectedDelivery(editor.TransDate, item.TestID)</td>
                             <td class="a5-cell-qty" style="text-align: center;">@item.Quantity</td>
@@ -1442,11 +1450,19 @@
                     </tr>
                 </thead>
                 <tbody>
-                    @foreach (var item in editor.Items)
+                    @for (var i = 0; i < editor.Items.Count; i++)
                     {
-                        <tr>
+                        var item = editor.Items[i];
+                        @if (item.PackageId is int packageId && StartsPackageAt(i))
+                        {
+                            <tr class="diag-receipt-package">
+                                <td class="diag-receipt-package-code">@DiagnosticPackage.FormatCode(packageId)</td>
+                                <td colspan="4"><strong>@item.PackageName</strong></td>
+                            </tr>
+                        }
+                        <tr class="@(item.PackageId.HasValue ? "diag-receipt-package-item" : "")">
                             <td>@item.SLNo</td>
-                            <td><b>@ServiceName(item.TestID)</b>@if (item.PackageId.HasValue) { <small> · @item.PackageName</small> }</td>
+                            <td class="diag-receipt-test-name"><b>@ServiceName(item.TestID)</b></td>
                             <td class="num">@I18n.FormatCurrency(item.Rate)</td>
                             <td class="num">@item.Quantity</td>
                             <td class="num">@I18n.FormatCurrency(item.Rate * item.Quantity)</td>
@@ -1522,13 +1538,12 @@
     private List<Service> availableServices = [];
     private Dictionary<int, Service> billingMaterials = [];
     private List<DiagnosticPackage> billPackages = [];
-    private bool showPackagePicker;
     private bool addingPackage;
-    private int selectedPackageId;
     private bool HasPackage => editor.Items.Any(x => x.PackageId.HasValue);
     private decimal PackageGross => editor.Items.Where(x => x.PackageId.HasValue).Sum(x => x.Rate * x.Quantity);
     private decimal PackageOfferDiscount => editor.Items.Where(x => x.PackageId.HasValue).Sum(x => x.DiscountAmount);
     private decimal OrdinaryDiscount => editor.Discount - PackageOfferDiscount;
+    private bool StartsPackageAt(int index) => index == 0 || editor.Items[index - 1].PackageId != editor.Items[index].PackageId;
     private decimal discountableTotal;
     private bool NoDiscountableTests => editor.Items.Count > 0 && discountableTotal <= 0;
     private Dictionary<int, string> serviceCategoryNames = [];
@@ -1806,6 +1821,7 @@
             .OrderBy(x => x.GetEffectiveName())
             .ToList();
         (serviceCategoryNames, serviceCategories, availableServices) = await MasterCache.GetDiagnosticCatalogAsync();
+        await LoadBillPackagesAsync(db);
         billingMaterials = await db.Services.AsNoTracking().Where(x => x.DiagnosticType == DiagnosticTestRouting.Material).ToDictionaryAsync(x => x.ID);
         await LoadPaymentMethodsAsync(db);
 
@@ -2811,30 +2827,32 @@
         }
     }
 
-    private IEnumerable<Service> FilteredTests
-    {
-        get
-        {
-            if (string.IsNullOrWhiteSpace(testSearchQuery))
-            {
-                return availableServices.Take(30);
-            }
-            var query = testSearchQuery.Trim();
-            if (selectedTestId > 0)
-            {
-                var current = availableServices.FirstOrDefault(x => x.ID == selectedTestId);
-                if (current != null && string.Equals(current.Name, query, StringComparison.OrdinalIgnoreCase))
-                {
-                    return availableServices.Take(30);
-                }
-            }
+    private sealed record BillingSearchOption(string Name, string Code, Service? Test, DiagnosticPackage? Package);
 
-            return availableServices
-                .Where(s => (s.Name != null && s.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
-                         || s.ID.ToString().Contains(query)
-                         || DiagnosticTestRouting.FormatCode(s, CategoryById(s.CategoryID)).Contains(query, StringComparison.OrdinalIgnoreCase))
-                .Take(40);
+    private List<BillingSearchOption> SearchBillingOptions()
+    {
+        var query = testSearchQuery.Trim();
+        var selected = availableServices.FirstOrDefault(x => x.ID == selectedTestId);
+        var browse = query.Length == 0 || string.Equals(selected?.Name, query, StringComparison.OrdinalIgnoreCase);
+        var tests = availableServices.Select(test => new BillingSearchOption(test.Name ?? "",
+            DiagnosticTestRouting.FormatCode(test, CategoryById(test.CategoryID)), test, null));
+        var packages = activeOrderId.HasValue ? Enumerable.Empty<BillingSearchOption>() : billPackages
+            .Select(package => new BillingSearchOption(package.Name, DiagnosticPackage.FormatCode(package.Id), null, package));
+
+        if (browse)
+        {
+            var featuredPackages = packages.Take(5).ToList();
+            var featuredTests = tests.Take(30 - featuredPackages.Count).ToList();
+            return featuredTests.Take(3).Concat(featuredPackages).Concat(featuredTests.Skip(3)).ToList();
         }
+
+        return tests.Concat(packages)
+            .Where(option => option.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || option.Code.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || option.Test?.ID.ToString().Contains(query) == true)
+            .OrderByDescending(option => string.Equals(option.Code, query, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(option => string.Equals(option.Name, query, StringComparison.OrdinalIgnoreCase))
+            .Take(40).ToList();
     }
 
     private ServiceCategory? CategoryById(int? categoryId) =>
@@ -2866,13 +2884,24 @@
         highlightedTestIndex = 0;
     }
 
-    private void ClearSelectedTest()
+    private async Task SelectBillingOptionAsync(BillingSearchOption option)
+    {
+        if (option.Package is { } package)
+            await AddPackageAsync(package);
+        else if (option.Test is { } test)
+            SelectTest(test);
+    }
+
+    private void ClearSelectedTest() => ResetItemEntry(showSuggestions: true);
+
+    private void ResetItemEntry(bool showSuggestions = false)
     {
         selectedTestId = 0;
         testSearchQuery = string.Empty;
         itemRate = 0;
         itemQty = 1;
-        showTestSuggestions = true;
+        itemDiscountText = string.Empty;
+        showTestSuggestions = showSuggestions;
         highlightedTestIndex = 0;
     }
 
@@ -2888,9 +2917,10 @@
         showTestSuggestions = false;
     }
 
-    private void HandleTestSearchKeyDown(KeyboardEventArgs e)
+    private async Task HandleTestSearchKeyDownAsync(KeyboardEventArgs e)
     {
-        var list = FilteredTests.ToList();
+        if (addingPackage || e.Key is not ("ArrowDown" or "ArrowUp" or "Enter" or "Escape")) return;
+        var list = SearchBillingOptions();
         if (e.Key == "ArrowDown")
         {
             showTestSuggestions = true;
@@ -2911,11 +2941,11 @@
         {
             if (showTestSuggestions && list.Count > 0 && highlightedTestIndex >= 0 && highlightedTestIndex < list.Count)
             {
-                SelectTest(list[highlightedTestIndex]);
+                await SelectBillingOptionAsync(list[highlightedTestIndex]);
             }
-            else if (selectedTestId > 0)
+            else if (selectedTestId > 0 || !string.IsNullOrWhiteSpace(testSearchQuery))
             {
-                AddItem();
+                await AddItemAsync();
             }
         }
         else if (e.Key == "Escape")
@@ -2924,26 +2954,11 @@
         }
     }
 
-    private void HandleRateQtyKeyDown(KeyboardEventArgs e)
-    {
-        if (e.Key == "Enter")
-        {
-            AddItem();
-        }
-    }
+    private Task HandleRateQtyKeyDownAsync(KeyboardEventArgs e) => e.Key == "Enter" ? AddItemAsync() : Task.CompletedTask;
 
-    private void TestSelected()
+    private async Task AddItemAsync()
     {
-        if (selectedTestId > 0)
-        {
-            var s = availableServices.FirstOrDefault(x => x.ID == selectedTestId);
-            itemRate = s is null ? 0 : DiagnosticTestRouting.GetEffectiveSaleRate(s);
-            itemQty = 1;
-        }
-    }
-
-    private void AddItem()
-    {
+        if (addingPackage || saving) return;
         if (selectedTestId <= 0)
         {
             // Only an exact name / ID / code counts as a choice; a partial match could bill the wrong test.
@@ -2953,6 +2968,19 @@
                          || s.ID.ToString() == typed
                          || string.Equals(DiagnosticTestRouting.FormatCode(s, CategoryById(s.CategoryID)), typed, StringComparison.OrdinalIgnoreCase))
                 .Take(2).ToList();
+            if (!activeOrderId.HasValue && typed.Length > 0)
+            {
+                var packageCodeMatch = billPackages.FirstOrDefault(p =>
+                    string.Equals(DiagnosticPackage.FormatCode(p.Id), typed, StringComparison.OrdinalIgnoreCase));
+                var packagesByName = billPackages.Where(p => string.Equals(p.Name, typed, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+                var package = packageCodeMatch ?? (exact.Count == 0 && packagesByName.Count == 1 ? packagesByName[0] : null);
+                if (package is not null)
+                {
+                    await AddPackageAsync(package);
+                    return;
+                }
+                if (packagesByName.Count > 0) exact.Clear();
+            }
             if (exact.Count != 1)
             {
                 Fail(I18n.IsBangla
@@ -3027,38 +3055,33 @@
             DiscountPercent = itemPercent
         });
 
-        selectedTestId = 0;
-        testSearchQuery = string.Empty;
-        showTestSuggestions = false;
-        highlightedTestIndex = 0;
-        itemRate = 0;
-        itemQty = 1;
-        itemDiscountText = string.Empty;
+        ResetItemEntry();
         RecalculateTotals();
     }
 
-    private async Task TogglePackagesAsync()
-    {
-        showPackagePicker = !showPackagePicker;
-        selectedPackageId = 0;
-        if (!showPackagePicker) return;
-        await using var db = await DbFactory.CreateDbContextAsync();
+    private async Task LoadBillPackagesAsync(HpmDbContext db) =>
         billPackages = await db.DiagnosticPackages.AsNoTracking().Where(x => x.IsActive).OrderBy(x => x.Name).ToListAsync();
-    }
 
-    private async Task AddPackageAsync()
+    private async Task AddPackageAsync(DiagnosticPackage choice)
     {
-        if (addingPackage || activeOrderId.HasValue || selectedPackageId <= 0) return;
+        if (addingPackage || saving || activeOrderId.HasValue) return;
         var targetBill = editor;
         addingPackage = true;
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
             var package = await db.DiagnosticPackages.AsNoTracking().Include(x => x.Items)
-                .SingleOrDefaultAsync(x => x.Id == selectedPackageId && x.IsActive)
-                ?? throw new InvalidOperationException("This package is no longer available. Reopen the package list.");
-            var serviceIds = package.Items.Select(x => x.ServiceId).ToArray();
-            var services = await db.Services.AsNoTracking().Where(x => serviceIds.Contains(x.ID)).ToDictionaryAsync(x => x.ID);
+                .SingleOrDefaultAsync(x => x.Id == choice.Id && x.IsActive);
+            if (package is null || package.Name != choice.Name || package.Fee != choice.Fee)
+            {
+                await LoadBillPackagesAsync(db);
+                if (package is null) throw new InvalidOperationException("This package is no longer available.");
+                throw new InvalidOperationException("The package details changed. Select it again to review the current price.");
+            }
+            var services = await (from item in db.Set<DiagnosticPackageItem>()
+                                  join service in db.Services.AsNoTracking() on item.ServiceId equals service.ID
+                                  where item.PackageId == package.Id
+                                  select service).ToDictionaryAsync(x => x.ID);
             var lines = DiagnosticPackagePricing.BuildLines(package, services);
             if (editor != targetBill || activeOrderId.HasValue) return;
 
@@ -3078,11 +3101,15 @@
                 line.SLNo = editor.Items.Count + 1;
                 editor.Items.Add(line);
             }
-            showPackagePicker = false;
-            selectedPackageId = 0;
+            ResetItemEntry();
             RecalculateTotals();
         }
         catch (InvalidOperationException ex) { Fail(ex.Message); }
+        catch (DbException ex)
+        {
+            Logger.LogError(ex, "Could not load diagnostic package {PackageId}", choice.Id);
+            Fail(I18n.T("Could not load the package. Please try again.", "প্যাকেজটি লোড করা যায়নি। আবার চেষ্টা করুন।"));
+        }
         finally { addingPackage = false; }
     }
 
@@ -3476,13 +3503,16 @@
                         persistedItems[item.SLNo] = line;
                     }
 
-                    var orderedServiceIds = editor.Items.Where(x => !billingMaterials.ContainsKey(x.TestID)).Select(x => x.TestID).ToHashSet();
+                    var orderedServiceIds = editor.Items.Where(x => !billingMaterials.ContainsKey(x.TestID)).Select(x => x.TestID).Distinct().ToArray();
                     var samples = await db.LabSampleCollections.Where(x => x.MemoID == existing.ID).ToListAsync();
                     db.LabSampleCollections.RemoveRange(samples.Where(x => !orderedServiceIds.Contains(x.ServiceID)));
                     foreach (var serviceId in orderedServiceIds.Where(serviceId => samples.All(x => x.ServiceID != serviceId)))
                         db.LabSampleCollections.Add(new LabSampleCollection { MemoID = existing.ID, ServiceID = serviceId, SpecimenType = "Blood / Specimen", Status = "Pending" });
 
-                    var removedResults = await db.LabTestResults.Where(x => x.MemoID == existing.ID && !orderedServiceIds.Contains(x.ServiceID)).ToListAsync();
+                    var resultsToRemove = db.LabTestResults.Where(x => x.MemoID == existing.ID);
+                    if (orderedServiceIds.Length > 0)
+                        resultsToRemove = resultsToRemove.Where(x => !EF.Constant(orderedServiceIds).Contains(x.ServiceID));
+                    var removedResults = await resultsToRemove.ToListAsync();
                     db.LabTestResults.RemoveRange(removedResults);
                     await db.SaveChangesAsync();
                 }
@@ -3663,11 +3693,12 @@
         {
             full.Items = full.Items.OrderBy(x => x.SLNo).ToList();
             editor = full;
-            showPackagePicker = false;
-            selectedPackageId = 0;
-            var packagedIds = full.Items.Where(x => x.PackageId.HasValue).Select(x => x.TestID).ToArray();
-            var materials = await db.Services.AsNoTracking().Where(x => packagedIds.Contains(x.ID) && x.DiagnosticType == DiagnosticTestRouting.Material).ToListAsync();
-            foreach (var material in materials) billingMaterials[material.ID] = material;
+            if (full.Items.Any(x => x.PackageId.HasValue))
+            {
+                var materials = await db.Services.AsNoTracking().Where(service => service.DiagnosticType == DiagnosticTestRouting.Material
+                    && db.EmergencyMemoItems.Any(item => item.MemoID == full.ID && item.PackageId != null && item.TestID == service.ID)).ToListAsync();
+                foreach (var material in materials) billingMaterials[material.ID] = material;
+            }
             activeOrderId = await db.DiagnosticOrders.AsNoTracking().Where(x => x.BilledMemoID == full.ID).Select(x => (long?)x.ID).SingleOrDefaultAsync();
             paidManuallyEdited = true;
             authorizeReleaseWithDue = !string.IsNullOrWhiteSpace(editor.Remarks) && editor.Remarks.Contains("[AUTH_RELEASE]");
@@ -3877,8 +3908,6 @@
 
     private void Reset()
     {
-        showPackagePicker = false;
-        selectedPackageId = 0;
         loadedBillSignature = "";
         showPatientIdSuggestions = false;
         PatientSelection.Clear();

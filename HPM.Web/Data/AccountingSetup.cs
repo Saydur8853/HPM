@@ -444,9 +444,12 @@ public static class AccountingSetup
     public static async Task<Dictionary<int, int?>> DiagnosticCentersAsync(HpmDbContext db, IEnumerable<int> serviceIds)
     {
         var ids = serviceIds.Distinct().ToArray();
-        var services = await db.Services.AsNoTracking().Where(x => ids.Contains(x.ID)).ToListAsync();
+        if (ids.Length == 0) return [];
+        var services = await db.Services.AsNoTracking().Where(x => EF.Constant(ids).Contains(x.ID)).ToListAsync();
         var catIds = services.Where(x => x.CategoryID.HasValue).Select(x => x.CategoryID!.Value).Distinct().ToArray();
-        var categories = await db.ServiceCategories.AsNoTracking().Where(x => catIds.Contains(x.ID)).ToDictionaryAsync(x => x.ID);
+        var categories = catIds.Length == 0
+            ? new Dictionary<int, ServiceCategory>()
+            : await db.ServiceCategories.AsNoTracking().Where(x => EF.Constant(catIds).Contains(x.ID)).ToDictionaryAsync(x => x.ID);
         var result = new Dictionary<int, int?>();
         foreach (var id in ids)
         {
@@ -595,7 +598,7 @@ public static class AccountingSetup
         }
 
         var testIds = lines.Select(x => x.TestId).Distinct().ToArray();
-        var categoryByTest = await db.Services.AsNoTracking().Where(x => testIds.Contains(x.ID))
+        var categoryByTest = await db.Services.AsNoTracking().Where(x => EF.Constant(testIds).Contains(x.ID))
             .Select(x => new { x.ID, x.CategoryID }).ToDictionaryAsync(x => x.ID, x => x.CategoryID ?? 0);
         decimal total = 0;
         foreach (var l in lines)
