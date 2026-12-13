@@ -2030,3 +2030,142 @@ document.addEventListener('keydown', function (e) {
     next.focus();
     if (next.select && next.tagName === 'INPUT') next.select();
 });
+
+// Hands-free USB/HID barcode scanner listener for Pathology & Lab Results.
+// Captures rapid scanner input anywhere on the page (no need to click an input box)
+// while safely ignoring normal typing inside form controls or open modals.
+window.hpmLabScanner = (function () {
+    let dotNetRef = null;
+    let handler = null;
+    let buffer = '';
+    let firstKeyAt = 0;
+    let lastKeyAt = 0;
+    let resetTimer = null;
+    let autoSubmitTimer = null;
+    let lastDispatchedCode = '';
+    let lastDispatchedAt = 0;
+
+    function isEditableElement(el) {
+        if (!el || !(el instanceof Element)) return false;
+        const tag = el.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+        if (el.isContentEditable) return true;
+        return Boolean(el.closest('input, textarea, select, [contenteditable="true"]'));
+    }
+
+    function hasOpenModal() {
+        return Boolean(document.querySelector('.results-entry-modal, .tickets-modal-backdrop, .patient-modal-backdrop, .modal-backdrop'));
+    }
+
+    function clearState() {
+        buffer = '';
+        firstKeyAt = 0;
+        lastKeyAt = 0;
+        if (resetTimer) { clearTimeout(resetTimer); resetTimer = null; }
+        if (autoSubmitTimer) { clearTimeout(autoSubmitTimer); autoSubmitTimer = null; }
+    }
+
+    function dispatchCode(code) {
+        const trimmed = (code || '').trim();
+        clearState();
+        if (!dotNetRef || trimmed.length < 6) return;
+        const now = Date.now();
+        if (trimmed === lastDispatchedCode && now - lastDispatchedAt < 1200) return;
+        lastDispatchedCode = trimmed;
+        lastDispatchedAt = now;
+        dotNetRef.invokeMethodAsync('HandleBarcodeScanAsync', trimmed).catch(() => {});
+    }
+
+    return {
+        register: function (ref) {
+            this.unregister();
+            dotNetRef = ref;
+            handler = function (e) {
+                if (!dotNetRef || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+                if (hasOpenModal() || isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+                    clearState();
+                    return;
+                }
+
+                const now = Date.now();
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                    if (buffer.length >= 6 && (now - lastKeyAt) <= 300) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        dispatchCode(buffer);
+                    } else {
+                        clearState();
+                    }
+                    return;
+                }
+
+                if (e.key.length !== 1) return;
+
+                if (buffer.length > 0 && (now - lastKeyAt) > 180) {
+                    clearState();
+                }
+                if (buffer.length === 0) firstKeyAt = now;
+                buffer += e.key;
+                lastKeyAt = now;
+
+                if (resetTimer) clearTimeout(resetTimer);
+                resetTimer = setTimeout(clearState, 450);
+
+                // Fallback for scanners configured without a trailing Enter key:
+                // if a complete Patient ID (P...), Bill No (B...), or Tube barcode (10-12 digits)
+                // arrives at scanner speed, dispatch after brief idle.
+                if (autoSubmitTimer) clearTimeout(autoSubmitTimer);
+                if (/^(?:[PBD]\d{6,12}|\d{10,12})$/i.test(buffer)) {
+                    const avgMs = buffer.length > 1 ? (lastKeyAt - firstKeyAt) / (buffer.length - 1) : 0;
+                    if (avgMs <= 80) {
+                        const candidate = buffer;
+                        autoSubmitTimer = setTimeout(function () {
+                            if (buffer === candidate && !hasOpenModal()) {
+                                dispatchCode(candidate);
+                            }
+                        }, 240);
+                    }
+                }
+            };
+            document.addEventListener('keydown', handler, true);
+        },
+
+        unregister: function () {
+            if (handler) {
+                document.removeEventListener('keydown', handler, true);
+                handler = null;
+            }
+            dotNetRef = null;
+            clearState();
+        },
+
+        playBeep: function (kind) {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                const ctx = new AudioCtx();
+                const playTone = (freq, startOffset, duration) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = kind === 'error' ? 'sawtooth' : 'sine';
+                    osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
+                    gain.gain.setValueAtTime(0.08, ctx.currentTime + startOffset);
+                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startOffset + duration);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(ctx.currentTime + startOffset);
+                    osc.stop(ctx.currentTime + startOffset + duration);
+                };
+                if (kind === 'error') {
+                    playTone(240, 0, 0.18);
+                } else if (kind === 'opened') {
+                    playTone(660, 0, 0.08);
+                    playTone(880, 0.09, 0.11);
+                } else {
+                    playTone(880, 0, 0.12);
+                }
+                setTimeout(() => { try { ctx.close(); } catch (_) {} }, 400);
+            } catch (_) {}
+        }
+    };
+})();
