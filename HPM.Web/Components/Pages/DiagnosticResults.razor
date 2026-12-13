@@ -75,7 +75,71 @@
             <div class="results-entry-backdrop" @onclick="CloseResultEntryAsync"></div>
         }
         <!-- Left Panel: Result Entry Card -->
-        <div class="results-form-card @(!IsImagingMode && !IsSpecialMode ? "pathology-entry-card" : "") @(showResultEntryModal ? "results-entry-modal" : selectedMemo != null ? "results-entry-collapsed" : "")">
+        <div class="results-form-card @(!IsImagingMode && !IsSpecialMode ? "pathology-entry-card" : "") @(showResultEntryModal ? "results-entry-modal" : selectedMemo != null ? "results-entry-collapsed" : "") @(ShowDepartmentRail ? "has-dept-rail" : "")">
+            @if (ShowDepartmentRail)
+            {
+                var railDept = EffectiveRailDepartment;
+                var railPending = RailOrders("pending");
+                var railList = railTab == "published" ? RailOrders("published") : railPending;
+                <aside class="dept-rail" aria-label="@I18n.T("Department work list", "ডিপার্টমেন্টের কাজের তালিকা")">
+                    <div class="dept-rail-head">
+                        <div class="dept-rail-title">
+                            <span>@I18n.T("Pending bills", "পেন্ডিং বিল")</span>
+                            <span class="dept-rail-count">@railPending.Count</span>
+                        </div>
+                        <select class="classic-input dept-rail-select" value="@railDept" @onchange="OnRailDepartmentChanged" aria-label="@I18n.T("Department")">
+                            @foreach (var d in QueueDepartmentOptions)
+                            {
+                                <option value="@d">@d</option>
+                            }
+                        </select>
+                        <input class="classic-input dept-rail-search" type="search" placeholder="@I18n.T("Bill no, name, PID…", "বিল নং, নাম, PID…")"
+                               @bind="railSearch" @bind:event="oninput" />
+                        <div class="dept-rail-tabs" role="group">
+                            <button type="button" class="@(railTab == "pending" ? "on" : "")" @onclick='() => railTab = "pending"'>@I18n.T("Result Pending", "রিপোর্ট বাকি")</button>
+                            <button type="button" class="@(railTab == "published" ? "on" : "")" @onclick='() => railTab = "published"'>@I18n.T("Published", "পাবলিশড")</button>
+                        </div>
+                    </div>
+                    <div class="dept-rail-list">
+                        @if (railList.Count == 0)
+                        {
+                            <div class="dept-rail-empty">
+                                @(railTab == "published"
+                                    ? I18n.T("No published bills in this department for the selected dates.", "নির্বাচিত তারিখে এই ডিপার্টমেন্টে পাবলিশড বিল নেই।")
+                                    : I18n.T("No pending bills in this department. 🎉", "এই ডিপার্টমেন্টে কোনো পেন্ডিং বিল নেই। 🎉"))
+                            </div>
+                        }
+                        @foreach (var o in railList)
+                        {
+                            var (done, total) = RailProgress(o);
+                            var pct = total == 0 ? 0 : done * 100 / total;
+                            var deptTests = o.Tests.Where(t => InDepartment(t, railDept)).Select(t => ServiceName(t.TestID)).ToList();
+                            <button type="button" class="dept-rail-bill @(selectedMemo?.ID == o.ID ? "active" : "") @(done == total && total > 0 ? "done" : "")"
+                                    disabled="@loadingMachineDraft" @onclick="() => OpenRailOrderAsync(o.ID)">
+                                <span class="r1">
+                                    <span class="bno">B@(o.ID.ToString("D8"))</span>
+                                    @if (o.AwaitingReceiptTubes.Count > 0)
+                                    {
+                                        <span class="badge warn">@I18n.T("Sample not received", "স্যাম্পল রিসিভ হয়নি")</span>
+                                    }
+                                    else if (done == total && total > 0)
+                                    {
+                                        <span class="badge ok">✓ @I18n.T("Published", "পাবলিশড")</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="time">@o.TransDate.ToString("dd/MM hh:mm tt")</span>
+                                    }
+                                </span>
+                                <span class="pn">@o.PatientName</span>
+                                <span class="meta">@o.Age / @o.Sex · @string.Join(", ", deptTests.Take(3))@(deptTests.Count > 3 ? $" +{deptTests.Count - 3}" : "")</span>
+                                <span class="prog"><span class="bar"><i style="width:@(pct)%"></i></span><span class="ptxt">@done / @total</span></span>
+                            </button>
+                        }
+                    </div>
+                    <div class="dept-rail-foot">@I18n.T("Same date range as the main list", "মূল তালিকার একই তারিখ")</div>
+                </aside>
+            }
             @if (selectedMemo != null)
             {
                 <div class="results-card-header" style="padding:10px 14px; border-bottom:1px solid #e2e8f0; background:#ffffff;">
@@ -168,11 +232,14 @@
                                 var sName = ServiceName(test.TestID);
                                 var hasResults = allResults.Any(x => x.ServiceID == test.TestID && !string.IsNullOrWhiteSpace(x.ResultValue));
                                 var isTestVerified = allResults.Any(x => x.ServiceID == test.TestID) && allResults.Where(x => x.ServiceID == test.TestID).All(x => x.IsVerified);
+                                var otherDept = ShowDepartmentRail && activeTestId != test.TestID
+                                                && !string.Equals(QueueDepartmentName(test.TestID), EffectiveRailDepartment, StringComparison.OrdinalIgnoreCase);
                                 <button type="button"
-                                        class="btn tickets-btn @(activeTestId == test.TestID ? "btn-primary" : "btn-secondary")"
+                                        class="btn tickets-btn @(activeTestId == test.TestID ? "btn-primary" : "btn-secondary") @(otherDept ? "dept-other-test" : "")"
                                         style="font-size:11.5px; padding:4px 12px; border-radius:8px; font-weight:600;"
+                                        title="@(otherDept ? $"{I18n.T("Other department", "অন্য ডিপার্টমেন্ট")}: {QueueDepartmentName(test.TestID)}" : null)"
                                         @onclick="() => OpenTestAsync(test.TestID)">
-                                    @(isTestVerified ? "✓ " : hasResults ? "• " : "")@sName
+                                    @(isTestVerified ? "✓ " : hasResults ? "• " : "")@sName@(otherDept ? $" · {QueueDepartmentName(test.TestID)}" : "")
                                 </button>
                             }
                         </div>
@@ -639,6 +706,13 @@
                         <button class="btn btn-primary tickets-btn" type="button" @onclick="PublishAsync" disabled="@(isAutoSaving || loadingMachineDraft)">
                             @I18n.T("Publish")
                         </button>
+                        @if (ShowDepartmentRail)
+                        {
+                            <button class="btn tickets-btn dept-publish-next" type="button" @onclick="PublishAndNextAsync" disabled="@(isAutoSaving || loadingMachineDraft)"
+                                    title="@I18n.T("Publish this test and open the department's next pending test", "এই টেস্ট পাবলিশ করে ডিপার্টমেন্টের পরের পেন্ডিং টেস্ট খুলুন")">
+                                @I18n.T("Publish & Next", "পাবলিশ ও পরেরটা") ›
+                            </button>
+                        }
                     </div>
                 </div>
             }
@@ -1729,7 +1803,11 @@
         public List<string> TestNames { get; set; } = [];
         public List<string> Departments { get; set; } = [];
         public List<(long ID, string Barcode)> AwaitingReceiptTubes { get; set; } = [];
+        /// <summary>Each ready test with its department, so the entry window can list one department's work.</summary>
+        public List<QueueTest> Tests { get; set; } = [];
     }
+
+    public sealed record QueueTest(int TestID, string Department, bool HasResult, bool Verified);
 
     private long? receivingOrderId;
 
@@ -2116,7 +2194,14 @@
                 TestNames = validItems.Select(x => ServiceName(x.TestID)).ToList(),
                 Departments = validItems.Select(x => QueueDepartmentName(x.TestID))
                     .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList(),
-                AwaitingReceiptTubes = awaitingTubes
+                AwaitingReceiptTubes = awaitingTubes,
+                Tests = validItems.Select(i =>
+                {
+                    var rows = resultsGroup.TryGetValue((m.ID, i.TestID), out var r) ? r : null;
+                    return new QueueTest(i.TestID, QueueDepartmentName(i.TestID),
+                        rows?.Any(x => !string.IsNullOrWhiteSpace(x.ResultValue)) == true,
+                        rows is { Count: > 0 } && rows.All(x => x.IsVerified));
+                }).ToList()
             });
         }
 
@@ -2192,6 +2277,120 @@
     {
         queueDepartmentFilter = e.Value?.ToString() ?? "all";
         FilterQueueOrders();
+    }
+
+    // ---- Department work list inside the result-entry window (pathology) ----
+    private string railDepartment = "";
+    private string railTab = "pending";
+    private string railSearch = "";
+    private int? preferredTestId;
+
+    private bool ShowDepartmentRail => IsPathologyMode && showResultEntryModal && selectedMemo != null;
+
+    /// <summary>The chosen department, else the one of the test being worked on.</summary>
+    private string EffectiveRailDepartment => !string.IsNullOrWhiteSpace(railDepartment)
+        ? railDepartment
+        : activeTestId > 0 ? QueueDepartmentName(activeTestId) : "";
+
+    private static bool InDepartment(QueueTest t, string department) =>
+        string.Equals(t.Department, department, StringComparison.OrdinalIgnoreCase);
+
+    private List<RecentOrderDto> RailOrders(string tab)
+    {
+        var department = EffectiveRailDepartment;
+        var q = recentOrderDtos.Where(o => o.Tests.Any(t => InDepartment(t, department)));
+        q = tab == "published"
+            ? q.Where(o => o.Tests.Where(t => InDepartment(t, department)).All(t => t.Verified))
+            : q.Where(o => o.Tests.Any(t => InDepartment(t, department) && !t.Verified));
+        if (!string.IsNullOrWhiteSpace(railSearch))
+        {
+            var term = railSearch.Trim();
+            q = q.Where(o => o.ID.ToString().Contains(term, StringComparison.OrdinalIgnoreCase)
+                          || $"B{o.ID:D8}".Contains(term, StringComparison.OrdinalIgnoreCase)
+                          || o.PatientName.Contains(term, StringComparison.OrdinalIgnoreCase)
+                          || (o.PatientID?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                          || (o.Contact?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false));
+        }
+        return q.ToList();
+    }
+
+    private (int Done, int Total) RailProgress(RecentOrderDto o)
+    {
+        var tests = o.Tests.Where(t => InDepartment(t, EffectiveRailDepartment)).ToList();
+        return (tests.Count(t => t.Verified), tests.Count);
+    }
+
+    private bool IsTestVerified(int testId)
+    {
+        var rows = allResults.Where(r => r.ServiceID == testId).ToList();
+        return rows.Count > 0 && rows.All(r => r.IsVerified);
+    }
+
+    private void OnRailDepartmentChanged(ChangeEventArgs e) => railDepartment = e.Value?.ToString() ?? "";
+
+    private async Task OpenRailOrderAsync(long id)
+    {
+        if (loadingMachineDraft || selectedMemo?.ID == id) return;
+        if (HasUnsavedChanges && !await JS.InvokeAsync<bool>("hpm.confirm", I18n.IsBangla
+                ? "এই টেস্টে সেভ না করা পরিবর্তন আছে। সেগুলো বাদ দিয়ে অন্য বিল খুলবেন?"
+                : "This test has unsaved changes. Discard them and open the other bill?"))
+            return;
+        await OpenBillForDepartmentAsync(id);
+    }
+
+    private async Task OpenBillForDepartmentAsync(long id)
+    {
+        var department = EffectiveRailDepartment;
+        railDepartment = department;
+        var order = recentOrderDtos.FirstOrDefault(o => o.ID == id);
+        preferredTestId = order?.Tests.FirstOrDefault(t => InDepartment(t, department) && !t.Verified)?.TestID
+                          ?? order?.Tests.FirstOrDefault(t => InDepartment(t, department))?.TestID;
+        try { await SelectOrder(id); }
+        finally { preferredTestId = null; }
+    }
+
+    /// <summary>Publish this test, then open the department's next unfinished test: on this bill first, else the next bill.</summary>
+    private async Task PublishAndNextAsync()
+    {
+        if (selectedMemo is null || activeTestId <= 0 || loadingMachineDraft) return;
+        var memoId = selectedMemo.ID;
+        var publishedTestId = activeTestId;
+        var department = EffectiveRailDepartment;
+        railDepartment = department;
+        var listBefore = RailOrders("pending").Select(o => o.ID).ToList();
+
+        await PublishAsync();
+        if (publishFailureVisible || showDiffCountWarningModal || messageClass != "success") return;
+
+        // Published: skip the A4 preview here (print later from the Published list) and keep working.
+        showReportPreview = false;
+        showMachineReportPreview = false;
+        await using (var db = await DbFactory.CreateDbContextAsync()) await LoadRecentOrdersAsync(db);
+
+        var nextTest = orderItems.Select(x => x.TestID)
+            .FirstOrDefault(tid => tid != publishedTestId
+                                   && string.Equals(QueueDepartmentName(tid), department, StringComparison.OrdinalIgnoreCase)
+                                   && !IsTestVerified(tid));
+        if (nextTest > 0)
+        {
+            await SwitchActiveTest(nextTest);
+            showResultEntryModal = true;
+            Success(I18n.IsBangla ? $"পাবলিশ হয়েছে। একই বিলের পরের টেস্ট: {ServiceName(nextTest)}" : $"Published. Next test on this bill: {ServiceName(nextTest)}");
+            return;
+        }
+
+        var pending = RailOrders("pending").Where(o => o.ID != memoId).ToList();
+        var position = listBefore.IndexOf(memoId);
+        var next = pending.FirstOrDefault(o => listBefore.IndexOf(o.ID) > position) ?? pending.FirstOrDefault();
+        if (next is null)
+        {
+            showResultEntryModal = true;
+            Success(I18n.IsBangla ? $"পাবলিশ হয়েছে। {department} ডিপার্টমেন্টে আর কোনো পেন্ডিং বিল নেই।" : $"Published. No more pending bills in {department}.");
+            return;
+        }
+        await OpenBillForDepartmentAsync(next.ID);
+        if (selectedMemo?.ID == next.ID)
+            Success(I18n.IsBangla ? $"পাবলিশ হয়েছে। পরের বিল খোলা হয়েছে: B{next.ID:D8} — {next.PatientName}" : $"Published. Opened next bill B{next.ID:D8} — {next.PatientName}");
     }
 
     private IEnumerable<string> QueueDepartmentOptions => reportDepartments.Values
@@ -2444,7 +2643,9 @@
 
         if (orderItems.Count > 0)
         {
-            await SwitchActiveTest(orderItems[0].TestID);
+            // Opened from the department list: start on that department's first unfinished test.
+            var startTest = preferredTestId is int pt && orderItems.Any(x => x.TestID == pt) ? pt : orderItems[0].TestID;
+            await SwitchActiveTest(startTest);
             showResultEntryModal = !openingPreview;
         }
         else
