@@ -2208,6 +2208,10 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("OPD_Consultation_Fee");
 
+                    b.Property<string>("PhotoData")
+                        .HasColumnType("nvarchar(max)")
+                        .HasColumnName("Photo_Data");
+
                     b.Property<decimal?>("OpeningBalance")
                         .HasColumnType("numeric(18,0)")
                         .HasColumnName("Opening_Balance");

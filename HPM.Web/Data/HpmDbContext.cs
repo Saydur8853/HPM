@@ -893,6 +893,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         doctor.Property(x => x.OffDay).HasColumnName("Off_Day").HasMaxLength(100);
         doctor.Property(x => x.ConsultationFee).HasColumnName("Consultation_Fee").HasColumnType("numeric(18,2)");
         doctor.Property(x => x.OpdConsultationFee).HasColumnName("OPD_Consultation_Fee").HasColumnType("numeric(18,2)");
+        doctor.Property(x => x.PhotoData).HasColumnName("Photo_Data").HasColumnType("nvarchar(max)");
 
         var department = b.Entity<Department>();
         department.ToTable("Department");
