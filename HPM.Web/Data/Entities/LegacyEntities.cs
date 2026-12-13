@@ -169,6 +169,7 @@ public sealed class DoctorsProfile
     [StringLength(100)] public string? OffDay { get; set; } = "Friday";
     [Range(0, 1000000)] public decimal? ConsultationFee { get; set; }
     [Range(0, 1000000)] public decimal? OpdConsultationFee { get; set; }
+    public string? PhotoData { get; set; }
 }
 
 public sealed class Department
