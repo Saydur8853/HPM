@@ -41,7 +41,7 @@ public sealed class LabSpecimenWorkflowTests
     }
 
     [Fact]
-    public async Task Publishing_an_edited_machine_value_prints_the_edit_and_keeps_the_machine_original()
+    public async Task Publishing_an_edited_machine_value_and_clinical_comment_keeps_the_machine_original()
     {
         var f = await SeedAsync(); var specimens = new LabSpecimenService(f);
         var tube = await specimens.CreateAsync(5201, "Serum", [new(11, 1), new(12, 1)], 7);
@@ -66,12 +66,19 @@ public sealed class LabSpecimenWorkflowTests
         var edited = current.Single();
         var machine = edited.ResultValue;
         edited.ResultValue = "31"; edited.Flag = "High";
+        const string comment = "First line\nSecond line";
+        type.GetMethod("SetClinicalComment", flags)!.Invoke(view, [null, comment]);
         await (Task)type.GetMethod("PublishAsync", flags)!.Invoke(view, null)!;
         Assert.True((bool)type.GetField("showMachineReportPreview", flags)!.GetValue(view)!);
         var row = await db.LabTestResults.AsNoTracking().SingleAsync(x => x.ID == edited.ID);
         Assert.Equal("31", row.ResultValue); Assert.Equal("High", row.Flag);
         Assert.Equal(machine, row.MachineValue); Assert.Equal(7, row.EditedBy); Assert.NotNull(row.EditedAt);
         Assert.True(row.IsVerified);
+        var savedComment = await db.LabTestResults.AsNoTracking().SingleAsync(x => x.ParameterName == "Clinical Comment");
+        Assert.Equal(comment, savedComment.ResultValue);
+        Assert.Equal(row.SpecimenID, savedComment.SpecimenID);
+        Assert.Equal(row.ServiceID, savedComment.ServiceID);
+        Assert.True(savedComment.IsVerified);
         Assert.Equal("Saddam", (await db.LabSampleCollections.AsNoTracking().SingleAsync(x => x.MemoID == 5201 && x.ServiceID == 41)).Technologist);
         var other = await db.LabTestResults.AsNoTracking().SingleAsync(x => x.ServiceID != 41);
         Assert.Equal(other.MachineValue, other.ResultValue); Assert.Null(other.EditedBy);

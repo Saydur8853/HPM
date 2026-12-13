@@ -8,6 +8,20 @@ namespace HPM.Web.Services;
 public static class LabReportRules
 {
     public static readonly string[] Departments = ["Hematology", "Biochemistry", "Immunoassay", "Clinical Pathology", "Microbiology", "Serology", "Histopathology"];
+    public const string ClinicalCommentName = "Clinical Comment";
+
+    public static bool IsClinicalComment(string name, string? unit, string? range) =>
+        string.IsNullOrWhiteSpace(unit) && string.IsNullOrWhiteSpace(range)
+        && (string.Equals(name.Trim(), ClinicalCommentName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name.Trim(), "Comment", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name.Trim(), "Comments", StringComparison.OrdinalIgnoreCase));
+
+    public static DateTime? SampleTime(IEnumerable<LabSpecimen> specimens, IEnumerable<LabSampleCollection> samples, bool received) =>
+        specimens.Min(x => received ? x.ReceivedAt : x.CollectedAt)
+        ?? samples.Min(x => received ? x.ReceivedAt : x.CollectedAt);
+
+    public static DateTime? DeliveryTime(IEnumerable<LabTestResult> results, IEnumerable<LabSampleCollection> samples) =>
+        results.Max(x => x.ReportedAt) ?? samples.Max(x => x.CompletedAt);
 
     /// <param name="checkUnits">False for printing an already verified report: its saved unit is what was verified,
     /// so a later change of the parameter setup must not block reprinting it.</param>
