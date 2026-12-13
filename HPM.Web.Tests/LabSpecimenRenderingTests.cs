@@ -221,16 +221,28 @@ public sealed class LabSpecimenRenderingTests
         Assert.Matches("<td class=\"delta-param-name\">Screening Result</td><td class=\"text-center delta-val-cell\"><b>Positive</b></td><td class=\"text-center delta-unit-cell\">(?:—|&#x2014;)</td><td class=\"delta-ref-cell\">", inline);
         Assert.DoesNotContain("DRAFT", inline); Assert.DoesNotContain("Search / Refresh", inline);
         Assert.DoesNotContain("Verify selected department(s)", inline);
+        var report = ((FixtureActivator)provider.GetRequiredService<IComponentActivator>()).DepartmentReport!;
+        var browser = (NoJs)provider.GetRequiredService<IJSRuntime>();
+        var afterRender = typeof(LabDepartmentReports).GetMethod("OnAfterRenderAsync",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        await renderer.Dispatcher.InvokeAsync(() => (Task)afterRender.Invoke(report, [true])!);
+        Assert.Contains("id=\"department-reports-print\"", inline);
+        Assert.Contains(browser.Calls, call => call.Identifier == "hpm.fitLabA4Preview"
+            && Equals(call.Args?.Single(), "department-reports-print"));
+        await renderer.Dispatcher.InvokeAsync(report.PrintFinalAsync);
+        Assert.Contains(browser.Calls, call => call.Identifier == "hpm.printLabA4"
+            && Equals(call.Args?[0], "department-reports-print"));
         File.WriteAllText(Path.Combine(folder, "department-published-inline.html"), "<!doctype html><meta charset=\"utf-8\"><link rel=\"stylesheet\" href=\"/app.css\">" + inline);
     }
 
     private sealed class FixtureActivator : IComponentActivator
     {
         public LabSpecimens? Specimens { get; private set; }
+        public LabDepartmentReports? DepartmentReport { get; private set; }
         public IComponent CreateInstance(Type type)
         {
             var component = (IComponent)Activator.CreateInstance(type)!;
-            if (component is LabDepartmentReports reports) reports.BillId = 5201;
+            if (component is LabDepartmentReports reports) { reports.BillId = 5201; DepartmentReport = reports; }
             if (component is LabSpecimens specimens) { specimens.BillId = 5201; Specimens = specimens; }
             if (component is DiagnosticResults results) results.memoId = 5201;
             return component;
@@ -254,7 +266,13 @@ public sealed class LabSpecimenRenderingTests
     }
     private sealed class NoJs : IJSRuntime
     {
-        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => ValueTask.FromResult(default(TValue)!);
-        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args) => ValueTask.FromResult(default(TValue)!);
+        public List<(string Identifier, object?[]? Args)> Calls { get; } = [];
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args)
+        {
+            Calls.Add((identifier, args));
+            return ValueTask.FromResult(identifier == "hpm.printLabA4" ? (TValue)(object)true : default!);
+        }
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args) =>
+            InvokeAsync<TValue>(identifier, args);
     }
 }

@@ -3,6 +3,7 @@
 @inject IDbContextFactory<HpmDbContext> DbFactory
 @inject AuthenticationStateProvider Authentication
 @inject IJSRuntime JS
+@inject ILogger<LabDepartmentReports> Logger
 
 @if (!Embedded) { <PageTitle>Department reports | @Branding.HospitalName</PageTitle> }
 <div class="lab-gateway">
@@ -37,7 +38,7 @@
             </div>
             <p>Check and publish from the patient's Results page. Final printing requires verified results.</p>
             }
-            <div id="department-reports-print" class="delta-department-document" data-hide-developer-footer>
+            <div id="@ReportDocumentId" class="delta-department-document" data-lab-a4-document data-hide-developer-footer>
             @foreach (var group in SelectedGroups())
             {
                 // Haematology prints the classic 3-column layout: Parameter | Result with unit | Reference Value.
@@ -45,11 +46,9 @@
                 var cols = combined ? 3 : 4;
                 var comments = new List<(string? Test, string Text)>();
                 <section class="lab-department-sheet">
-                <div class="delta-report-sheet @(UsePreprintedPad ? "delta-pad-mode" : "")" style="@LabPrintPreferences.CssValue(PadHeaderGapCm, PadFooterGapCm)">
+                <div class="delta-report-sheet lab-a4-sheet @(UsePreprintedPad ? "delta-pad-mode" : "")" style="@LabPrintPreferences.CssValue(PadHeaderGapCm, PadFooterGapCm)">
+                    <header class="lab-a4-header">
                     @if (training) { <div class="lab-training-warning">@LabTrainingGuard.Warning</div> }
-                    <table class="delta-paged-report delta-results-table" role="presentation">
-                        <thead class="delta-repeat-header">
-                            <tr><td colspan="@cols" class="delta-report-header-cell">
                                 @if (!UsePreprintedPad)
                                 {
                                     <div class="delta-report-header"><div class="delta-hosp-banner">
@@ -86,7 +85,11 @@
                                     <div class="delta-cell delta-summary-date delta-summary-specimen"><span class="delta-lbl">Specimen</span><span class="delta-sep">:</span><strong class="delta-val">@GroupSpecimenTypes(group.Value)</strong></div>
                                 </div>
                                 @if (GroupMethodNote(group.Value) is { Length: > 0 } methodNote) { <div class="delta-method-line">@methodNote</div> }
-                            </td></tr>
+                    </header>
+                    <div class="lab-a4-results">
+                    <div class="lab-a4-results-content">
+                    <table class="delta-paged-report delta-results-table">
+                        <thead>
                             @if (combined)
                             { <tr class="delta-results-column-head"><th style="width:38%">Parameter</th><th style="width:24%">Result</th><th style="width:38%">Reference Value</th></tr> }
                             else
@@ -207,6 +210,8 @@
                             <strong class="delta-remark-text">@comment.Text</strong>
                         </div>
                     }
+                    </div>
+                    </div>
                     <div class="delta-final-footer">
                         <div class="delta-signatures-row">
                             <div class="delta-sign-col"><div class="delta-sign-line"></div><div class="delta-sign-name">@GroupTechnologist(group.Value)</div><div class="delta-sign-sub">Medical Technologist (Lab)</div><div class="delta-sign-sub">@Branding.HospitalName</div></div>
@@ -225,9 +230,10 @@
                                 else { <div class="delta-sign-line" style="margin-left:auto"></div><div class="delta-sign-name">Consultant Pathologist</div><div class="delta-sign-sub">Not verified</div> }
                             </div>
                         </div>
-                        <div class="delta-report-footer"><div>Print by &amp; Date: <b>@printedBy</b> on @DateTime.Now.ToString("dd/MM/yyyy hh:mm tt")</div></div>
+                        <div class="delta-report-footer"><div>Print by &amp; Date: <b>@printedBy</b> on @printedAt.ToString("dd/MM/yyyy hh:mm tt")</div></div>
                     </div>
                 </div>
+                <p class="lab-a4-fit-message no-print" hidden role="status"></p>
                 </section>
             }
             </div>
@@ -263,6 +269,17 @@
     private List<LabSpecimen> specimens = [];
     private List<LabSampleCollection> sampleCollections = [];
     private string printedBy = "Staff";
+    private DateTime printedAt;
+    private const string ReportDocumentId = "department-reports-print";
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (bill == null) return;
+        try { await JS.InvokeVoidAsync("hpm.fitLabA4Preview", ReportDocumentId); }
+        catch (JSDisconnectedException) { }
+        catch (JSException ex) { Logger.LogWarning(ex, "Could not fit the lab report preview for bill {BillId}.", bill.ID); }
+    }
+
     protected override async Task OnInitializedAsync()
     {
         var principal = (await Authentication.GetAuthenticationStateAsync()).User;
@@ -282,6 +299,7 @@
     private async Task LoadCoreAsync()
     {
         finalOutput = false;
+        printedAt = DateTime.Now;
         var billQuery = query.Trim().TrimStart('#');
         if (billQuery.StartsWith("B-", StringComparison.OrdinalIgnoreCase) || billQuery.StartsWith("D-", StringComparison.OrdinalIgnoreCase)) billQuery = billQuery[2..];
         else if ((billQuery.StartsWith("B", StringComparison.OrdinalIgnoreCase) || billQuery.StartsWith("D", StringComparison.OrdinalIgnoreCase)) && billQuery.Length > 1) billQuery = billQuery[1..];
@@ -401,15 +419,21 @@
     private Task PrintDraftAsync() => RunAsync(async () =>
     {
         finalOutput = false; await InvokeAsync(StateHasChanged);
-        await JS.InvokeVoidAsync("hpm.printElement", "department-reports-print", "Draft laboratory report");
+        await PrintFittedAsync("Draft laboratory report");
     });
     public Task PrintFinalAsync() => RunAsync(async () =>
     {
-        if (SelectedGroups().Any(x => x.Key == "Unassigned")) throw new InvalidOperationException("Configure report departments first.");
-        await LoadCoreAsync();
+        if (!Embedded && SelectedGroups().Any(x => x.Key == "Unassigned")) throw new InvalidOperationException("Configure report departments first.");
+        if (!Embedded || !finalOutput) await LoadCoreAsync();
         await using var db = await DbFactory.CreateDbContextAsync();
         await LabReportReleaseService.ValidateAsync(db, bill!.ID, SelectedServices(), true);
         finalOutput = true; await InvokeAsync(StateHasChanged);
-        await JS.InvokeVoidAsync("hpm.printElement", "department-reports-print", $"Final laboratory report - B{bill.ID:D8}");
+        await PrintFittedAsync($"Final laboratory report - B{bill.ID:D8}");
     });
+
+    private async Task PrintFittedAsync(string title)
+    {
+        if (!await JS.InvokeAsync<bool>("hpm.printLabA4", ReportDocumentId, title))
+            throw new InvalidOperationException("The report cannot fit on one A4 page. Reduce the pre-printed pad gaps or print fewer tests together.");
+    }
 }

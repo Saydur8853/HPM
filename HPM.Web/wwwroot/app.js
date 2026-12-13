@@ -700,6 +700,116 @@ window.hpm = {
         });
     },
 
+    _fitLabA4Pages: function (source) {
+        const sheets = [...source.querySelectorAll('.lab-a4-sheet')];
+        const fits = sheets.map(sheet => {
+            const area = sheet.querySelector('.lab-a4-results');
+            const content = area.querySelector('.lab-a4-results-content');
+            const message = sheet.nextElementSibling;
+            const fitsAt = scale => {
+                content.style.setProperty('--lab-fit-scale', scale);
+                return content.getBoundingClientRect().height <= area.clientHeight - 1
+                    && content.scrollWidth * scale <= area.clientWidth + 1;
+            };
+            let scale = 1;
+            let fit = fitsAt(scale);
+            if (!fit) {
+                let low = 0.02;
+                let high = 1;
+                fit = fitsAt(low);
+                if (fit) {
+                    for (let step = 0; step < 12; step++) {
+                        const middle = (low + high) / 2;
+                        if (fitsAt(middle)) low = middle;
+                        else high = middle;
+                    }
+                }
+                scale = low;
+                fitsAt(scale);
+            }
+            if (message?.classList.contains('lab-a4-fit-message')) {
+                message.hidden = fit && scale >= 0.65;
+                message.textContent = fit
+                    ? 'This report uses small text to fit on one A4 page.'
+                    : 'This report cannot fit on one A4 page with the current header and footer space.';
+            }
+            return fit;
+        });
+        return fits.length > 0 && fits.every(Boolean);
+    },
+
+    fitLabA4Preview: function (elementId) {
+        const source = document.getElementById(elementId);
+        if (!source) return;
+        const refit = () => {
+            if (source.isConnected) this._fitLabA4Pages(source);
+        };
+        refit();
+        document.fonts?.ready.then(refit);
+        source.querySelectorAll('img').forEach(image => {
+            if (!image.complete) image.addEventListener('load', refit, { once: true });
+        });
+    },
+
+    printLabA4: async function (elementId, title) {
+        const source = document.getElementById(elementId);
+        if (!source) return false;
+        await document.fonts?.ready;
+        await Promise.allSettled([...source.querySelectorAll('img')].map(image => image.decode()));
+        if (!this._fitLabA4Pages(source)) return false;
+        // Keep the preview's screen rules and viewport breakpoints. Other reports use different print spacing.
+        const collectScreenRules = rules => [...rules].map(rule => {
+            if (rule.type === CSSRule.PAGE_RULE) return '';
+            if (rule.type === CSSRule.MEDIA_RULE) {
+                return window.matchMedia(rule.conditionText).matches ? collectScreenRules(rule.cssRules) : '';
+            }
+            return rule.cssText;
+        }).join('\n');
+        const screenCss = [...document.styleSheets]
+            .filter(sheet => sheet.href && /\/(app|diagnostic-ui)\.css(\?|$)/.test(sheet.href) && !sheet.disabled)
+            .map(sheet => collectScreenRules(sheet.cssRules))
+            .join('\n');
+
+        const frame = document.createElement('iframe');
+        frame.title = 'A4 report print';
+        frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:210mm;height:297mm;border:0';
+        document.body.appendChild(frame);
+        const printWindow = frame.contentWindow;
+        const doc = printWindow.document;
+        doc.open();
+        doc.write('<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>');
+        doc.close();
+        doc.title = title;
+        const style = doc.createElement('style');
+        style.textContent = screenCss + `
+            @page { size: A4 portrait; margin: 0; }
+            html, body { margin: 0; padding: 0; background: white; }
+            #department-reports-print .lab-department-sheet {
+                position: relative;
+                width: 210mm;
+                height: 296.8mm;
+                margin: 0;
+                overflow: hidden;
+                break-inside: avoid;
+            }
+            #department-reports-print .lab-department-sheet + .lab-department-sheet { break-before: page; }
+            #department-reports-print .lab-a4-sheet {
+                position: absolute;
+                inset: 0;
+                margin: 0;
+                border-color: transparent;
+                border-radius: 0;
+                box-shadow: none;
+            }
+            .no-print { display: none !important; }
+            * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+        `;
+        doc.head.appendChild(style);
+        doc.body.appendChild(source.cloneNode(true));
+        this._printWhenReady(printWindow, () => frame.remove());
+        return true;
+    },
+
     downloadPatientCardPng: async function (containerId, fileName) {
         const source = document.getElementById(containerId);
         if (!source) return;
