@@ -92,7 +92,7 @@ public sealed partial class LabGatewayService
                 {
                     var known = FindKnownExtraParameter(r.DeviceID, r.TestCode);
                     if (known == null || !seenNames.Add(known.Name)) continue;
-                    var unit = !string.IsNullOrWhiteSpace(known.Unit) ? known.Unit : r.Unit;
+                    var unit = !string.IsNullOrWhiteSpace(r.Unit) ? r.Unit.Trim() : known.Unit;
                     var refRange = FormatAnalyzerRange(r.ReferenceRange, known.DefaultReferenceRange);
                     extras.Add(new ExtraMachineParameterOption(
                         r.ID, r.DeviceID, r.TestCode, known.Name, r.Value.Trim(), unit, known.Group,
@@ -222,7 +222,7 @@ public sealed partial class LabGatewayService
                     continue;
                 }
 
-                var unit = !string.IsNullOrWhiteSpace(known.Unit) ? known.Unit : row.Unit;
+                var unit = !string.IsNullOrWhiteSpace(row.Unit) ? row.Unit.Trim() : known.Unit;
                 var refRange = FormatAnalyzerRange(row.ReferenceRange, known.DefaultReferenceRange);
                 var machineFlag = row.Flag.Split('^')[0].Trim().ToUpperInvariant() switch
                 {

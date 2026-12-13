@@ -68,7 +68,7 @@ public sealed partial class LabGatewayService(IDbContextFactory<HpmDbContext> fa
         }, IsolationLevel.Serializable, ct);
 
     private sealed record MachineMatch(long Memo, int Service, LabSpecimen? Tube, LabSpecimenTest? Order,
-        LabTestParameter Parameter, string ReportValue, LabSampleCollection Sample);
+        LabTestParameter Parameter, string ReportValue, string? EffectiveUnit, LabSampleCollection Sample);
 
     private static async Task<(MachineMatch? Match, string? Error)> ResolveImportAsync(HpmDbContext db,
         LabGatewayIncomingResult row, CancellationToken ct, bool confirmMissingStatus)
@@ -124,7 +124,11 @@ public sealed partial class LabGatewayService(IDbContextFactory<HpmDbContext> fa
         if (!string.IsNullOrEmpty(row.SourceStatus) && row.SourceStatus != "F") return (null, "Analyzer result is not final (F). Review or wait for a final result.");
         if (tube != null && string.IsNullOrEmpty(row.SourceStatus) && !confirmMissingStatus)
             return (null, "Analyzer did not supply final status. Confirm result suitability on the analyzer and explicitly acknowledge review before importing.");
-        return (new MachineMatch(memo, service, tube, order, parameter, reportValue, sample), null);
+        var isConverted = mapping.ValueFactor is { } factor && factor != 1m;
+        var effectiveUnit = isConverted
+            ? parameter.Unit
+            : (!string.IsNullOrWhiteSpace(row.Unit) ? row.Unit.Trim() : parameter.Unit);
+        return (new MachineMatch(memo, service, tube, order, parameter, reportValue, effectiveUnit, sample), null);
     }
 
     private static async Task<string?> CheckAndImportAsync(HpmDbContext db, LabGatewayIncomingResult row, CancellationToken ct, bool confirmMissingStatus)
@@ -136,7 +140,7 @@ public sealed partial class LabGatewayService(IDbContextFactory<HpmDbContext> fa
     private static async Task<string?> StoreImportAsync(HpmDbContext db, LabGatewayIncomingResult row,
         MachineMatch match, CancellationToken ct, bool preserveDraft = false)
     {
-        var (memo, service, tube, order, parameter, reportValue, sample) = match;
+        var (memo, service, tube, order, parameter, reportValue, effectiveUnit, sample) = match;
         var existing = await db.LabTestResults.Where(x => x.MemoID == memo && x.ServiceID == service
             && (x.ParameterID == parameter.ID || (x.ParameterID == null && x.ParameterName == parameter.ParameterName))).ToListAsync(ct);
         if (order != null)
@@ -164,7 +168,7 @@ public sealed partial class LabGatewayService(IDbContextFactory<HpmDbContext> fa
         if (!keepDraft)
         {
             result.ResultValue = reportValue;
-            result.Unit = parameter.Unit;
+            result.Unit = effectiveUnit;
             result.ReferenceRange = parameter.ReferenceRange;
             result.Flag = machineFlag;
             result.EditedBy = null;

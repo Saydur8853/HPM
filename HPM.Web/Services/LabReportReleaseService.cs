@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using HPM.Web.Data;
 using HPM.Web.Data.Entities;
 using Microsoft.EntityFrameworkCore;
@@ -35,11 +36,131 @@ public static class LabReportRules
             var matches = rows.Where(x => x.ParameterID == parameter.ID || (x.ParameterID == null && x.ParameterName.Trim() == parameter.ParameterName.Trim())).ToList();
             if (parameter.IsOptional && (matches.Count == 0 || matches.All(x => string.IsNullOrWhiteSpace(x.ResultValue)))) continue;
             if (matches.Count != 1 || string.IsNullOrWhiteSpace(matches[0].ResultValue)) return "Missing or conflicting required parameter: " + parameter.ParameterName;
-            if (checkUnits && (matches[0].Unit?.Trim() ?? "") != (parameter.Unit?.Trim() ?? "")) return "Review parameter unit: " + parameter.ParameterName;
+            if (checkUnits && matches[0].MachineSourceResultId == null && (matches[0].Unit?.Trim() ?? "") != (parameter.Unit?.Trim() ?? "")) return "Review parameter unit: " + parameter.ParameterName;
         }
         var optionalIds = parameters.Where(x => x.IsOptional).Select(x => x.ID).ToHashSet();
         if (rows.Any(x => string.IsNullOrWhiteSpace(x.ResultValue) && !(x.ParameterID is { } id && optionalIds.Contains(id)))) return "A report parameter has no result.";
         return null;
+    }
+
+    public sealed record DifferentialCountItem(string Name, string RawValue, decimal? NumericValue, LabTestResult Row);
+    public sealed record DifferentialCountCheck(
+        bool Applies,
+        decimal Total,
+        IReadOnlyList<DifferentialCountItem> Items,
+        LabTestResult? NeutrophilRow,
+        decimal? SuggestedNeutrophil,
+        LabTestResult? LymphocyteRow,
+        decimal? SuggestedLymphocyte,
+        decimal? SplitNeutrophil,
+        decimal? SplitLymphocyte)
+    {
+        public bool IsHundred => Math.Abs(Total - 100m) <= 0.001m;
+        public decimal Delta => 100m - Total;
+    }
+
+    private static readonly HashSet<string> StandardDifferentialNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Neutrophil", "Neutrophils", "Polymorphs",
+        "Lymphocyte", "Lymphocytes",
+        "Monocyte", "Monocytes",
+        "Eosinophil", "Eosinophils",
+        "Basophil", "Basophils"
+    };
+
+    private static bool IsNeutrophilName(string name) =>
+        name.Equals("Neutrophil", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Neutrophils", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Polymorphs", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsLymphocyteName(string name) =>
+        name.Equals("Lymphocyte", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Lymphocytes", StringComparison.OrdinalIgnoreCase);
+
+    public static DifferentialCountCheck EvaluateDifferentialCount(string? testName, IEnumerable<LabTestResult> results)
+    {
+        if (string.IsNullOrWhiteSpace(testName)
+            || (!testName.Contains("CBC", StringComparison.OrdinalIgnoreCase)
+                && !testName.Contains("Complete Blood Count", StringComparison.OrdinalIgnoreCase)))
+        {
+            return new DifferentialCountCheck(false, 0m, [], null, null, null, null, null, null);
+        }
+
+        var inDiffSection = false;
+        var items = new List<DifferentialCountItem>();
+        var total = 0m;
+        var hasNumeric = false;
+
+        foreach (var row in results)
+        {
+            var name = row.ParameterName?.Trim() ?? "";
+            if (name.Length == 0) continue;
+
+            if (string.Equals(row.Flag, "Header", StringComparison.OrdinalIgnoreCase))
+            {
+                inDiffSection = name.Contains("Differential", StringComparison.OrdinalIgnoreCase);
+                continue;
+            }
+
+            if (name.Contains("Absolute", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("IMG", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("NRBC", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var unit = row.Unit?.Trim() ?? "";
+            var isPercent = unit == "%" || unit.Length == 0;
+            var isMatch = (inDiffSection && unit == "%") || (StandardDifferentialNames.Contains(name) && isPercent);
+            if (!isMatch) continue;
+
+            var raw = row.ResultValue?.Trim() ?? "";
+            decimal? numeric = decimal.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
+            if (numeric.HasValue)
+            {
+                total += numeric.Value;
+                hasNumeric = true;
+            }
+            items.Add(new DifferentialCountItem(name, raw, numeric, row));
+        }
+
+        if (items.Count < 2 || !hasNumeric)
+            return new DifferentialCountCheck(false, 0m, [], null, null, null, null, null, null);
+
+        var neutItem = items.FirstOrDefault(x => IsNeutrophilName(x.Name));
+        var lymphItem = items.FirstOrDefault(x => IsLymphocyteName(x.Name));
+        var delta = 100m - total;
+
+        decimal? suggestedNeut = null;
+        decimal? suggestedLymph = null;
+        decimal? splitNeut = null;
+        decimal? splitLymph = null;
+
+        if (Math.Abs(delta) > 0.001m)
+        {
+            if (neutItem?.NumericValue is { } nv && nv + delta >= 0m)
+                suggestedNeut = nv + delta;
+            if (lymphItem?.NumericValue is { } lv && lv + delta >= 0m)
+                suggestedLymph = lv + delta;
+
+            if (neutItem?.NumericValue is { } nVal && lymphItem?.NumericValue is { } lVal && nVal + lVal + delta >= 0m)
+            {
+                var hasDecimals = items.Any(x => x.NumericValue.HasValue && x.NumericValue.Value != decimal.Truncate(x.NumericValue.Value))
+                    || delta != decimal.Truncate(delta);
+                var decimals = hasDecimals ? 1 : 0;
+                var nAdj = Math.Round(delta / 2m, decimals, MidpointRounding.AwayFromZero);
+                var lAdj = delta - nAdj;
+                if (nVal + nAdj < 0m) { nAdj = -nVal; lAdj = delta - nAdj; }
+                else if (lVal + lAdj < 0m) { lAdj = -lVal; nAdj = delta - lAdj; }
+                if (nVal + nAdj >= 0m && lVal + lAdj >= 0m && (nAdj != 0m || lAdj != 0m))
+                {
+                    splitNeut = nVal + nAdj;
+                    splitLymph = lVal + lAdj;
+                }
+            }
+        }
+
+        return new DifferentialCountCheck(true, total, items, neutItem?.Row, suggestedNeut, lymphItem?.Row, suggestedLymph, splitNeut, splitLymph);
     }
 }
 

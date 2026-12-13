@@ -1147,7 +1147,7 @@ public partial class BulkUploadWidget
         {
             if (!groupedTargets.TryGetValue(key, out var svc) || svc.ID <= 0) continue;
             var existingParam = existingParams.FirstOrDefault(p =>
-                p.ServiceID == svc.ID && string.Equals(p.ParameterName.Trim(), paramName, StringComparison.OrdinalIgnoreCase));
+                p.ServiceID == svc.ID && DiagnosticStarterCatalogService.SameParameter(p.ParameterName, paramName));
             if (existingParam is null)
             {
                 var added = new LabTestParameter

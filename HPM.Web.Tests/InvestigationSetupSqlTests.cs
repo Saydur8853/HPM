@@ -39,6 +39,9 @@ public sealed class InvestigationSetupSqlTests
         services.AddSingleton<NavigationManager, FixtureNavigation>();
         services.AddSingleton<AuthenticationStateProvider, FixtureAuthentication>();
         services.AddSingleton<IJSRuntime, NoJs>();
+        services.AddSingleton(sp => new DiagnosticStarterCatalogService(
+            Path.Combine(Path.GetTempPath(), "hpm-starter-fixture-" + Guid.NewGuid() + ".json"),
+            sp.GetRequiredService<IDbContextFactory<HpmDbContext>>()));
         services.AddSingleton(sp => new LabCatalogService(
             Path.Combine(Path.GetTempPath(), "hpm-investigation-fixture-" + Guid.NewGuid() + ".json"),
             sp, sp.GetRequiredService<ILogger<LabCatalogService>>()));

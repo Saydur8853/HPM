@@ -256,6 +256,72 @@ public sealed class LabGatewayTests
         Assert.Equal(["PDW"], afterRemove.ExtraParameters!.Select(x => x.Name).ToArray());
     }
 
+    [Fact]
+    public async Task Machine_unit_overrides_report_unit_for_unconverted_values_and_falls_back_when_blank()
+    {
+        var factory = await SeedAsync();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.LabTestParameters.AddRange(
+                new LabTestParameter { ID = 8, ServiceID = 32, ParameterName = "Total Leucocyte Count", Unit = "10^9/L", ReferenceRange = "4 - 11" },
+                new LabTestParameter { ID = 9, ServiceID = 32, ParameterName = "RDW-SD", Unit = "fL", ReferenceRange = "37 - 54" });
+            db.LabGatewayMappings.AddRange(
+                new LabGatewayMapping { GatewayID = GatewayId, DeviceID = "BC760", TestCode = "WBC", ParameterID = 8, ServiceID = 32, ExpectedUnit = "10^3/uL", ReportUnit = "10^9/L" },
+                new LabGatewayMapping { GatewayID = GatewayId, DeviceID = "BC760", TestCode = "RDW-SD", ParameterID = 9, ServiceID = 32, ExpectedUnit = "", ReportUnit = "fL" });
+            await db.SaveChangesAsync();
+        }
+
+        var service = new LabGatewayService(factory);
+        var wbcReq = Payload(); wbcReq.TestCode = "WBC"; wbcReq.Value = "7.24"; wbcReq.Unit = "10^3/uL";
+        var rdwReq = Payload(); rdwReq.TestCode = "RDW-SD"; rdwReq.Value = "45.0"; rdwReq.Unit = "";
+        await service.ReceiveAsync(GatewayId, wbcReq);
+        await service.ReceiveAsync(GatewayId, rdwReq);
+        await service.FillReportDraftAsync(1250, 32, reviewer: 7);
+
+        await using var check = factory.CreateDbContext();
+        var wbc = await check.LabTestResults.SingleAsync(x => x.MemoID == 1250 && x.ParameterID == 8);
+        var rdw = await check.LabTestResults.SingleAsync(x => x.MemoID == 1250 && x.ParameterID == 9);
+        Assert.Equal("10^3/uL", wbc.Unit);
+        Assert.Equal("fL", rdw.Unit);
+    }
+
+    [Fact]
+    public void Differential_count_check_flags_non_100_on_cbc_and_ignores_absolute_counts()
+    {
+        var rows = new List<LabTestResult>
+        {
+            new() { ParameterName = "Differential Leucocyte Count", Flag = "Header" },
+            new() { ParameterName = "Neutrophil", ResultValue = "63", Unit = "%" },
+            new() { ParameterName = "Lymphocyte", ResultValue = "22.6", Unit = "%" },
+            new() { ParameterName = "Monocyte", ResultValue = "07", Unit = "%" },
+            new() { ParameterName = "Eosinophil", ResultValue = "06", Unit = "%" },
+            new() { ParameterName = "Basophil", ResultValue = "00", Unit = "%" },
+            new() { ParameterName = "Absolute Leucocyte Count", Flag = "Header" },
+            new() { ParameterName = "Absolute Neutrophil", ResultValue = "4.62", Unit = "10^3/uL" },
+            new() { ParameterName = "IMG%", ResultValue = "0.5", Unit = "%" }
+        };
+
+        var check = LabReportRules.EvaluateDifferentialCount("CBC, ESR", rows);
+        Assert.True(check.Applies);
+        Assert.False(check.IsHundred);
+        Assert.Equal(98.6m, check.Total);
+        Assert.Equal(5, check.Items.Count);
+        Assert.Equal(64.4m, check.SuggestedNeutrophil);
+        Assert.Equal(24.0m, check.SuggestedLymphocyte);
+        Assert.Equal(63.7m, check.SplitNeutrophil);
+        Assert.Equal(23.3m, check.SplitLymphocyte);
+        Assert.Equal(100.0m, check.SplitNeutrophil!.Value + check.SplitLymphocyte!.Value + 7m + 6m + 0m);
+
+        rows[1].ResultValue = "64.4";
+        var ok = LabReportRules.EvaluateDifferentialCount("CBC (Complete Blood Count) with ESR", rows);
+        Assert.True(ok.Applies);
+        Assert.True(ok.IsHundred);
+        Assert.Equal(100.0m, ok.Total);
+
+        var nonCbc = LabReportRules.EvaluateDifferentialCount("Uric Acid", rows);
+        Assert.False(nonCbc.Applies);
+    }
+
     internal static GatewayResultRequest Payload() => new() { EventId = Guid.NewGuid(), DeviceId = "BC760", SampleId = "SMP-1250-32", TestCode = "HGB", Value = "12.1", Unit = "g/dL", Flag = "H", SourceStatus = "F" };
     private static async Task<TestFactory> SeedAsync()
     {

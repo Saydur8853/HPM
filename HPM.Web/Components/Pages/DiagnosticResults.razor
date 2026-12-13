@@ -309,7 +309,13 @@
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    @{ var resultNumber = 0; }
+                                    @{
+                                        var resultNumber = 0;
+                                        var activeDiffCheck = IsPathologyMode && activeTestId > 0
+                                            ? LabReportRules.EvaluateDifferentialCount(ServiceName(activeTestId), currentTestResults)
+                                            : null;
+                                        var diffNeedsFix = activeDiffCheck is { Applies: true, IsHundred: false };
+                                    }
                                     @for (var i = 0; i < currentTestResults.Count; i++)
                                     {
                                         var idx = i;
@@ -351,12 +357,43 @@
                                             }
                                             @if (isHeaderRow)
                                             {
+                                                var isDiffHeading = activeDiffCheck is { Applies: true } && row.ParameterName.Contains("Differential", StringComparison.OrdinalIgnoreCase);
                                                 <td colspan="3" style="color:#64748b; font-size:11px; font-style:italic; padding-left:10px;">
-                                                    @I18n.T("Group Heading")
+                                                    @if (isDiffHeading && activeDiffCheck != null)
+                                                    {
+                                                        <div class="results-diff-heading-bar">
+                                                            <span>@I18n.T("Group Heading")</span>
+                                                            @if (activeDiffCheck.IsHundred)
+                                                            {
+                                                                <span class="results-diff-status-pill is-ok">&#10003; @I18n.T("Total"): 100%</span>
+                                                            }
+                                                            else
+                                                            {
+                                                                <span class="results-diff-status-pill is-error">⚠ @I18n.T("Total"): @FormatDiffNumber(activeDiffCheck.Total)% (@I18n.T("Must be 100%"))</span>
+                                                                @if (activeDiffCheck.SplitNeutrophil is { } sn && activeDiffCheck.SplitLymphocyte is { } sl && activeDiffCheck.NeutrophilRow != null && activeDiffCheck.LymphocyteRow != null)
+                                                                {
+                                                                    <button type="button" class="results-diff-suggest-btn is-split"
+                                                                            @onclick="() => ApplySplitDifferentialSuggestion(activeDiffCheck)">
+                                                                        @I18n.T("Accept 100% Split"): N @FormatDiffNumber(sn)%, L @FormatDiffNumber(sl)%
+                                                                    </button>
+                                                                }
+                                                            }
+                                                        </div>
+                                                    }
+                                                    else
+                                                    {
+                                                        @I18n.T("Group Heading")
+                                                    }
                                                 </td>
                                             }
                                             else
                                             {
+                                                var isDiffRowMismatch = diffNeedsFix && activeDiffCheck!.Items.Any(x => ReferenceEquals(x.Row, row));
+                                                var rowSuggestedVal = diffNeedsFix
+                                                    ? (ReferenceEquals(row, activeDiffCheck!.NeutrophilRow) ? activeDiffCheck.SuggestedNeutrophil
+                                                       : ReferenceEquals(row, activeDiffCheck.LymphocyteRow) ? activeDiffCheck.SuggestedLymphocyte
+                                                       : null)
+                                                    : null;
                                                 <td>
                                                     @if (IsImagingMode)
                                                     {
@@ -365,16 +402,27 @@
                                                     else
                                                     {
                                                         <input type="text"
-                                                               class="classic-input bold-number"
+                                                               class="classic-input bold-number @(isDiffRowMismatch ? "results-diff-mismatch-input" : "")"
                                                                value="@row.ResultValue"
                                                                @oninput="(e) => OnResultValueInput(row, e.Value?.ToString())"
-                                                               style="height:28px !important; padding:2px 8px !important;@(row.IsEditedFromMachine ? " border-color:#d97706 !important; background:#fffbeb !important;" : "")"
-                                                               title="@(row.IsEditedFromMachine ? I18n.T("Edited — the report prints this value. The machine value is kept.") : null)"
+                                                               style="height:28px !important; padding:2px 8px !important;@(!isDiffRowMismatch && row.IsEditedFromMachine ? " border-color:#d97706 !important; background:#fffbeb !important;" : "")"
+                                                               title="@(isDiffRowMismatch ? $"Differential Leucocyte Count is now {FormatDiffNumber(activeDiffCheck!.Total)}% — must equal 100%." : row.IsEditedFromMachine ? I18n.T("Edited — the report prints this value. The machine value is kept.") : null)"
                                                                placeholder="@I18n.T("Enter result")" />
-                                                        @if (row.IsEditedFromMachine)
+                                                        @if (row.IsEditedFromMachine || rowSuggestedVal.HasValue)
                                                         {
-                                                            <div class="results-machine-original" style="display:flex; align-items:center; gap:6px; margin-top:3px; font-size:10.5px; color:#92400e;">
-                                                                <button type="button" class="tickets-icon-action" style="height:20px; padding:0 6px; font-size:10.5px;" @onclick="() => RestoreMachineValue(row)" title="@I18n.T("Restore the machine value")">@I18n.T("Restore")</button>
+                                                            <div class="results-machine-original" style="display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:3px; font-size:10.5px; color:#92400e;">
+                                                                @if (row.IsEditedFromMachine)
+                                                                {
+                                                                    <button type="button" class="tickets-icon-action" style="height:20px; padding:0 6px; font-size:10.5px;" @onclick="() => RestoreMachineValue(row)" title="@I18n.T("Restore the machine value")">@I18n.T("Restore")</button>
+                                                                }
+                                                                @if (rowSuggestedVal is { } sv)
+                                                                {
+                                                                    <button type="button" class="results-diff-suggest-btn"
+                                                                            title="@I18n.T("Click to accept suggested value so Differential Count equals 100%")"
+                                                                            @onclick="() => ApplyDifferentialSuggestion(row, sv)">
+                                                                        @I18n.T("Suggested"): <strong>@FormatDiffNumber(sv)%</strong> (@FormatSignedDelta(activeDiffCheck!.Delta)) · @I18n.T("Accept")
+                                                                    </button>
+                                                                }
                                                             </div>
                                                         }
                                                     }
@@ -550,15 +598,23 @@
                     <div class="results-autosave-state" role="status">
                         @if (isAutoSaving)
                         {
-                            <span>@I18n.T("Saving draft...")</span>
+                            <span>@I18n.T("Saving...")</span>
+                        }
+                        else if (HasUnsavedChanges)
+                        {
+                            <span style="color:#b45309;font-weight:700;">● @I18n.T("Unsaved changes")</span>
                         }
                         else if (lastDraftSavedAt.HasValue)
                         {
                             <span>&#10003; @I18n.T("Saved") · @lastDraftSavedAt.Value.ToString("hh:mm tt")</span>
                         }
+                        else if (isVerified)
+                        {
+                            <span style="color:#047857;font-weight:700;">&#10003; @I18n.T("Published")</span>
+                        }
                         else
                         {
-                            <span title="@I18n.T("Changes save when switching tests or closing")">@I18n.T("Draft autosave")</span>
+                            <span>@I18n.T("Draft")</span>
                         }
                     </div>
 
@@ -574,10 +630,13 @@
                         {
                             <button class="btn btn-secondary tickets-btn" type="button" @onclick="PrintMachineCopyAsync">@I18n.T("Print Machine Copy")</button>
                         }
-                        <button class="btn btn-secondary tickets-btn" type="button" @onclick="CloseResultEntryAsync">
+                        <button class="btn btn-secondary tickets-btn" type="button" @onclick="CloseResultEntryAsync" disabled="@isAutoSaving">
                             @I18n.T("Close")
                         </button>
-                        <button class="btn btn-primary tickets-btn" type="button" @onclick="PublishAsync" disabled="@isAutoSaving">
+                        <button class="btn btn-secondary tickets-btn" type="button" @onclick="SaveDraftAsync" disabled="@(isAutoSaving || loadingMachineDraft)">
+                            @I18n.T("Save Draft")
+                        </button>
+                        <button class="btn btn-primary tickets-btn" type="button" @onclick="PublishAsync" disabled="@(isAutoSaving || loadingMachineDraft)">
                             @I18n.T("Publish")
                         </button>
                     </div>
@@ -730,11 +789,13 @@
                                         }
                                         else
                                         {
-                                            @if (billsWithMachineResults.Contains(o.ID))
-                                            {
-                                                <span class="results-machine-arrival" role="img" aria-label="Machine results received" title="Machine results received"></span>
-                                            }
-                                            <button type="button" class="btn btn-secondary" disabled="@loadingMachineDraft" @onclick="() => SelectOrder(o.ID)">@I18n.T("Open results")</button>
+                                            <button type="button" class="btn btn-secondary results-open-btn" disabled="@loadingMachineDraft" @onclick="() => SelectOrder(o.ID)">
+                                                @I18n.T("Open results")
+                                                @if (billsWithMachineResults.Contains(o.ID))
+                                                {
+                                                    <span class="results-machine-arrival" role="img" aria-label="Machine results received" title="Machine results received"></span>
+                                                }
+                                            </button>
                                         }
                                         @if (o.OverallStatus == "Verified") { <button type="button" class="btn btn-primary" disabled="@openingPreview" @onclick="() => OpenPublishedPreviewAsync(o.ID)">Preview / Print</button> }
                                     </div></td>
@@ -806,6 +867,74 @@
         </div>
     </div>
 </div>
+
+@if (showDiffCountWarningModal && pendingDiffCheck != null)
+{
+    var diffTotalText = FormatDiffNumber(pendingDiffCheck.Total);
+    var delta = FormatDiffNumber(Math.Abs(100m - pendingDiffCheck.Total));
+    var deltaLabel = pendingDiffCheck.Total < 100m
+        ? I18n.T($"Short by {delta}% — total must be 100% before publishing.", $"{delta}% কম আছে — পাবলিশ করতে মোট ১০০% হতেই হবে।")
+        : I18n.T($"Exceeds by {delta}% — total must be 100% before publishing.", $"{delta}% বেশি আছে — পাবলিশ করতে মোট ১০০% হতেই হবে।");
+    <div class="tickets-modal-backdrop results-diff-warning-backdrop" @onclick="CloseDiffWarningModal">
+        <div class="tickets-modal results-diff-warning-modal" role="alertdialog" aria-modal="true" aria-labelledby="diff-warning-title" @onclick:stopPropagation="true">
+            <div class="tickets-modal-head results-diff-warning-head">
+                <div class="results-diff-warning-title-row">
+                    <span class="results-diff-warning-icon" aria-hidden="true">⚠</span>
+                    <h3 id="diff-warning-title">@I18n.T("Differential Leucocyte Count Warning")</h3>
+                </div>
+                <button type="button" class="tickets-modal-close" @onclick="CloseDiffWarningModal" aria-label="@I18n.T("Close")">✕</button>
+            </div>
+            <div class="tickets-modal-body results-diff-warning-body">
+                <div class="results-diff-warning-banner">
+                    <strong>Differential Leucocyte Count is now @(diffTotalText)% — make sure it's 100%.</strong>
+                    <small>@deltaLabel</small>
+                </div>
+                <div class="results-diff-breakdown">
+                    @foreach (var item in pendingDiffCheck.Items)
+                    {
+                        <div class="results-diff-breakdown-row">
+                            <span>@item.Name</span>
+                            <strong>@(string.IsNullOrWhiteSpace(item.RawValue) ? "—" : $"{item.RawValue}%")</strong>
+                        </div>
+                    }
+                    <div class="results-diff-breakdown-row is-total">
+                        <span>@I18n.T("Total")</span>
+                        <strong>@(diffTotalText)%</strong>
+                    </div>
+                </div>
+                @if (pendingDiffCheck.SuggestedNeutrophil.HasValue || pendingDiffCheck.SuggestedLymphocyte.HasValue || (pendingDiffCheck.SplitNeutrophil.HasValue && pendingDiffCheck.SplitLymphocyte.HasValue))
+                {
+                    <div class="results-diff-modal-suggestions">
+                        <span class="results-diff-modal-suggestions-label">@I18n.T("Quick accept to match 100%:")</span>
+                        <div class="results-diff-modal-suggestions-actions">
+                            @if (pendingDiffCheck.SplitNeutrophil is { } sn && pendingDiffCheck.SplitLymphocyte is { } sl && pendingDiffCheck.NeutrophilRow != null && pendingDiffCheck.LymphocyteRow != null)
+                            {
+                                <button type="button" class="results-diff-suggest-btn is-split" @onclick="() => AcceptModalDiffFix(() => ApplySplitDifferentialSuggestion(pendingDiffCheck))">
+                                    @I18n.T("Neutrophil") @FormatDiffNumber(sn)% &amp; @I18n.T("Lymphocyte") @FormatDiffNumber(sl)%
+                                </button>
+                            }
+                            @if (pendingDiffCheck.SuggestedNeutrophil is { } sNeut && pendingDiffCheck.NeutrophilRow != null)
+                            {
+                                <button type="button" class="results-diff-suggest-btn" @onclick="() => AcceptModalDiffFix(() => ApplyDifferentialSuggestion(pendingDiffCheck.NeutrophilRow, sNeut))">
+                                    @I18n.T("Neutrophil") → @FormatDiffNumber(sNeut)%
+                                </button>
+                            }
+                            @if (pendingDiffCheck.SuggestedLymphocyte is { } sLymph && pendingDiffCheck.LymphocyteRow != null)
+                            {
+                                <button type="button" class="results-diff-suggest-btn" @onclick="() => AcceptModalDiffFix(() => ApplyDifferentialSuggestion(pendingDiffCheck.LymphocyteRow, sLymph))">
+                                    @I18n.T("Lymphocyte") → @FormatDiffNumber(sLymph)%
+                                </button>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+            <div class="results-diff-warning-footer">
+                <button type="button" class="btn btn-primary btn-sm" @onclick="CloseDiffWarningModal">@I18n.T("OK, Go Back & Fix")</button>
+            </div>
+        </div>
+    </div>
+}
 
 @if (showCustomDateModal)
 {
@@ -1488,6 +1617,8 @@
     private bool showCustomDateModal;
     private DateTime? draftQueueDateFrom;
     private DateTime? draftQueueDateTo;
+    private bool showDiffCountWarningModal;
+    private LabReportRules.DifferentialCountCheck? pendingDiffCheck;
     private bool openingPreview;
     private bool IsPathologyMode => !IsImagingMode && !IsSpecialMode;
     private readonly CancellationTokenSource machineArrivalLifetime = new();
@@ -2119,15 +2250,13 @@
 
     private async Task CloseResultEntryAsync()
     {
-        if (await AutoSaveDraftAsync()) { showResultEntryModal = false; return; }
-        // A failed autosave (e.g. a test without report parameters) must not trap the user in the modal.
-        var reason = message;
-        var prompt = I18n.IsBangla
-            ? $"পরিবর্তন সংরক্ষণ করা যায়নি:\n{reason}\n\nসংরক্ষণ না করেই বন্ধ করবেন? অসংরক্ষিত পরিবর্তন বাদ যাবে।"
-            : $"Changes could not be saved:\n{reason}\n\nClose without saving? Unsaved changes will be discarded.";
-        if (!await JS.InvokeAsync<bool>("confirm", prompt)) return;
-        Reset();
-        Fail((I18n.IsBangla ? "অসংরক্ষিত পরিবর্তন বাদ দেওয়া হয়েছে। " : "Unsaved changes discarded. ") + reason);
+        publishFailureVisible = false;
+        publishRecoveryUrl = null;
+        if (HasUnsavedChanges && selectedMemo != null && activeTestId > 0)
+        {
+            await SwitchActiveTest(activeTestId);
+        }
+        showResultEntryModal = false;
     }
 
     private async Task OpenTestAsync(int testId)
@@ -2140,7 +2269,6 @@
             return;
         }
 
-        if (!await AutoSaveDraftAsync()) return;
         await SwitchActiveTest(testId);
         showResultEntryModal = true;
     }
@@ -2279,7 +2407,11 @@
             return;
         }
 
-        if (selectedMemo != null && selectedMemo.ID != searchMemoId.Value && !await AutoSaveDraftAsync()) return;
+        if (selectedMemo != null && selectedMemo.ID != searchMemoId.Value)
+        {
+            publishFailureVisible = false;
+            publishRecoveryUrl = null;
+        }
 
         await using var db = await DbFactory.CreateDbContextAsync();
         selectedMemo = await db.EmergencyMemos.Include(x => x.Items).AsNoTracking()
@@ -2447,6 +2579,12 @@
                 var matched = templates.FirstOrDefault(t => t.ID == row.ParameterID)
                     ?? templates.FirstOrDefault(t => string.Equals(t.ParameterName?.Trim(), row.ParameterName?.Trim(), StringComparison.OrdinalIgnoreCase))
                     ?? (templates.Count == 1 && currentTestResults.Count == 1 ? templates[0] : null);
+                if (row.MachineSourceResult is { } machineSource
+                    && !string.IsNullOrWhiteSpace(machineSource.Unit)
+                    && (string.IsNullOrWhiteSpace(row.MachineValue) || string.Equals(machineSource.Value?.Trim(), row.MachineValue.Trim(), StringComparison.Ordinal)))
+                {
+                    row.Unit = machineSource.Unit.Trim();
+                }
                 if (matched != null)
                 {
                     if (string.IsNullOrWhiteSpace(row.Unit) && !string.IsNullOrWhiteSpace(matched.Unit))
@@ -2471,7 +2609,6 @@
     private async Task UseMachineRunAsync()
     {
         if (loadingMachineDraft || selectedMachineRun is not { } runId || (SelectedRunNeedsConfirmation && !confirmedMachineFinalStatus)) return;
-        if (!await AutoSaveDraftAsync()) return;
         await SwitchActiveTest(activeTestId, runId, confirmedMachineFinalStatus);
     }
 
@@ -2564,18 +2701,30 @@
         })
     });
 
-    private async Task<bool> AutoSaveDraftAsync()
-    {
-        if (selectedMemo == null || activeTestId <= 0 || BuildDraftSnapshot() == draftSnapshot) return true;
-        if (ActiveTestHasAnalyzerValues)
-            return await SaveMachineEditsAsync();
+    private bool HasUnsavedChanges => selectedMemo != null && activeTestId > 0 && !string.IsNullOrEmpty(draftSnapshot) && BuildDraftSnapshot() != draftSnapshot;
 
+    private async Task SaveDraftAsync()
+    {
+        if (selectedMemo == null || activeTestId <= 0 || isAutoSaving || loadingMachineDraft) return;
+        publishFailureVisible = false;
+        publishRecoveryUrl = null;
         isAutoSaving = true;
         try
         {
-            var saved = await SaveResultsCoreAsync(showSuccess: false);
-            if (saved) lastDraftSavedAt = DateTime.Now;
-            return saved;
+            var saved = ActiveTestHasAnalyzerValues
+                ? await SaveMachineEditsAsync(forceDraft: true)
+                : await SaveResultsCoreAsync(showSuccess: false, forceDraft: true);
+            if (saved)
+            {
+                isVerified = false;
+                lastDraftSavedAt = DateTime.Now;
+                draftSnapshot = BuildDraftSnapshot();
+                Success(I18n.IsBangla ? "ড্রাফট হিসেবে সংরক্ষিত হয়েছে (প্রকাশিত হয়নি)।" : "Saved as draft (not published).");
+            }
+            else
+            {
+                publishFailureVisible = true;
+            }
         }
         finally
         {
@@ -3108,7 +3257,7 @@
         }
     }
 
-    private async Task<bool> SaveResultsCoreAsync(bool showSuccess = true)
+    private async Task<bool> SaveResultsCoreAsync(bool showSuccess = true, bool forceDraft = false)
     {
         publishDependencyTarget = "publish-error";
         if (selectedMemo == null || activeTestId <= 0) return false;
@@ -3116,7 +3265,7 @@
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
         var canVerifyNow = isAdministrator || (principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue);
         if (!isAdministrator && currentDoctorProfileId.HasValue) selectedDoctorId = currentDoctorProfileId.Value;
-        var verify = canVerifyNow && isVerified;
+        var verify = !forceDraft && canVerifyNow && isVerified;
         if (verify && selectedDoctorId == 0)
         {
             publishDependencyTarget = "publish-verifier";
@@ -3247,7 +3396,7 @@
                 Success(I18n.IsBangla ? $"{ServiceName(activeTestId)}-এর লিখিত রিপোর্ট সংরক্ষিত হয়েছে।" : $"Written report for {ServiceName(activeTestId)} saved successfully.");
             }
             await using var dbQuery = await DbFactory.CreateDbContextAsync();
-            allResults = await dbQuery.LabTestResults.AsNoTracking().Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
+            allResults = await dbQuery.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult).Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
             currentTestResults = allResults.Where(r => r.ServiceID == activeTestId).ToList();
             draftSnapshot = BuildDraftSnapshot();
             await LoadRecentOrdersAsync(dbQuery);
@@ -3261,6 +3410,37 @@
         }
     }
 
+    private static string FormatDiffNumber(decimal value) =>
+        value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string FormatSignedDelta(decimal delta) =>
+        $"{(delta > 0m ? "+" : "")}{FormatDiffNumber(delta)}%";
+
+    private void ApplyDifferentialSuggestion(LabTestResult row, decimal suggestedValue)
+    {
+        OnResultValueInput(row, FormatDiffNumber(suggestedValue));
+    }
+
+    private void ApplySplitDifferentialSuggestion(LabReportRules.DifferentialCountCheck check)
+    {
+        if (check.NeutrophilRow != null && check.SplitNeutrophil is { } sn)
+            OnResultValueInput(check.NeutrophilRow, FormatDiffNumber(sn));
+        if (check.LymphocyteRow != null && check.SplitLymphocyte is { } sl)
+            OnResultValueInput(check.LymphocyteRow, FormatDiffNumber(sl));
+    }
+
+    private void AcceptModalDiffFix(Action applyFix)
+    {
+        applyFix();
+        CloseDiffWarningModal();
+    }
+
+    private void CloseDiffWarningModal()
+    {
+        showDiffCountWarningModal = false;
+        pendingDiffCheck = null;
+    }
+
     private async Task PublishAsync()
     {
         publishFailureVisible = false; publishRecoveryUrl = null;
@@ -3271,10 +3451,33 @@
             publishFailureVisible = true;
             return;
         }
+        if (IsPathologyMode && selectedMemo != null && activeTestId > 0)
+        {
+            var diffCheck = LabReportRules.EvaluateDifferentialCount(ServiceName(activeTestId), currentTestResults);
+            if (diffCheck.Applies && !diffCheck.IsHundred)
+            {
+                pendingDiffCheck = diffCheck;
+                showDiffCountWarningModal = true;
+                return;
+            }
+        }
         if (!IsImagingMode && selectedMemo != null && (ActiveTestHasAnalyzerValues || allResults.Any(x => x.SpecimenID != null)))
         {
             await PublishMachineReportAsync();
             return;
+        }
+        if (canVerify)
+        {
+            if (selectedDoctorId == 0)
+            {
+                publishDependencyTarget = "publish-verifier";
+                Fail(I18n.IsBangla ? "রিপোর্ট প্রকাশের আগে ডাক্তার/প্যাথলজিস্ট নির্বাচন করুন।" : $"Select the {(IsImagingMode ? "radiologist" : "pathologist")} before publishing this report.");
+                publishFailureVisible = true;
+                await InvokeAsync(StateHasChanged);
+                await JS.InvokeVoidAsync("hpm.revealDependency", publishDependencyTarget);
+                return;
+            }
+            isVerified = true;
         }
         var unsavedEdits = draftSnapshot != BuildDraftSnapshot();
         if (!await SaveResultsCoreAsync(showSuccess: false))
@@ -3354,7 +3557,7 @@
                 var uid = int.Parse(principal.FindFirstValue(ClaimTypes.NameIdentifier)!);
                 await new LabReportReleaseService(DbFactory).VerifyAsync(selectedMemo!.ID, services, selectedDoctorId, uid, administrator);
                 await using var db = await DbFactory.CreateDbContextAsync();
-                allResults = await db.LabTestResults.AsNoTracking().Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
+                allResults = await db.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult).Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
                 currentTestResults = allResults.Where(x => x.ServiceID == activeTestId).ToList();
                 isVerified = currentTestResults.Count > 0 && currentTestResults.All(x => x.IsVerified);
                 draftSnapshot = BuildDraftSnapshot();
@@ -3414,7 +3617,7 @@
 
     // Saves typed values on a test whose results came from the analyzer. The analyzer's own value stays in MachineValue;
     // ResultValue/Flag (what the report prints) take the edited value, with who edited it and when.
-    private async Task<bool> SaveMachineEditsAsync()
+    private async Task<bool> SaveMachineEditsAsync(bool forceDraft = false)
     {
         if (selectedMemo == null || activeTestId <= 0) return true;
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
@@ -3430,9 +3633,31 @@
             var now = DateTime.Now;
             var saved = new List<(LabTestResult Row, LabTestResult Target)>();
             var clearedComments = new List<LabTestResult>();
+            if (forceDraft && stored.Any(x => x.IsVerified))
+            {
+                if (!canVerifyNow)
+                {
+                    publishDependencyTarget = "department";
+                    Fail(I18n.IsBangla ? "এই রিপোর্ট ইতিমধ্যে সত্যায়িত। ড্রাফট করতে Doctor বা Administrator লাগবে।" : "This report is already verified. A doctor or administrator must move it back to draft.");
+                    return false;
+                }
+                if (!isAdministrator && stored.Any(x => x.IsVerified && x.ReportedBy != currentDoctorProfileId))
+                {
+                    Fail(I18n.IsBangla ? "অন্য ডাক্তারের সত্যায়িত রিপোর্ট বদলাতে Administrator লাগবে।" : "A report verified by another doctor requires an administrator.");
+                    return false;
+                }
+                foreach (var item in stored)
+                {
+                    item.IsVerified = false;
+                    item.ReportedAt = null;
+                }
+                var sampleDraft = await db.LabSampleCollections.FirstOrDefaultAsync(x => x.MemoID == selectedMemo.ID && x.ServiceID == activeTestId);
+                if (sampleDraft != null) sampleDraft.Status = "InProcess";
+            }
             foreach (var row in currentTestResults.Where(x => !IsManualExtra(x) && !IsGroupHeaderRow(x) && !string.IsNullOrWhiteSpace(x.ParameterName)))
             {
                 var value = row.ResultValue?.Trim() ?? "";
+                var unitValue = string.IsNullOrWhiteSpace(row.Unit) ? null : row.Unit.Trim();
                 var flag = string.IsNullOrWhiteSpace(row.Flag) ? "Normal" : row.Flag;
                 var target = row.ID > 0 ? stored.FirstOrDefault(x => x.ID == row.ID) : null;
                 if (target == null)
@@ -3445,15 +3670,19 @@
                     {
                         MemoID = selectedMemo.ID, ServiceID = activeTestId, ParameterID = parameter?.ID, ParameterName = row.ParameterName.Trim(),
                         SpecimenID = tubeRow.SpecimenID, MemoItemID = tubeRow.MemoItemID, Occurrence = tubeRow.Occurrence,
-                        Unit = parameter?.Unit ?? row.Unit, ReferenceRange = parameter?.ReferenceRange ?? row.ReferenceRange, Status = "Active",
-                        IsVerified = stored.Count > 0 && stored.All(x => x.IsVerified), ReportedBy = tubeRow.ReportedBy, ReportedAt = tubeRow.ReportedAt
+                        Unit = unitValue ?? parameter?.Unit, ReferenceRange = parameter?.ReferenceRange ?? row.ReferenceRange, Status = "Active",
+                        IsVerified = !forceDraft && stored.Count > 0 && stored.All(x => x.IsVerified),
+                        ReportedBy = forceDraft ? (selectedDoctorId != 0 ? selectedDoctorId : tubeRow.ReportedBy) : tubeRow.ReportedBy,
+                        ReportedAt = forceDraft ? null : tubeRow.ReportedAt
                     };
                     db.LabTestResults.Add(target);
                 }
-                else if (string.Equals(target.ResultValue?.Trim() ?? "", value, StringComparison.Ordinal) && string.Equals(target.Flag ?? "Normal", flag, StringComparison.Ordinal))
+                else if (string.Equals(target.ResultValue?.Trim() ?? "", value, StringComparison.Ordinal)
+                    && string.Equals(target.Flag ?? "Normal", flag, StringComparison.Ordinal)
+                    && string.Equals(target.Unit?.Trim() ?? "", unitValue ?? "", StringComparison.Ordinal))
                     continue;
 
-                if (target.IsVerified && (target.ID > 0 || (IsPathologyMode && IsClinicalCommentRow(row))))
+                if (!forceDraft && target.IsVerified && (target.ID > 0 || (IsPathologyMode && IsClinicalCommentRow(row))))
                 {
                     // Changing a signed value is an amendment: only a doctor/administrator may do it, and it is re-signed.
                     if (!canVerifyNow)
@@ -3480,6 +3709,7 @@
                 }
 
                 target.ResultValue = value;
+                if (unitValue != null) target.Unit = unitValue;
                 if (target.MachineValue != null && string.Equals(target.MachineValue.Trim(), value, StringComparison.Ordinal))
                 {
                     target.Flag = string.IsNullOrWhiteSpace(target.MachineFlag) ? flag : target.MachineFlag;
@@ -3499,7 +3729,7 @@
                 foreach (var (row, target) in saved)
                 {
                     row.ID = target.ID; row.ParameterID = target.ParameterID; row.SpecimenID = target.SpecimenID; row.MemoItemID = target.MemoItemID; row.Occurrence = target.Occurrence;
-                    row.ResultValue = target.ResultValue; row.Flag = target.Flag; row.EditedBy = target.EditedBy; row.EditedAt = target.EditedAt;
+                    row.ResultValue = target.ResultValue; row.Unit = target.Unit; row.Flag = target.Flag; row.EditedBy = target.EditedBy; row.EditedAt = target.EditedAt;
                     row.IsVerified = target.IsVerified; row.ReportedBy = target.ReportedBy; row.ReportedAt = target.ReportedAt;
                 }
             }
@@ -3509,11 +3739,11 @@
             Fail((I18n.IsBangla ? "এডিট করা মান সংরক্ষণ করা যায়নি: " : "Could not save the edited values: ") + ex.GetBaseException().Message);
             return false;
         }
-        return await SaveReportExtrasAsync();
+        return await SaveReportExtrasAsync(refreshQueue: forceDraft);
     }
 
     // Saves the method note and typed extras (ESR, Blood Film) of the active test; analyzer values are never rewritten here.
-    private async Task<bool> SaveReportExtrasAsync()
+    private async Task<bool> SaveReportExtrasAsync(bool refreshQueue = false)
     {
         if (selectedMemo == null || activeTestId <= 0) return true;
         try
@@ -3549,7 +3779,11 @@
                 target.IsVerified = verified; target.ReportedBy = signer?.ReportedBy; target.ReportedAt = signer?.ReportedAt;
             }
             await db.SaveChangesAsync();
-            allResults = await db.LabTestResults.AsNoTracking().Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
+            allResults = await db.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult).Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
+            if (refreshQueue && initialized)
+            {
+                await LoadRecentOrdersAsync(db);
+            }
             // Keep the verifier fields as they were loaded; only note and extras are saved here.
             using var original = System.Text.Json.JsonDocument.Parse(string.IsNullOrWhiteSpace(draftSnapshot) ? "{\"DoctorId\":0,\"Verified\":false}" : draftSnapshot);
             var doctor = selectedDoctorId; var verifiedTick = isVerified;
@@ -3617,7 +3851,7 @@
             {
                 var uid = int.Parse(principal.FindFirstValue(ClaimTypes.NameIdentifier)!);
                 await new LabReportReleaseService(DbFactory).VerifyAsync(selectedMemo.ID, orderItems.Select(x => x.TestID).Distinct().ToArray(), selectedDoctorId, uid, isAdministrator);
-                allResults = await db.LabTestResults.AsNoTracking().Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
+                allResults = await db.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult).Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
                 isVerified = true; await LoadRecentOrdersAsync(db); Success("Selected pathology tests verified after completeness checks."); return;
             }
             foreach (var r in results)

@@ -2106,6 +2106,15 @@
         await using var db = await DbFactory.CreateDbContextAsync();
         var order = await db.DiagnosticOrders.AsNoTracking().Include(x => x.Items).SingleOrDefaultAsync(x => x.ID == orderId);
         if (order is null || order.Status != "Pending") { Fail(I18n.IsBangla ? "ডাক্তারের এই অর্ডারটি আর বিলের অপেক্ষায় নেই (হয়তো আগেই বিল হয়েছে বা বাতিল হয়েছে)।" : "This doctor order is no longer waiting for billing (it may already be billed or cancelled)."); return; }
+        var orderServices = order.Items.Select(x => x.ServiceID).Distinct().ToArray();
+        var configuredRates = await db.Services.AsNoTracking().Where(s => EF.Constant(orderServices).Contains(s.ID))
+            .ToDictionaryAsync(s => s.ID, s => s.SaleRate);
+        if (orderServices.Any(id => configuredRates.GetValueOrDefault(id) == null))
+        {
+            Fail(I18n.T("Set a rate in Investigations Setup for each test in this order before billing.",
+                "বিল করার আগে Investigations Setup-এ এই অর্ডারের সব টেস্টের দাম দিন।"));
+            return;
+        }
         var encounter = await db.PatientEncounters.AsNoTracking().SingleAsync(x => x.ID == order.EncounterID);
         var patient = string.IsNullOrWhiteSpace(order.PatientID)
             ? null
@@ -2125,7 +2134,10 @@
         editor.DoctorID = order.DoctorID;
         SyncDoctorSearchFromSelection();
         editor.Remarks = order.ClinicalNotes;
-        editor.Items = order.Items.Select((x, i) => new CashMemoSubDInvestigation { SLNo=i+1, TestID=x.ServiceID, Rate=availableServices.FirstOrDefault(s=>s.ID==x.ServiceID)?.SaleRate??0, Quantity=1 }).ToList();
+        editor.Items = order.Items.Select((x, i) => new CashMemoSubDInvestigation
+        {
+            SLNo = i + 1, TestID = x.ServiceID, Rate = configuredRates[x.ServiceID]!.Value, Quantity = 1
+        }).ToList();
         activeOrderId = order.ID;
         paidManuallyEdited = false;
         RecalculateTotals();
@@ -3019,6 +3031,13 @@
         {
             Fail(I18n.IsBangla ? "এই টেস্টটি তালিকায় আর নেই (হয়তো মুছে ফেলা হয়েছে)। আবার খুঁজে বেছে নিন।" : "This test is no longer in the list (it may have been removed). Search and pick it again.");
             selectedTestId = 0;
+            return;
+        }
+        if (s.SaleRate == null && rate == 0)
+        {
+            Fail(I18n.T("This test has no configured rate. Enter a rate or set one in Investigations Setup.",
+                "এই টেস্টের দাম নির্ধারিত হয়নি। দাম লিখুন অথবা Investigations Setup-এ সেট করুন।"));
+            focusAfterAlertId = "diag-item-rate-input";
             return;
         }
         // The same test twice is almost always a slip that bills the patient double.

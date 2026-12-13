@@ -7,6 +7,8 @@
 @inject AuthenticationStateProvider AuthStateProvider
 @inject UserManager<AppUser> UserManager
 @inject LabCatalogService LabCatalog
+@inject DiagnosticStarterCatalogService StarterCatalog
+@inject ILogger<DiagnosticTestMasters> Logger
 
 <PageTitle>@I18n.T("Investigations Setup") | @Branding.HospitalName</PageTitle>
 
@@ -30,6 +32,11 @@
                     @if (activeGroup == "pathology")
                     {
                         <button type="button" class="btn btn-secondary btn-sm dtm-more-action" @onclick="ExportCatalogAsync">@I18n.T("Save JSON backup", "JSON ব্যাকআপ সেভ")</button>
+                    }
+                    @if (canManageStarterCatalog)
+                    {
+                        <button type="button" class="btn btn-secondary btn-sm dtm-more-action" @onclick="() => RunEditorActionAsync(ImportStarterAsync)" disabled="@editorBusy">@I18n.T("Apply starter JSON")</button>
+                        <button type="button" class="btn btn-secondary btn-sm dtm-more-action" @onclick="() => RunEditorActionAsync(ExportStarterAsync)" disabled="@editorBusy">@I18n.T("Download starter JSON", "স্টার্টার JSON ডাউনলোড")</button>
                     }
                     <BulkUploadWidget TypeKey="@activeGroup" OnImported="LoadAsync" />
                 </div>
@@ -174,7 +181,7 @@
                                     }
                                     else
                                     {
-                                        <strong>@I18n.FormatCurrency(service.SaleRate ?? 0)</strong>
+                                        <strong>@(service.SaleRate is { } rate ? I18n.FormatCurrency(rate) : I18n.T("Rate not set", "দাম নির্ধারিত হয়নি"))</strong>
                                     }
                                 </td>
                                 <td style="text-align:center;"><span class="pill" style="font-size: 11px;">@(service.DeliveryHours > 0 ? $"{service.DeliveryHours}h" : "Std")</span></td>
@@ -753,7 +760,7 @@
     private string message = string.Empty;
     private string messageClass = "success";
     private Service editor = new();
-    private bool editorOpen, editorDirty, editorBusy, focusEditor, focusSearch;
+    private bool editorOpen, editorDirty, editorBusy, focusEditor, focusSearch, canManageStarterCatalog;
     private ElementReference editorHeading, investigationSearch;
     private List<ServiceCategory> categories = [];
     private List<Service> services = [];
@@ -853,6 +860,8 @@
 
     protected override async Task OnInitializedAsync()
     {
+        var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        canManageStarterCatalog = principal.IsInRole(RoleNames.Administrator) || principal.IsInRole(RoleNames.HospitalOwner);
         I18n.OnLanguageChanged += HandleLanguageChanged;
         await LoadAsync();
         ResetEditor();
@@ -1101,11 +1110,47 @@
         try
         {
             await LabCatalog.ExportAsync();
-            Success(I18n.T("Report parameters saved to the JSON backup (App_Data/lab-report-parameters.json).", "রিপোর্ট প্যারামিটার JSON ব্যাকআপে সেভ হয়েছে (App_Data/lab-report-parameters.json)।"));
+            Success(I18n.T("Report parameters saved to this hospital's JSON backup.", "এই হাসপাতালের JSON ব্যাকআপে রিপোর্ট প্যারামিটার সেভ হয়েছে।"));
         }
         catch (Exception ex)
         {
             Fail(I18n.T("Could not write the JSON backup: ") + ex.GetBaseException().Message);
+        }
+    }
+
+    private async Task ImportStarterAsync()
+    {
+        if (!canManageStarterCatalog) return;
+        try
+        {
+            var imported = await StarterCatalog.ImportAsync(onlyIfEmpty: false, updateExisting: true);
+            await LoadAsync();
+            LabCatalog.ScheduleExport();
+            var message = I18n.T($"Starter JSON added {imported.Tests} tests and {imported.Layouts} layouts and updated {imported.Updated} tests.");
+            if (imported.AmbiguousTests is { } ambiguous)
+                message += " " + I18n.T($"Multiple existing matches were found for {ambiguous}. Those tests were skipped.");
+            Success(message);
+        }
+        catch (InvalidOperationException ex) { Fail(ex.Message); }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not import the diagnostic starter catalog.");
+            Fail(I18n.T("Could not import the starter JSON.", "স্টার্টার JSON ইমপোর্ট করা যায়নি।"));
+        }
+    }
+
+    private async Task ExportStarterAsync()
+    {
+        if (!canManageStarterCatalog) return;
+        try
+        {
+            var bytes = await StarterCatalog.ExportAsync();
+            await JS.InvokeVoidAsync("hpm.downloadFile", LabCatalogService.FileName, "application/json", Convert.ToBase64String(bytes));
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not export the diagnostic starter catalog.");
+            Fail(I18n.T("Could not download the starter JSON.", "স্টার্টার JSON ডাউনলোড করা যায়নি।"));
         }
     }
 
