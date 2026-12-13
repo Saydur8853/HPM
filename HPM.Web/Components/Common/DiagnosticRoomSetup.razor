@@ -1,0 +1,396 @@
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject ILogger<DiagnosticRoomSetup> Logger
+
+<fieldset class="diagnostic-room-setup" disabled="@busy">
+    @if (!string.IsNullOrEmpty(message))
+    {
+        <div class="room-feedback @(failed ? "is-error" : "is-success")" role="status">
+            <span class="room-feedback-icon" aria-hidden="true">@(failed ? "!" : "✓")</span>
+            <span class="room-feedback-text">@message</span>
+            <button type="button" class="room-feedback-close" aria-label="@I18n.T("Dismiss")" @onclick="() => message = null">✕</button>
+        </div>
+    }
+
+    <!-- 1. Rooms Directory & Quick Add/Edit -->
+    <section class="room-card" aria-labelledby="room-details-heading">
+        <div class="room-card-heading">
+            <div class="room-card-title-row">
+                <h3 id="room-details-heading">@(editingRoomId == 0 ? I18n.T("Rooms") : I18n.T("Edit Room"))</h3>
+                <span class="room-count-pill">@rooms.Count</span>
+                @if (editingRoomId > 0)
+                {
+                    <span class="room-editing-pill">@I18n.T("Editing")</span>
+                }
+            </div>
+            @if (editingRoomId > 0)
+            {
+                <button type="button" class="btn btn-secondary btn-sm room-header-btn" @onclick="StartNewRoom">
+                    + @I18n.T("Add New Room")
+                </button>
+            }
+        </div>
+
+        @if (rooms.Count > 0)
+        {
+            <div class="room-chip-grid" role="list" aria-label="@I18n.T("Saved rooms")">
+                @foreach (var room in rooms)
+                {
+                    var active = editingRoomId == room.Id;
+                    <button type="button"
+                            class="room-chip @(active ? "is-active" : "")"
+                            aria-pressed="@active"
+                            title="@I18n.T("Click to edit this room")"
+                            @onclick="() => PickRoom(room.Id)">
+                        <span class="room-chip-body">
+                            <strong>@room.Name</strong>
+                            @if (!string.IsNullOrWhiteSpace(room.Location))
+                            {
+                                <small>@room.Location</small>
+                            }
+                        </span>
+                        <span class="room-chip-edit" aria-hidden="true">✎</span>
+                    </button>
+                }
+            </div>
+        }
+        else if (!busy)
+        {
+            <p class="room-empty-hint">@I18n.T("Add a room first so you can assign it to investigation types or individual tests.")</p>
+        }
+
+        <div class="room-inline-form">
+            <label class="room-field">
+                <span>@I18n.T("Room name") *</span>
+                <input class="classic-input" @bind="roomName" @bind:event="oninput" maxlength="100" placeholder="@I18n.T("e.g. Sample Collection")" />
+            </label>
+            <label class="room-field">
+                <span>@I18n.T("Room number & location")</span>
+                <input class="classic-input" @bind="roomLocation" @bind:event="oninput" maxlength="150" placeholder="@I18n.T("e.g. Room 105 · Ground Floor")" />
+            </label>
+            <div class="room-inline-actions">
+                <button type="button" class="btn btn-primary btn-sm room-submit-btn" @onclick="SaveRoomAsync" disabled="@string.IsNullOrWhiteSpace(roomName)">
+                    @(editingRoomId == 0 ? $"+ {I18n.T("Add Room")}" : I18n.T("Save Room"))
+                </button>
+            </div>
+        </div>
+    </section>
+
+    @if (rooms.Count > 0)
+    {
+        var defaultsDirty = defaultRooms.Any(x => savedDefaultRooms[x.Key] != x.Value);
+
+        <!-- 2. Default Rooms by Investigation Type -->
+        <section class="room-card" aria-labelledby="room-defaults-heading">
+            <div class="room-card-heading">
+                <div class="room-card-title-row">
+                    <h3 id="room-defaults-heading">@I18n.T("Default Rooms by Investigation Type")</h3>
+                    @if (defaultsDirty)
+                    {
+                        <span class="room-unsaved-pill">@I18n.T("Unsaved")</span>
+                    }
+                </div>
+                <button type="button" class="btn btn-primary btn-sm room-header-btn" @onclick="SaveDefaultsAsync" disabled="@(!defaultsDirty)">
+                    @I18n.T("Save Defaults")
+                </button>
+            </div>
+
+            <div class="room-defaults-grid">
+                @foreach (var (prefix, label) in DiagnosticRoomRouting.Defaults)
+                {
+                    <div class="room-default-slot">
+                        <label class="room-field">
+                            <span class="room-default-label">
+                                <span class="room-prefix-badge room-prefix-@prefix.ToLowerInvariant()">@(prefix)-</span>
+                                <span>@I18n.T(label)</span>
+                            </span>
+                            <select class="classic-input" @bind="defaultRooms[prefix]">
+                                <option value="0">@I18n.T("No default room")</option>
+                                @foreach (var room in rooms)
+                                {
+                                    <option value="@room.Id">@RoomLabel(room)</option>
+                                }
+                            </select>
+                        </label>
+                    </div>
+                }
+            </div>
+        </section>
+
+        <!-- 3. Room Override for Specific Tests -->
+        <section class="room-card" aria-labelledby="room-tests-heading">
+            <div class="room-card-heading">
+                <div class="room-card-title-row">
+                    <h3 id="room-tests-heading">@I18n.T("Room Override for Specific Tests")</h3>
+                    <span class="room-count-pill">@testRooms.Count</span>
+                </div>
+                <span class="room-card-hint">@I18n.T("Overrides the default room for individual investigations.")</span>
+            </div>
+
+            <div class="room-override-form">
+                <label class="room-field">
+                    <span>@I18n.T("Filter test")</span>
+                    <div class="room-search-box">
+                        <span aria-hidden="true">⌕</span>
+                        <input class="classic-input" type="search" @bind="testSearch" @bind:event="oninput" placeholder="@I18n.T("Name or code...")" />
+                    </div>
+                </label>
+                <label class="room-field">
+                    <span>@I18n.T("Investigation")</span>
+                    <select class="classic-input" @bind="selectedTestId" @bind:after="SelectTest">
+                        <option value="0">@I18n.T("Choose an investigation")</option>
+                        @foreach (var test in MatchingTests)
+                        {
+                            <option value="@test.ID">@TestLabel(test)</option>
+                        }
+                    </select>
+                </label>
+                <label class="room-field">
+                    <span>@I18n.T("Assigned room")</span>
+                    <select class="classic-input" @bind="selectedTestRoom" disabled="@(selectedTestId == 0)">
+                        <option value="0">@I18n.T("Use default room")</option>
+                        @foreach (var room in rooms)
+                        {
+                            <option value="@room.Id">@RoomLabel(room)</option>
+                        }
+                    </select>
+                </label>
+                <div class="room-inline-actions">
+                    <button type="button" class="btn btn-primary btn-sm room-submit-btn"
+                            @onclick="SaveTestRoomAsync"
+                            disabled="@(selectedTestId == 0 || selectedTestRoom == testRooms.GetValueOrDefault(selectedTestId))">
+                        @I18n.T("Save")
+                    </button>
+                </div>
+            </div>
+
+            @if (testRooms.Count > 0)
+            {
+                <div class="room-mappings-wrap">
+                    <table class="classic-table room-mappings">
+                        <thead>
+                            <tr>
+                                <th style="width: 96px;">@I18n.T("Code")</th>
+                                <th>@I18n.T("Investigation")</th>
+                                <th>@I18n.T("Assigned Room")</th>
+                                <th style="width: 112px; text-align:right;">@I18n.T("Action")</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var test in tests.Where(test => testRooms.ContainsKey(test.ID)))
+                            {
+                                var assigned = rooms.FirstOrDefault(room => room.Id == testRooms[test.ID]);
+                                if (assigned == null) continue;
+                                var testCode = DiagnosticTestRouting.FormatCode(test, categoriesById.GetValueOrDefault(test.CategoryID ?? 0));
+                                <tr class="@(selectedTestId == test.ID ? "is-selected" : "")">
+                                    <td><span class="pill">@testCode</span></td>
+                                    <td><strong>@test.Name</strong></td>
+                                    <td>
+                                        <span class="room-assigned-pill">
+                                            <strong>@assigned.Name</strong>
+                                            @if (!string.IsNullOrWhiteSpace(assigned.Location))
+                                            {
+                                                <small>· @assigned.Location</small>
+                                            }
+                                        </span>
+                                    </td>
+                                    <td style="text-align:right; white-space:nowrap;">
+                                        <button type="button" class="btn btn-ghost dtm-edit-btn" @onclick="() => EditAssignedTest(test.ID)">@I18n.T("Edit")</button>
+                                        <button type="button" class="btn btn-ghost dtm-edit-btn room-remove-btn" title="@I18n.T("Reset to default room")" @onclick="() => ClearTestRoomAsync(test.ID)">✕</button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            else
+            {
+                <p class="room-empty-hint room-empty-subtle">@I18n.T("No test-specific overrides configured. All investigations currently use their type's default room.")</p>
+            }
+        </section>
+    }
+</fieldset>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<Service> Services { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyList<ServiceCategory> Categories { get; set; } = [];
+
+    private List<DiagnosticRoom> rooms = [];
+    private IReadOnlyList<Service> tests = [];
+    private Dictionary<int, ServiceCategory> categoriesById = [];
+    private Dictionary<int, int> testRooms = [];
+    private Dictionary<string, int> defaultRooms = DiagnosticRoomRouting.Defaults.ToDictionary(x => x.Prefix, _ => 0);
+    private Dictionary<string, int> savedDefaultRooms = DiagnosticRoomRouting.Defaults.ToDictionary(x => x.Prefix, _ => 0);
+    private int editingRoomId;
+    private string roomName = "";
+    private string roomLocation = "";
+    private int selectedTestId;
+    private int selectedTestRoom;
+    private string testSearch = "";
+    private string? message;
+    private bool busy;
+    private bool failed;
+
+    private IEnumerable<Service> MatchingTests => tests.Where(test =>
+        test.ID == selectedTestId || TestLabel(test).Contains(testSearch.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    protected override void OnParametersSet()
+    {
+        categoriesById = Categories.ToDictionary(category => category.ID);
+        tests = Services.Where(test => DiagnosticTestRouting.Resolve(test, categoriesById.GetValueOrDefault(test.CategoryID ?? 0)) != DiagnosticTestRouting.Material)
+            .OrderBy(test => test.Name).ToArray();
+    }
+
+    protected override Task OnInitializedAsync() => RunAsync(LoadAsync);
+
+    private async Task LoadAsync(HpmDbContext db)
+    {
+        var assignments = await db.DiagnosticRoomAssignments.AsNoTracking().ToListAsync();
+        var loadedRooms = await db.DiagnosticRooms.AsNoTracking().OrderBy(room => room.Name).ThenBy(room => room.Location).ToListAsync();
+        var loadedRoomIds = loadedRooms.Select(room => room.Id).ToHashSet();
+        var valid = assignments.Where(assignment => loadedRoomIds.Contains(assignment.RoomId)).ToArray();
+        var defaults = valid.Where(x => x.CodePrefix != null).ToDictionary(x => x.CodePrefix!, x => x.RoomId, StringComparer.OrdinalIgnoreCase);
+        defaultRooms = DiagnosticRoomRouting.Defaults.ToDictionary(x => x.Prefix, x => defaults.GetValueOrDefault(x.Prefix));
+        savedDefaultRooms = new(defaultRooms, StringComparer.OrdinalIgnoreCase);
+        testRooms = valid.Where(x => x.ServiceId.HasValue).ToDictionary(x => x.ServiceId!.Value, x => x.RoomId);
+        rooms = loadedRooms;
+    }
+
+    private static string RoomLabel(DiagnosticRoom room) =>
+        string.IsNullOrWhiteSpace(room.Location) ? room.Name : $"{room.Name} · {room.Location}";
+
+    private string TestLabel(Service test) =>
+        $"{DiagnosticTestRouting.FormatCode(test, categoriesById.GetValueOrDefault(test.CategoryID ?? 0))} · {test.Name}";
+
+    private void PickRoom(int id)
+    {
+        if (editingRoomId == id)
+        {
+            StartNewRoom();
+            return;
+        }
+        editingRoomId = id;
+        var room = rooms.FirstOrDefault(x => x.Id == id);
+        roomName = room?.Name ?? "";
+        roomLocation = room?.Location ?? "";
+    }
+
+    private void StartNewRoom()
+    {
+        editingRoomId = 0;
+        roomName = "";
+        roomLocation = "";
+    }
+
+    private void SelectTest() => selectedTestRoom = testRooms.GetValueOrDefault(selectedTestId);
+
+    private void EditAssignedTest(int id)
+    {
+        testSearch = "";
+        selectedTestId = id;
+        SelectTest();
+    }
+
+    private Task SaveRoomAsync() => RunAsync(async db =>
+    {
+        var name = roomName.Trim();
+        var location = roomLocation.Trim();
+        if (name.Length is 0 or > 100 || location.Length > 150)
+        {
+            failed = true;
+            message = I18n.T("Enter a room name and keep the location within 150 characters.");
+            return;
+        }
+
+        if (await db.DiagnosticRooms.AnyAsync(room => room.Id != editingRoomId && room.Name == name && room.Location == location))
+        {
+            failed = true;
+            message = I18n.T("This room already exists.");
+            return;
+        }
+
+        var isNew = editingRoomId == 0;
+        var room = isNew ? new DiagnosticRoom() : await db.DiagnosticRooms.SingleAsync(x => x.Id == editingRoomId);
+        if (room.Id == 0) db.DiagnosticRooms.Add(room);
+        room.Name = name;
+        room.Location = location;
+        await db.SaveChangesAsync();
+        rooms = await db.DiagnosticRooms.AsNoTracking().OrderBy(x => x.Name).ThenBy(x => x.Location).ToListAsync();
+        StartNewRoom();
+        message = isNew ? I18n.T("Room added.") : I18n.T("Room updated.");
+    });
+
+    private Task SaveDefaultsAsync() => RunAsync(async db =>
+    {
+        var existing = await db.DiagnosticRoomAssignments.Where(x => x.CodePrefix != null)
+            .ToDictionaryAsync(x => x.CodePrefix!, StringComparer.OrdinalIgnoreCase);
+        foreach (var (prefix, roomId) in defaultRooms.Where(x => savedDefaultRooms[x.Key] != x.Value))
+        {
+            SetAssignment(db, existing.GetValueOrDefault(prefix), roomId, prefix: prefix);
+        }
+
+        await db.SaveChangesAsync();
+        savedDefaultRooms = new(defaultRooms, StringComparer.OrdinalIgnoreCase);
+        message = I18n.T("Default rooms saved.");
+    });
+
+    private Task SaveTestRoomAsync() => RunAsync(async db =>
+    {
+        if (!tests.Any(test => test.ID == selectedTestId)) return;
+        var existing = await db.DiagnosticRoomAssignments.SingleOrDefaultAsync(x => x.ServiceId == selectedTestId);
+        SetAssignment(db, existing, selectedTestRoom, serviceId: selectedTestId);
+        await db.SaveChangesAsync();
+        if (selectedTestRoom > 0) testRooms[selectedTestId] = selectedTestRoom;
+        else testRooms.Remove(selectedTestId);
+        message = I18n.T("Test room saved.");
+    });
+
+    private Task ClearTestRoomAsync(int serviceId) => RunAsync(async db =>
+    {
+        var existing = await db.DiagnosticRoomAssignments.SingleOrDefaultAsync(x => x.ServiceId == serviceId);
+        if (existing != null)
+        {
+            db.DiagnosticRoomAssignments.Remove(existing);
+            await db.SaveChangesAsync();
+        }
+        testRooms.Remove(serviceId);
+        if (selectedTestId == serviceId) selectedTestRoom = 0;
+        message = I18n.T("Test reset to default room.");
+    });
+
+    private static void SetAssignment(HpmDbContext db, DiagnosticRoomAssignment? assignment, int roomId, string? prefix = null, int? serviceId = null)
+    {
+        if (assignment != null)
+        {
+            if (roomId > 0) assignment.RoomId = roomId;
+            else db.DiagnosticRoomAssignments.Remove(assignment);
+        }
+        else if (roomId > 0)
+        {
+            db.DiagnosticRoomAssignments.Add(new() { RoomId = roomId, CodePrefix = prefix, ServiceId = serviceId });
+        }
+    }
+
+    private async Task RunAsync(Func<HpmDbContext, Task> action)
+    {
+        if (busy) return;
+        busy = true;
+        failed = false;
+        message = null;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            await action(db);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not update investigation rooms.");
+            failed = true;
+            message = I18n.T("Could not load or save investigation rooms. Try again.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

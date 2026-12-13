@@ -14,12 +14,14 @@
 @inject HospitalSetupService Branding
 @inject IWebHostEnvironment HostEnv
 @inject LabSpecimenService Specimens
+@inject LabGatewayService LabGateway
+@inject ILogger<DiagnosticResults> Logger
 @implements IDisposable
 @using HPM.Web.Components.Common
 
 <PageTitle>@I18n.T(IsSpecialMode ? "Special Investigation Report" : IsImagingMode ? "Imaging Report Entry" : "Pathology Results & Report") | @Branding.HospitalName</PageTitle>
 
-<div class="results-classic-fit">
+<div class="results-classic-fit @(IsPathologyMode ? "pathology-results" : "")">
     <!-- Clean Minimal Topbar with Integrated Search -->
     <div class="results-classic-topbar" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
         <div class="tickets-top-left" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -40,10 +42,6 @@
         </div>
 
         <div style="display:flex; align-items:center; gap:6px; flex:0 1 430px; min-width:260px;">
-            @if (!IsImagingMode && !IsSpecialMode)
-            {
-                <a href="@(selectedMemo == null ? "/diagnostic/gateway-results" : $"/diagnostic/gateway-results?bill={selectedMemo.ID}")" class="btn btn-secondary results-machine-link">Machine results</a>
-            }
             <div style="position:relative; flex:1; min-width:0;">
                 <input type="text"
                        class="classic-input"
@@ -82,7 +80,7 @@
             {
                 <div class="results-card-header" style="padding:10px 14px; border-bottom:1px solid #e2e8f0; background:#ffffff;">
                     <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-width:0;">
-                        <span style="font-size:12px; font-weight:800; color:#0369a1; background:#f0f9ff; border:1px solid #bae6fd; padding:2px 8px; border-radius:6px;">#@selectedMemo.ID</span>
+                        <span style="font-size:12px; font-weight:800; color:#0369a1; background:#f0f9ff; border:1px solid #bae6fd; padding:2px 8px; border-radius:6px;">B@(selectedMemo.ID.ToString("D8"))</span>
                         <h2 style="margin:0; font-size:14px; font-weight:800; color:#0f172a;">@selectedMemo.PatientName</h2>
                         <span style="font-size:12px; color:#475569; font-weight:600;">
                             @(string.IsNullOrWhiteSpace(selectedMemo.PatientID) ? "Walk-in" : $"PID: {selectedMemo.PatientID}") &bull; @selectedMemo.Age / @selectedMemo.Sex
@@ -126,7 +124,7 @@
                                 <button type="button"
                                         class="results-memo-pill @(selectedMemo?.ID == pm.ID ? "active" : "")"
                                         @onclick="() => SwitchPatientMemo(pm.ID)">
-                                    #@pm.ID (@pm.TransDate.ToString("dd/MM/yy")) &bull; @pm.Items.Count @I18n.T("tests")
+                                    B@(pm.ID.ToString("D8")) (@pm.TransDate.ToString("dd/MM/yy")) &bull; @pm.Items.Count @I18n.T("tests")
                                 </button>
                             }
                         </div>
@@ -191,10 +189,6 @@
                                     @I18n.T("Set Nil")
                                 </button>
                                 }
-                                @if (!IsSpecialMode)
-                                {
-                                    <button type="button" class="results-quick-btn" aria-expanded="@showParameterTools" @onclick="() => showParameterTools = !showParameterTools">@(showParameterTools ? "Done editing layout" : "Edit report layout")</button>
-                                }
                                 @if (ShowParameterTools)
                                 {
                                 <button type="button" class="results-quick-btn" @onclick="ClearParameterValues">
@@ -238,6 +232,65 @@
                             </div>
                         }
 
+                        @if (IsPathologyMode && (machineDraft.Notice != null || machineDraft.Runs.Count > 0 || (machineDraft.ExtraParameters?.Count ?? 0) > 0))
+                        {
+                            <div class="results-machine-review">
+                                @if (machineDraft.Notice != null) { <div class="results-machine-notice" role="status">@machineDraft.Notice</div> }
+                                @if (machineDraft.ExtraParameters is { Count: > 0 } extraParams)
+                                {
+                                    <div class="results-machine-extras">
+                                        <div class="results-machine-extras-head">
+                                            <span class="results-machine-extras-title">
+                                                @I18n.T($"Extra parameters from {MachineDeviceName(extraParams[0].Device)} (for this report only):", $"{MachineDeviceName(extraParams[0].Device)} থেকে আসা অতিরিক্ত প্যারামিটার (শুধু এই রিপোর্টের জন্য):")
+                                            </span>
+                                            @if (!isVerified)
+                                            {
+                                                <button type="button" class="btn btn-primary btn-sm results-machine-map-all" disabled="@loadingMachineDraft"
+                                                        @onclick="() => IncludeExtraMachineParametersAsync(extraParams.Select(x => x.IncomingId).ToArray())">
+                                                    + @I18n.T("Map All to This Report", "সবগুলো এই রিপোর্টে যোগ করুন") (@extraParams.Count)
+                                                </button>
+                                            }
+                                        </div>
+                                        <div class="results-machine-extras-chips">
+                                            @foreach (var extra in extraParams)
+                                            {
+                                                <button type="button"
+                                                        class="results-machine-extra-chip"
+                                                        disabled="@(loadingMachineDraft || isVerified)"
+                                                        title="@I18n.T($"Insert {extra.Name} into {extra.Group} group for this report only", $"শুধু এই রিপোর্টের {extra.Group} গ্রুপে {extra.Name} যোগ করুন")"
+                                                        @onclick="() => IncludeExtraMachineParametersAsync([extra.IncomingId])">
+                                                    <span class="extra-plus">+</span>
+                                                    <strong>@extra.Name</strong>
+                                                    <span class="extra-val">@extra.Value@(string.IsNullOrWhiteSpace(extra.Unit) ? "" : $" {extra.Unit}")</span>
+                                                    <span class="extra-grp">@extra.Group</span>
+                                                </button>
+                                            }
+                                        </div>
+                                    </div>
+                                }
+                                @if (machineDraft.Runs.Count > 0)
+                                {
+                                    <div class="results-machine-run-picker">
+                                        <label for="results-machine-run">@I18n.T("Machine run")</label>
+                                        <select id="results-machine-run" class="form-select" @bind="selectedMachineRun" @bind:after="ResetMachineStatusConfirmation">
+                                            <option value="">@I18n.T("Select a run")</option>
+                                            @foreach (var run in machineDraft.Runs)
+                                            {
+                                                <option value="@run.Id">@MachineDeviceName(run.Device) · @run.Barcode · @MachineRunTime(run)</option>
+                                            }
+                                        </select>
+                                    </div>
+                                    @if (SelectedRunNeedsConfirmation)
+                                    {
+                                        <label class="results-machine-confirm">
+                                            <input type="checkbox" @bind="confirmedMachineFinalStatus" />
+                                            <span>@I18n.T("I checked the result on the analyzer and confirm it is ready to use.")</span>
+                                        </label>
+                                    }
+                                    <button type="button" class="btn btn-secondary" disabled="@(loadingMachineDraft || selectedMachineRun == null || (SelectedRunNeedsConfirmation && !confirmedMachineFinalStatus))" @onclick="UseMachineRunAsync">@I18n.T("Use machine run")</button>
+                                }
+                            </div>
+                        }
                         <!-- Clean Parameter / Section Table -->
                         <div id="publish-parameters" tabindex="-1" class="results-param-table-wrap">
                             <table class="data-table">
@@ -245,6 +298,7 @@
                                     <tr>
                                         <th style="width: 34px; text-align:center;">#</th>
                                         <th>@I18n.T(IsImagingMode ? "Section" : "Parameter")</th>
+                                        @if (ShowMachineColumn) { <th class="results-machine-column">@MachineColumnTitle</th> }
                                         <th style="width:@(IsImagingMode ? "430px" : "195px");">@I18n.T(IsImagingMode ? "Findings" : "Result") <span style="color:#dc2626;">*</span></th>
                                         @if (!IsImagingMode)
                                         {
@@ -255,28 +309,91 @@
                                     </tr>
                                 </thead>
                                 <tbody>
+                                    @{
+                                        var resultNumber = 0;
+                                        var activeDiffCheck = IsPathologyMode && activeTestId > 0
+                                            ? LabReportRules.EvaluateDifferentialCount(ServiceName(activeTestId), currentTestResults)
+                                            : null;
+                                        var diffNeedsFix = activeDiffCheck is { Applies: true, IsHundred: false };
+                                    }
                                     @for (var i = 0; i < currentTestResults.Count; i++)
                                     {
                                         var idx = i;
                                         var row = currentTestResults[idx];
+                                        if (IsPathologyMode && IsClinicalCommentRow(row)) continue;
                                         var isHeaderRow = IsGroupHeaderRow(row);
                                         <tr class="@(isHeaderRow ? "results-row-header" : "")">
-                                            <td style="text-align:center; color:#64748b; font-size:11px;">@(idx + 1)</td>
+                                            <td style="text-align:center; color:#64748b; font-size:11px;">@(++resultNumber)</td>
                                             <td>
                                                 @if (ShowParameterTools)
                                                 {
                                                     <InputText class="classic-input" @bind-Value="row.ParameterName" style="font-weight:600; height:28px !important; padding:2px 8px !important;" placeholder="@(isHeaderRow ? "Group Heading" : "Parameter Name")" />
                                                 }
-                                                else { <span class="results-parameter-label">@row.ParameterName</span> }
+                                                else
+                                                {
+                                                    <span class="results-parameter-label">@row.ParameterName</span>
+                                                    @if (!isHeaderRow && row.ID > 0 && row.ParameterID == null && row.MachineSourceResultId != null)
+                                                    {
+                                                        <span class="results-extra-badge">@I18n.T("Report only", "শুধু এই রিপোর্ট")</span>
+                                                        @if (!isVerified)
+                                                        {
+                                                            <button type="button" class="results-extra-remove" disabled="@loadingMachineDraft"
+                                                                    title="@I18n.T("Remove from this report", "এই রিপোর্ট থেকে সরান")"
+                                                                    @onclick="() => RemoveExtraMachineParameterAsync(row)">✕</button>
+                                                        }
+                                                    }
+                                                }
                                             </td>
+                                            @if (ShowMachineColumn)
+                                            {
+                                                <td class="results-machine-value">
+                                                    @if (!isHeaderRow && row.MachineValue != null)
+                                                    {
+                                                        <span>@OriginalMachineValue(row)</span>
+                                                        @if (row.MachineSourceResult is { } source && !string.IsNullOrWhiteSpace(source.Unit) && source.Unit != row.Unit)
+                                                        { <small>@source.Unit</small> }
+                                                    }
+                                                </td>
+                                            }
                                             @if (isHeaderRow)
                                             {
+                                                var isDiffHeading = activeDiffCheck is { Applies: true } && row.ParameterName.Contains("Differential", StringComparison.OrdinalIgnoreCase);
                                                 <td colspan="3" style="color:#64748b; font-size:11px; font-style:italic; padding-left:10px;">
-                                                    @I18n.T("Group Heading")
+                                                    @if (isDiffHeading && activeDiffCheck != null)
+                                                    {
+                                                        <div class="results-diff-heading-bar">
+                                                            <span>@I18n.T("Group Heading")</span>
+                                                            @if (activeDiffCheck.IsHundred)
+                                                            {
+                                                                <span class="results-diff-status-pill is-ok">&#10003; @I18n.T("Total"): 100%</span>
+                                                            }
+                                                            else
+                                                            {
+                                                                <span class="results-diff-status-pill is-error">⚠ @I18n.T("Total"): @FormatDiffNumber(activeDiffCheck.Total)% (@I18n.T("Must be 100%"))</span>
+                                                                @if (activeDiffCheck.SplitNeutrophil is { } sn && activeDiffCheck.SplitLymphocyte is { } sl && activeDiffCheck.NeutrophilRow != null && activeDiffCheck.LymphocyteRow != null)
+                                                                {
+                                                                    <button type="button" class="results-diff-suggest-btn is-split"
+                                                                            @onclick="() => ApplySplitDifferentialSuggestion(activeDiffCheck)">
+                                                                        @I18n.T("Accept 100% Split"): N @FormatDiffNumber(sn)%, L @FormatDiffNumber(sl)%
+                                                                    </button>
+                                                                }
+                                                            }
+                                                        </div>
+                                                    }
+                                                    else
+                                                    {
+                                                        @I18n.T("Group Heading")
+                                                    }
                                                 </td>
                                             }
                                             else
                                             {
+                                                var isDiffRowMismatch = diffNeedsFix && activeDiffCheck!.Items.Any(x => ReferenceEquals(x.Row, row));
+                                                var rowSuggestedVal = diffNeedsFix
+                                                    ? (ReferenceEquals(row, activeDiffCheck!.NeutrophilRow) ? activeDiffCheck.SuggestedNeutrophil
+                                                       : ReferenceEquals(row, activeDiffCheck.LymphocyteRow) ? activeDiffCheck.SuggestedLymphocyte
+                                                       : null)
+                                                    : null;
                                                 <td>
                                                     @if (IsImagingMode)
                                                     {
@@ -285,17 +402,27 @@
                                                     else
                                                     {
                                                         <input type="text"
-                                                               class="classic-input bold-number"
+                                                               class="classic-input bold-number @(isDiffRowMismatch ? "results-diff-mismatch-input" : "")"
                                                                value="@row.ResultValue"
                                                                @oninput="(e) => OnResultValueInput(row, e.Value?.ToString())"
-                                                               style="height:28px !important; padding:2px 8px !important;@(row.IsEditedFromMachine ? " border-color:#d97706 !important; background:#fffbeb !important;" : "")"
-                                                               title="@(row.IsEditedFromMachine ? I18n.T("Edited — the report prints this value. The machine value is kept.") : null)"
+                                                               style="height:28px !important; padding:2px 8px !important;@(!isDiffRowMismatch && row.IsEditedFromMachine ? " border-color:#d97706 !important; background:#fffbeb !important;" : "")"
+                                                               title="@(isDiffRowMismatch ? $"Differential Leucocyte Count is now {FormatDiffNumber(activeDiffCheck!.Total)}% — must equal 100%." : row.IsEditedFromMachine ? I18n.T("Edited — the report prints this value. The machine value is kept.") : null)"
                                                                placeholder="@I18n.T("Enter result")" />
-                                                        @if (row.IsEditedFromMachine)
+                                                        @if (row.IsEditedFromMachine || rowSuggestedVal.HasValue)
                                                         {
-                                                            <div class="results-machine-original" style="display:flex; align-items:center; gap:6px; margin-top:3px; font-size:10.5px; color:#92400e;">
-                                                                <span>@I18n.T("Machine"): <b>@row.MachineValue</b></span>
-                                                                <button type="button" class="tickets-icon-action" style="height:20px; padding:0 6px; font-size:10.5px;" @onclick="() => RestoreMachineValue(row)" title="@I18n.T("Restore the machine value")">@I18n.T("Restore")</button>
+                                                            <div class="results-machine-original" style="display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:3px; font-size:10.5px; color:#92400e;">
+                                                                @if (row.IsEditedFromMachine)
+                                                                {
+                                                                    <button type="button" class="tickets-icon-action" style="height:20px; padding:0 6px; font-size:10.5px;" @onclick="() => RestoreMachineValue(row)" title="@I18n.T("Restore the machine value")">@I18n.T("Restore")</button>
+                                                                }
+                                                                @if (rowSuggestedVal is { } sv)
+                                                                {
+                                                                    <button type="button" class="results-diff-suggest-btn"
+                                                                            title="@I18n.T("Click to accept suggested value so Differential Count equals 100%")"
+                                                                            @onclick="() => ApplyDifferentialSuggestion(row, sv)">
+                                                                        @I18n.T("Suggested"): <strong>@FormatDiffNumber(sv)%</strong> (@FormatSignedDelta(activeDiffCheck!.Delta)) · @I18n.T("Accept")
+                                                                    </button>
+                                                                }
                                                             </div>
                                                         }
                                                     }
@@ -327,6 +454,26 @@
                                 </tbody>
                             </table>
                         </div>
+
+                        @if (IsPathologyMode)
+                        {
+                            var comments = currentTestResults.Where(IsClinicalCommentRow).ToList();
+                            <div class="results-clinical-comment">
+                                @for (var i = 0; i < Math.Max(1, comments.Count); i++)
+                                {
+                                    var comment = comments.ElementAtOrDefault(i);
+                                    var fieldId = $"clinical-comment-{i}";
+                                    <label for="@fieldId">
+                                        @(comments.Count > 1 ? comment!.ParameterName.Trim() : I18n.T("Clinical Comment", "ক্লিনিক্যাল মন্তব্য"))
+                                    </label>
+                                    <textarea id="@fieldId" rows="2" maxlength="4000"
+                                              placeholder="@I18n.T("Enter a clinical comment for this test", "এই পরীক্ষার ক্লিনিক্যাল মন্তব্য লিখুন")"
+                                              disabled="@(loadingMachineDraft || isAutoSaving || !CanEditClinicalComment)"
+                                              @bind:get="@(comment?.ResultValue ?? string.Empty)"
+                                              @bind:set="value => SetClinicalComment(comment, value ?? string.Empty)" @bind:event="oninput"></textarea>
+                                }
+                            </div>
+                        }
 
                         <!-- Unified Compact Method Note & Signatories Card -->
                         <div class="results-signoff-panel" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; display:flex; flex-direction:column; gap:8px;">
@@ -451,15 +598,23 @@
                     <div class="results-autosave-state" role="status">
                         @if (isAutoSaving)
                         {
-                            <span>@I18n.T("Saving draft...")</span>
+                            <span>@I18n.T("Saving...")</span>
+                        }
+                        else if (HasUnsavedChanges)
+                        {
+                            <span style="color:#b45309;font-weight:700;">● @I18n.T("Unsaved changes")</span>
                         }
                         else if (lastDraftSavedAt.HasValue)
                         {
                             <span>&#10003; @I18n.T("Saved") · @lastDraftSavedAt.Value.ToString("hh:mm tt")</span>
                         }
+                        else if (isVerified)
+                        {
+                            <span style="color:#047857;font-weight:700;">&#10003; @I18n.T("Published")</span>
+                        }
                         else
                         {
-                            <span title="@I18n.T("Changes save when switching tests or closing")">@I18n.T("Draft autosave")</span>
+                            <span>@I18n.T("Draft")</span>
                         }
                     </div>
 
@@ -471,10 +626,17 @@
                         }
                     </div>
                     <div style="display:flex; align-items:center; gap:6px;">
-                        <button class="btn btn-secondary tickets-btn" type="button" @onclick="CloseResultEntryAsync">
+                        @if (ShowMachineColumn && ActiveTestHasAnalyzerValues)
+                        {
+                            <button class="btn btn-secondary tickets-btn" type="button" @onclick="PrintMachineCopyAsync">@I18n.T("Print Machine Copy")</button>
+                        }
+                        <button class="btn btn-secondary tickets-btn" type="button" @onclick="CloseResultEntryAsync" disabled="@isAutoSaving">
                             @I18n.T("Close")
                         </button>
-                        <button class="btn btn-primary tickets-btn" type="button" @onclick="PublishAsync" disabled="@isAutoSaving">
+                        <button class="btn btn-secondary tickets-btn" type="button" @onclick="SaveDraftAsync" disabled="@(isAutoSaving || loadingMachineDraft)">
+                            @I18n.T("Save Draft")
+                        </button>
+                        <button class="btn btn-primary tickets-btn" type="button" @onclick="PublishAsync" disabled="@(isAutoSaving || loadingMachineDraft)">
                             @I18n.T("Publish")
                         </button>
                     </div>
@@ -521,24 +683,14 @@
                                 @I18n.T("Today")
                             </button>
                             <button type="button" class="results-date-preset-btn @(queueDatePreset == "custom" ? "active" : "")"
-                                    aria-pressed="@(queueDatePreset == "custom")" @onclick='() => SetQueueDatePresetAsync("custom")'>
-                                @I18n.T("Custom date")
+                                    aria-pressed="@(queueDatePreset == "custom")"
+                                    title="@I18n.T("Select custom date range")"
+                                    @onclick="OpenCustomDateModal">
+                                @CustomDateButtonLabel
                             </button>
                         </div>
                     }
-                    @if (!IsImagingMode && !IsSpecialMode && queueDatePreset == "custom")
-                    {
-                        <div class="results-custom-date-range" aria-label="@I18n.T("Custom date range")">
-                            <span>@I18n.T("From")</span>
-                            <input type="date" class="classic-input" value="@(queueDateFrom?.ToString("yyyy-MM-dd") ?? "")"
-                                   @onchange="e => OnQueueDateRangeChangedAsync(e, true)" title="@I18n.T("From date")" />
-                            <span>@I18n.T("To")</span>
-                            <input type="date" class="classic-input" value="@(queueDateTo?.ToString("yyyy-MM-dd") ?? "")"
-                                   @onchange="e => OnQueueDateRangeChangedAsync(e, false)" title="@I18n.T("To date")" />
-                        </div>
-                        <button type="button" class="tickets-icon-action" @onclick="ClearQueueDateAsync" title="@I18n.T("Clear date range")" aria-label="@I18n.T("Clear date range")">&times;</button>
-                    }
-                    else if (IsImagingMode || IsSpecialMode)
+                    @if (IsImagingMode || IsSpecialMode)
                     {
                         <input type="date" class="classic-input" style="height:24px !important; font-size:10.5px; padding:1px 6px !important; width:118px !important;" value="@(queueDateFilter?.ToString("yyyy-MM-dd") ?? "")" @onchange="OnQueueDateChangedAsync" title="@I18n.T("Filter by date")" />
                         @if (queueDateFilter.HasValue)
@@ -608,9 +760,16 @@
                             @foreach (var o in filteredQueueOrders)
                             {
                                 <tr @key="o.ID" class="@(selectedMemo?.ID == o.ID ? "is-selected" : "")">
-                                    <td><strong>#@o.ID</strong></td>
+                                    <td><strong>B@(o.ID.ToString("D8"))</strong></td>
                                     <td><strong>@o.PatientName</strong><small>PID: @(o.PatientID ?? "Walk-in") · @o.Age / @o.Sex</small></td>
-                                    <td>@o.TransDate.ToString("dd MMM yyyy")<small>@o.TransDate.ToString("hh:mm tt")</small></td>
+                                    <td>
+                                        <dl class="results-order-dates">
+                                            <dt>@I18n.T("Bill On", "বিলের সময়")</dt><dd>@o.TransDate.ToString("dd/MM/yyyy hh:mm tt")</dd>
+                                            <dt>@I18n.T("Collected On", "নমুনা সংগ্রহ")</dt><dd>@(o.CollectedAt?.ToString("dd/MM/yyyy hh:mm tt") ?? "—")</dd>
+                                            <dt>@I18n.T("Received On", "নমুনা গ্রহণ")</dt><dd>@(o.ReceivedAt?.ToString("dd/MM/yyyy hh:mm tt") ?? "—")</dd>
+                                            <dt>@I18n.T("Report Delivery", "রিপোর্ট প্রকাশ")</dt><dd>@(o.DeliveredAt?.ToString("dd/MM/yyyy hh:mm tt") ?? I18n.T("Pending", "অপেক্ষমাণ"))</dd>
+                                        </dl>
+                                    </td>
                                     <td><details class="results-test-summary"><summary>@(o.TestNames.FirstOrDefault() ?? "Tests")@(o.TestNames.Count > 1 ? $" + {o.TestNames.Count - 1} tests" : "")</summary><ul>@foreach (var name in o.TestNames) { <li>@name</li> }</ul></details></td>
                                     <td>
                                         <span class="lab-result-status @(o.OverallStatus == "Verified" ? "is-imported" : o.OverallStatus == "AwaitingReceipt" ? "is-awaiting-receipt" : "is-pending")">
@@ -630,7 +789,13 @@
                                         }
                                         else
                                         {
-                                            <button type="button" class="btn btn-secondary" @onclick="() => SelectOrder(o.ID)">@I18n.T("Open results")</button>
+                                            <button type="button" class="btn btn-secondary results-open-btn" disabled="@loadingMachineDraft" @onclick="() => SelectOrder(o.ID)">
+                                                @I18n.T("Open results")
+                                                @if (billsWithMachineResults.Contains(o.ID))
+                                                {
+                                                    <span class="results-machine-arrival" role="img" aria-label="Machine results received" title="Machine results received"></span>
+                                                }
+                                            </button>
                                         }
                                         @if (o.OverallStatus == "Verified") { <button type="button" class="btn btn-primary" disabled="@openingPreview" @onclick="() => OpenPublishedPreviewAsync(o.ID)">Preview / Print</button> }
                                     </div></td>
@@ -703,22 +868,201 @@
     </div>
 </div>
 
-@if (showMachineReportPreview && selectedMemo != null)
+@if (showDiffCountWarningModal && pendingDiffCheck != null)
 {
-    <div class="tickets-modal-backdrop">
-        <div class="tickets-modal" style="max-width:900px;width:96%;max-height:94dvh;">
-            <div class="tickets-modal-head no-print">
-                <h3>👁️ @I18n.T("Report Print Preview") — #D@(selectedMemo.ID)</h3>
-                <div class="d-flex gap-2">
-                    <label style="display:inline-flex;align-items:center;gap:5px;margin:0;font-size:11.5px;white-space:nowrap"><input type="checkbox" @bind="usePreprintedPad" />@I18n.T("Pre-printed Pad")</label>
-                    <LabPadHeaderGap Enabled="usePreprintedPad" GapChanged="gap => padHeaderGapCm = gap" />
-                    <LabPadHeaderGap Enabled="usePreprintedPad" Footer="true" GapChanged="gap => padFooterGapCm = gap" />
-                    <button type="button" class="btn btn-secondary" @onclick="() => showMachineReportPreview = false">@I18n.T("Close")</button>
-                    <button type="button" class="btn btn-primary" @onclick="PrintMachineReportAsync">@I18n.T("Print")</button>
+    var diffTotalText = FormatDiffNumber(pendingDiffCheck.Total);
+    var delta = FormatDiffNumber(Math.Abs(100m - pendingDiffCheck.Total));
+    var deltaLabel = pendingDiffCheck.Total < 100m
+        ? I18n.T($"Short by {delta}% — total must be 100% before publishing.", $"{delta}% কম আছে — পাবলিশ করতে মোট ১০০% হতেই হবে।")
+        : I18n.T($"Exceeds by {delta}% — total must be 100% before publishing.", $"{delta}% বেশি আছে — পাবলিশ করতে মোট ১০০% হতেই হবে।");
+    <div class="tickets-modal-backdrop results-diff-warning-backdrop" @onclick="CloseDiffWarningModal">
+        <div class="tickets-modal results-diff-warning-modal" role="alertdialog" aria-modal="true" aria-labelledby="diff-warning-title" @onclick:stopPropagation="true">
+            <div class="tickets-modal-head results-diff-warning-head">
+                <div class="results-diff-warning-title-row">
+                    <span class="results-diff-warning-icon" aria-hidden="true">⚠</span>
+                    <h3 id="diff-warning-title">@I18n.T("Differential Leucocyte Count Warning")</h3>
+                </div>
+                <button type="button" class="tickets-modal-close" @onclick="CloseDiffWarningModal" aria-label="@I18n.T("Close")">✕</button>
+            </div>
+            <div class="tickets-modal-body results-diff-warning-body">
+                <div class="results-diff-warning-banner">
+                    <strong>Differential Leucocyte Count is now @(diffTotalText)% — make sure it's 100%.</strong>
+                    <small>@deltaLabel</small>
+                </div>
+                <div class="results-diff-breakdown">
+                    @foreach (var item in pendingDiffCheck.Items)
+                    {
+                        <div class="results-diff-breakdown-row">
+                            <span>@item.Name</span>
+                            <strong>@(string.IsNullOrWhiteSpace(item.RawValue) ? "—" : $"{item.RawValue}%")</strong>
+                        </div>
+                    }
+                    <div class="results-diff-breakdown-row is-total">
+                        <span>@I18n.T("Total")</span>
+                        <strong>@(diffTotalText)%</strong>
+                    </div>
+                </div>
+                @if (pendingDiffCheck.SuggestedNeutrophil.HasValue || pendingDiffCheck.SuggestedLymphocyte.HasValue || (pendingDiffCheck.SplitNeutrophil.HasValue && pendingDiffCheck.SplitLymphocyte.HasValue))
+                {
+                    <div class="results-diff-modal-suggestions">
+                        <span class="results-diff-modal-suggestions-label">@I18n.T("Quick accept to match 100%:")</span>
+                        <div class="results-diff-modal-suggestions-actions">
+                            @if (pendingDiffCheck.SplitNeutrophil is { } sn && pendingDiffCheck.SplitLymphocyte is { } sl && pendingDiffCheck.NeutrophilRow != null && pendingDiffCheck.LymphocyteRow != null)
+                            {
+                                <button type="button" class="results-diff-suggest-btn is-split" @onclick="() => AcceptModalDiffFix(() => ApplySplitDifferentialSuggestion(pendingDiffCheck))">
+                                    @I18n.T("Neutrophil") @FormatDiffNumber(sn)% &amp; @I18n.T("Lymphocyte") @FormatDiffNumber(sl)%
+                                </button>
+                            }
+                            @if (pendingDiffCheck.SuggestedNeutrophil is { } sNeut && pendingDiffCheck.NeutrophilRow != null)
+                            {
+                                <button type="button" class="results-diff-suggest-btn" @onclick="() => AcceptModalDiffFix(() => ApplyDifferentialSuggestion(pendingDiffCheck.NeutrophilRow, sNeut))">
+                                    @I18n.T("Neutrophil") → @FormatDiffNumber(sNeut)%
+                                </button>
+                            }
+                            @if (pendingDiffCheck.SuggestedLymphocyte is { } sLymph && pendingDiffCheck.LymphocyteRow != null)
+                            {
+                                <button type="button" class="results-diff-suggest-btn" @onclick="() => AcceptModalDiffFix(() => ApplyDifferentialSuggestion(pendingDiffCheck.LymphocyteRow, sLymph))">
+                                    @I18n.T("Lymphocyte") → @FormatDiffNumber(sLymph)%
+                                </button>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+            <div class="results-diff-warning-footer">
+                <button type="button" class="btn btn-primary btn-sm" @onclick="CloseDiffWarningModal">@I18n.T("OK, Go Back & Fix")</button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (showCustomDateModal)
+{
+    <div class="tickets-modal-backdrop" @onclick="() => showCustomDateModal = false">
+        <div class="tickets-modal results-custom-date-modal" role="dialog" aria-modal="true" aria-labelledby="custom-date-modal-title" @onclick:stopPropagation="true">
+            <div class="tickets-modal-head">
+                <h3 id="custom-date-modal-title">@I18n.T("Custom Date Range")</h3>
+                <button type="button" class="tickets-modal-close" @onclick="() => showCustomDateModal = false" aria-label="@I18n.T("Close")">✕</button>
+            </div>
+            <div class="tickets-modal-body results-custom-date-body">
+                <div class="results-custom-date-presets" role="group" aria-label="@I18n.T("Quick ranges")">
+                    <button type="button" class="results-date-chip" @onclick='() => SelectQuickCustomRange("yesterday")'>@I18n.T("Yesterday")</button>
+                    <button type="button" class="results-date-chip" @onclick='() => SelectQuickCustomRange("last7")'>@I18n.T("Last 7 days")</button>
+                    <button type="button" class="results-date-chip" @onclick='() => SelectQuickCustomRange("last30")'>@I18n.T("Last 30 days")</button>
+                    <button type="button" class="results-date-chip" @onclick='() => SelectQuickCustomRange("month")'>@I18n.T("This month")</button>
+                </div>
+                <div class="results-custom-date-grid">
+                    <label class="results-custom-date-field">
+                        <span>@I18n.T("From Date")</span>
+                        <input type="date" class="classic-input"
+                               value="@(draftQueueDateFrom?.ToString("yyyy-MM-dd") ?? "")"
+                               @onchange="e => OnDraftQueueDateChanged(e, true)" />
+                    </label>
+                    <label class="results-custom-date-field">
+                        <span>@I18n.T("To Date")</span>
+                        <input type="date" class="classic-input"
+                               value="@(draftQueueDateTo?.ToString("yyyy-MM-dd") ?? "")"
+                               @onchange="e => OnDraftQueueDateChanged(e, false)" />
+                    </label>
                 </div>
             </div>
-            <div class="tickets-modal-body" style="overflow:auto;background:#f1f5f9;padding:16px;">
-                <LabDepartmentReports @key="(selectedMemo.ID, activeTestId)" PreviewBillId="selectedMemo.ID" PreviewServiceIds="new[] { activeTestId }" Embedded="true" FinalPreview="true" UsePreprintedPad="usePreprintedPad" PadHeaderGapCm="padHeaderGapCm" PadFooterGapCm="padFooterGapCm" TechnologistName="@GetTechnicianName()" MethodNote="@analyzerMethodNote" @ref="machineReportPreview" />
+            <div class="results-custom-date-footer">
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="ResetCustomDateModalAsync">@I18n.T("All dates")</button>
+                <div class="results-custom-date-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => showCustomDateModal = false">@I18n.T("Cancel")</button>
+                    <button type="button" class="btn btn-primary btn-sm" @onclick="ApplyCustomDateRangeAsync" disabled="@(!draftQueueDateFrom.HasValue && !draftQueueDateTo.HasValue)">@I18n.T("Apply")</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@if (showResultEntryModal && selectedMemo != null && ShowMachineColumn && ActiveTestHasAnalyzerValues)
+{
+    <div hidden>
+        <LabMachineCopy
+            Bill="selectedMemo"
+            TestName="@ServiceName(activeTestId)"
+            Results="currentTestResults"
+            Training="machineCopyTraining"
+            DepartmentTitle="@GetReportCategoryTitleForTest(activeTestId)"
+            HospitalAddress="@GetFormattedHospitalAddress()"
+            SpecimenType="@currentSampleType"
+            SampleCollectedAt="@GetSampleCollectionTime()"
+            SampleReceivedAt="@GetSampleReceiveTime()"
+            ReferredBy="@DoctorFormatted(selectedMemo.DoctorID)"
+            MethodNote="@analyzerMethodNote"
+            UsePreprintedPad="usePreprintedPad"
+            PadHeaderGapCm="padHeaderGapCm"
+            PadFooterGapCm="padFooterGapCm"
+            PrintedBy="@currentUserDisplayName" />
+    </div>
+}
+
+@if (showMachineReportPreview && selectedMemo != null)
+{
+    var verifiedIds = VerifiedOrderTestIds;
+    var previewIds = machinePreviewServiceIds.Length > 0 ? machinePreviewServiceIds : [activeTestId];
+    var showingAllVerified = verifiedIds.Count > 1 && previewIds.Length == verifiedIds.Count && verifiedIds.All(previewIds.Contains);
+    <div class="tickets-modal-backdrop" @onclick="() => showMachineReportPreview = false">
+        <div class="tickets-modal report-preview-modal" @onclick:stopPropagation="true">
+            <div class="report-preview-head no-print">
+                <div class="report-preview-top">
+                    <div class="report-preview-title-group">
+                        <h3>@I18n.T("Report Print Preview")</h3>
+                        <span class="report-preview-bill-badge">B@(selectedMemo.ID.ToString("D8"))</span>
+                        <span class="report-preview-patient">@selectedMemo.PatientName</span>
+                    </div>
+                    <div class="report-preview-actions">
+                        <label class="report-preview-pad-toggle">
+                            <input type="checkbox" @bind="usePreprintedPad" />
+                            <span>@I18n.T("Pre-printed Pad")</span>
+                        </label>
+                        <button type="button" class="btn btn-primary btn-sm report-preview-action-btn" @onclick="PrintMachineReportAsync">@I18n.T("Print")</button>
+                        <button type="button" class="btn btn-secondary btn-sm report-preview-action-btn" @onclick="() => showMachineReportPreview = false">@I18n.T("Close")</button>
+                    </div>
+                </div>
+                @if (usePreprintedPad)
+                {
+                    <div class="report-preview-pad-bar">
+                        <LabPadHeaderGap Enabled="usePreprintedPad" GapChanged="gap => padHeaderGapCm = gap" />
+                        <LabPadHeaderGap Enabled="usePreprintedPad" Footer="true" GapChanged="gap => padFooterGapCm = gap" />
+                    </div>
+                }
+                @if (verifiedIds.Count > 1)
+                {
+                    <div class="report-preview-tests-bar" role="tablist" aria-label="@I18n.T("Tests in report")">
+                        <button type="button"
+                                class="report-preview-tab @(showingAllVerified ? "is-active" : "")"
+                                aria-selected="@showingAllVerified"
+                                @onclick="() => machinePreviewServiceIds = verifiedIds.ToArray()">
+                            @I18n.T("All Tests") <span class="report-preview-tab-count">@verifiedIds.Count</span>
+                        </button>
+                        @foreach (var tid in verifiedIds)
+                        {
+                            var isSingleSelected = previewIds.Length == 1 && previewIds[0] == tid;
+                            <button type="button"
+                                    class="report-preview-tab @(isSingleSelected ? "is-active" : "")"
+                                    aria-selected="@isSingleSelected"
+                                    @onclick="() => machinePreviewServiceIds = [tid]">
+                                @ServiceName(tid)
+                            </button>
+                        }
+                    </div>
+                }
+            </div>
+            <div class="tickets-modal-body report-preview-body">
+                <LabDepartmentReports @key="@($"{selectedMemo.ID}:{string.Join(',', previewIds)}")"
+                                      PreviewBillId="selectedMemo.ID"
+                                      PreviewServiceIds="previewIds"
+                                      Embedded="true"
+                                      FinalPreview="true"
+                                      UsePreprintedPad="usePreprintedPad"
+                                      PadHeaderGapCm="padHeaderGapCm"
+                                      PadFooterGapCm="padFooterGapCm"
+                                      TechnologistName="@GetTechnicianName()"
+                                      MethodNote="@(previewIds.Length == 1 ? analyzerMethodNote : null)"
+                                      @ref="machineReportPreview" />
             </div>
         </div>
     </div>
@@ -729,42 +1073,56 @@
     <div class="@(showReportPreview ? "tickets-modal-backdrop" : "")"
          style="@(showReportPreview ? "" : "position:fixed; left:-10000px; top:0; width:840px; pointer-events:none; z-index:-1; opacity:0;")"
          @onclick="() => { if (showReportPreview) showReportPreview = false; }">
-        <div class="@(showReportPreview ? "tickets-modal" : "")"
-             style="@(showReportPreview ? "max-width:900px; width:96%; max-height:94dvh;" : "")"
+        <div class="@(showReportPreview ? "tickets-modal report-preview-modal" : "")"
              @onclick:stopPropagation="true">
             @if (showReportPreview)
             {
-                <div class="tickets-modal-head no-print" style="flex-wrap:wrap; gap:8px;">
-                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                        <h3 style="margin:0;">👁️ @I18n.T("Report Print Preview") — #D@(selectedMemo.ID)</h3>
-                        <button type="button" class="btn btn-sm @(printMode == "active" ? "btn-primary active" : "btn-secondary")" style="font-size:11px; padding:3px 9px;" @onclick='() => printMode = "active"'>
-                            @I18n.T("Active Test") (@ServiceName(activeTestId))
-                        </button>
-                        @if (orderItems.Count > 1)
-                        {
-                            <button type="button" class="btn btn-sm @(printMode == "all" ? "btn-primary active" : "btn-secondary")" style="font-size:11px; padding:3px 9px;" @onclick='() => printMode = "all"'>
-                                📑 @I18n.T("All Tests") (@orderItems.Count)
+                <div class="report-preview-head no-print">
+                    <div class="report-preview-top">
+                        <div class="report-preview-title-group">
+                            <h3>@I18n.T("Report Print Preview")</h3>
+                            <span class="report-preview-bill-badge">B@(selectedMemo.ID.ToString("D8"))</span>
+                            <span class="report-preview-patient">@selectedMemo.PatientName</span>
+                        </div>
+                        <div class="report-preview-actions">
+                            <label class="report-preview-pad-toggle">
+                                <input type="checkbox" @bind="usePreprintedPad" />
+                                <span>@I18n.T("Pre-printed Pad")</span>
+                            </label>
+                            <button type="button" class="btn btn-primary btn-sm report-preview-action-btn" @onclick="PrintAsync">@I18n.T("Print")</button>
+                            <button type="button" class="btn btn-secondary btn-sm report-preview-action-btn" @onclick="() => showReportPreview = false">@I18n.T("Close")</button>
+                        </div>
+                    </div>
+                    @if (usePreprintedPad)
+                    {
+                        <div class="report-preview-pad-bar">
+                            <LabPadHeaderGap Enabled="usePreprintedPad" GapChanged="gap => padHeaderGapCm = gap" />
+                            <LabPadHeaderGap Enabled="usePreprintedPad" Footer="true" GapChanged="gap => padFooterGapCm = gap" />
+                        </div>
+                    }
+                    @if (orderItems.Count > 1)
+                    {
+                        <div class="report-preview-tests-bar" role="tablist" aria-label="@I18n.T("Tests in report")">
+                            <button type="button"
+                                    class="report-preview-tab @(printMode == "all" ? "is-active" : "")"
+                                    aria-selected="@(printMode == "all")"
+                                    @onclick='() => printMode = "all"'>
+                                @I18n.T("All Tests") <span class="report-preview-tab-count">@orderItems.Count</span>
                             </button>
-                        }
-                    </div>
-                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                        <label style="display:inline-flex !important; flex-direction:row !important; align-items:center !important; gap:5px; margin:0; font-size:11.5px; font-weight:700; color:#334155; cursor:pointer; width:auto !important; white-space:nowrap;">
-                            <input type="checkbox" @bind="usePreprintedPad" style="width:14px !important; height:14px !important; min-height:0 !important; margin:0 !important;" />
-                            <span>@I18n.T("Pre-printed Pad")</span>
-                        </label>
-                        <LabPadHeaderGap Enabled="usePreprintedPad" GapChanged="gap => padHeaderGapCm = gap" />
-                        <LabPadHeaderGap Enabled="usePreprintedPad" Footer="true" GapChanged="gap => padFooterGapCm = gap" />
-                        <button type="button" class="btn btn-primary tickets-btn" style="height:28px; padding:0 12px; font-size:11.5px;" @onclick="PrintAsync">
-                            🖨️ @I18n.T("Print")
-                        </button>
-                        <button type="button" class="tickets-modal-close" @onclick="() => showReportPreview = false" title="@I18n.T("Close Preview")">✕</button>
-                    </div>
+                            <button type="button"
+                                    class="report-preview-tab @(printMode == "active" ? "is-active" : "")"
+                                    aria-selected="@(printMode == "active")"
+                                    @onclick='() => printMode = "active"'>
+                                @ServiceName(activeTestId)
+                            </button>
+                        </div>
+                    }
                 </div>
             }
 
-            <div class="@(showReportPreview ? "tickets-modal-body" : "")" style="@(showReportPreview ? "background:#f1f5f9; padding:16px;" : "")">
+            <div class="@(showReportPreview ? "tickets-modal-body report-preview-body" : "")">
                 <!-- Official Clinical Laboratory & Written Radiology Report Sheet -->
-                <div id="lab-report-print" class="print-sheet print-document">
+                <div id="lab-report-print" class="print-sheet print-document" data-hide-developer-footer>
                     <div class="delta-report-sheet @(usePreprintedPad ? "delta-pad-mode" : "")" style="@LabPrintPreferences.CssValue(padHeaderGapCm, padFooterGapCm)">
                         @{
                             var reportGroups = GetReportCategoryGroups();
@@ -772,6 +1130,7 @@
                         @for (var gIdx = 0; gIdx < reportGroups.Count; gIdx++)
                         {
                             var grp = reportGroups[gIdx];
+                            var comments = new List<(string? Test, string Text)>();
                             <div class="delta-category-section @(gIdx > 0 ? "delta-page-break-before" : "")">
                                 <table class="delta-paged-report @(!IsImagingMode ? "delta-results-table" : "")" role="presentation">
                                     <thead class="delta-repeat-header">
@@ -803,8 +1162,8 @@
 
                                 <!-- Barcodes & Department Title Row -->
                                 <div class="delta-barcodes-strip">
-                                    <div class="delta-barcode-left" title="Invoice Barcode: *D@selectedMemo.ID*">
-                                        @((MarkupString)BarcodeQr.GenerateBarcodeSvg($"D{selectedMemo.ID}", 22, true))
+                                    <div class="delta-barcode-left" title="Invoice Barcode: *B@(selectedMemo.ID.ToString("D8"))*">
+                                        @((MarkupString)BarcodeQr.GenerateBarcodeSvg($"B{selectedMemo.ID:D8}", 22, true))
                                     </div>
                                     <div class="delta-report-title-wrap">
                                         <h2 class="delta-report-title">@grp.CategoryTitle</h2>
@@ -815,101 +1174,44 @@
                                 </div>
 
                                 <!-- Clean Non-Wrapping Patient Demographics Box -->
-                                <div class="delta-patient-box">
-                                    <div class="delta-patient-grid-3">
-                                        <div class="delta-cell">
-                                            <span class="delta-lbl">Invoice No</span>
-                                            <span class="delta-sep">:</span>
-                                            <strong class="delta-val">D@(selectedMemo.ID)</strong>
-                                        </div>
-                                        <div class="delta-cell">
-                                            <span class="delta-lbl">Patient ID (PID)</span>
-                                            <span class="delta-sep">:</span>
-                                            <strong class="delta-val">@(string.IsNullOrWhiteSpace(selectedMemo.PatientID) ? "Walk-in" : selectedMemo.PatientID)</strong>
-                                        </div>
-                                        <div class="delta-cell">
-                                            <span class="delta-lbl">Invoice Date</span>
-                                            <span class="delta-sep">:</span>
-                                            <strong class="delta-val" style="white-space:nowrap;">@selectedMemo.TransDate.ToString("dd/MM/yyyy hh:mm tt")</strong>
-                                        </div>
-                                    </div>
-
-                                    <div class="delta-patient-grid-3" style="margin-top: 4px;">
-                                        <div class="delta-cell span-2">
-                                            <span class="delta-lbl">Patient Name</span>
-                                            <span class="delta-sep">:</span>
-                                            <strong class="delta-val delta-pt-name">@selectedMemo.PatientName.ToUpperInvariant()</strong>
-                                        </div>
-                                        <div class="delta-cell">
-                                            <span class="delta-lbl">Age / Sex</span>
-                                            <span class="delta-sep">:</span>
-                                            <strong class="delta-val" style="white-space:nowrap;">@selectedMemo.Age / @selectedMemo.Sex</strong>
-                                        </div>
-                                    </div>
-
-                                    <div class="delta-patient-grid-3" style="margin-top: 4px;">
-                                        <div class="delta-cell">
-                                            <span class="delta-lbl">Contact No</span>
-                                            <span class="delta-sep">:</span>
-                                            <strong class="delta-val">@(string.IsNullOrWhiteSpace(selectedMemo.Contact) ? "—" : selectedMemo.Contact)</strong>
-                                        </div>
-                                        <div class="delta-cell">
-                                            <span class="delta-lbl">@(IsImagingMode ? "Modality" : "Specimen")</span>
-                                            <span class="delta-sep">:</span>
-                                            <strong class="delta-val">@(IsImagingMode ? GetImagingModality(ServiceName(activeTestId)) : (string.IsNullOrWhiteSpace(currentSampleType) ? "BLOOD" : currentSampleType.ToUpperInvariant()))</strong>
-                                        </div>
-                                        <div class="delta-cell">
-                                            <span class="delta-lbl">Report Date</span>
-                                            <span class="delta-sep">:</span>
-                                            <strong class="delta-val" style="white-space:nowrap;">@DateTime.Now.ToString("dd/MM/yyyy")</strong>
-                                        </div>
-                                    </div>
-
+                                <div class="delta-patient-box delta-patient-summary">
+                                    <div class="delta-cell"><span class="delta-lbl">Bill No</span><span class="delta-sep">:</span><strong class="delta-val">B@(selectedMemo.ID.ToString("D8"))</strong></div>
+                                    <div class="delta-cell"><span class="delta-lbl">Patient ID</span><span class="delta-sep">:</span><strong class="delta-val">@(string.IsNullOrWhiteSpace(selectedMemo.PatientID) ? "Walk-in" : selectedMemo.PatientID)</strong></div>
+                                    <div class="delta-cell delta-summary-date"><span class="delta-lbl">Bill On</span><span class="delta-sep">:</span><span class="delta-val">@selectedMemo.TransDate.ToString("dd/MM/yyyy hh:mm tt")</span></div>
+                                    <div class="delta-cell"><span class="delta-lbl">Patient Name</span><span class="delta-sep">:</span><strong class="delta-val">@selectedMemo.PatientName</strong></div>
+                                    <div class="delta-cell"><span class="delta-lbl">Age / Sex</span><span class="delta-sep">:</span><span class="delta-val">@selectedMemo.Age / @selectedMemo.Sex</span></div>
                                     @if (!IsImagingMode)
                                     {
-                                        <div class="delta-patient-grid-2" style="margin-top: 4px;">
-                                            <div class="delta-cell">
-                                                <span class="delta-lbl">Sample Collected</span>
-                                                <span class="delta-sep">:</span>
-                                                <span class="delta-val" style="white-space:nowrap;">@GetSampleCollectionTime()</span>
-                                            </div>
-                                            <div class="delta-cell">
-                                                <span class="delta-lbl">Lab Received</span>
-                                                <span class="delta-sep">:</span>
-                                                <span class="delta-val" style="white-space:nowrap;">@GetSampleReceiveTime()</span>
-                                            </div>
-                                        </div>
+                                        <div class="delta-cell delta-summary-date"><span class="delta-lbl">Collected On</span><span class="delta-sep">:</span><span class="delta-val">@GetSampleCollectionTime()</span></div>
+                                        <div class="delta-cell"><span class="delta-lbl">Contact</span><span class="delta-sep">:</span><span class="delta-val">@(string.IsNullOrWhiteSpace(selectedMemo.Contact) ? "—" : selectedMemo.Contact)</span></div>
+                                        <div class="delta-cell"><span class="delta-lbl">Sample ID</span><span class="delta-sep">:</span><span class="delta-val">@GetPreviewSampleId(grp.TestIds)</span></div>
+                                        <div class="delta-cell delta-summary-date"><span class="delta-lbl">Received On</span><span class="delta-sep">:</span><span class="delta-val">@GetSampleReceiveTime()</span></div>
+                                        <div class="delta-cell delta-summary-span2"><span class="delta-lbl">Referred By</span><span class="delta-sep">:</span><span class="delta-val">@DoctorFormatted(selectedMemo.DoctorID)</span></div>
+                                        <div class="delta-cell delta-summary-date"><span class="delta-lbl">Report Delivery</span><span class="delta-sep">:</span><span class="delta-val">@GetReportDeliveryTime(grp.TestIds)</span></div>
+                                        <div class="delta-summary-rule" aria-hidden="true"></div>
+                                        <div class="delta-cell delta-summary-span2"><span class="delta-lbl">Investigation</span><span class="delta-sep">:</span><strong class="delta-val">@string.Join(", ", grp.TestIds.Select(ServiceName))</strong></div>
+                                        <div class="delta-cell delta-summary-date delta-summary-specimen"><span class="delta-lbl">Specimen</span><span class="delta-sep">:</span><strong class="delta-val">@GetPreviewSpecimenType(grp.TestIds)</strong></div>
                                     }
-
-                                    <div class="delta-patient-grid-1" style="margin-top: 4px;">
-                                        <div class="delta-cell">
-                                            <span class="delta-lbl">Referred By</span>
-                                            <span class="delta-sep">:</span>
-                                            <strong class="delta-val">@DoctorFormatted(selectedMemo.DoctorID)</strong>
-                                        </div>
-                                    </div>
-
-                                    <div class="delta-patient-grid-1" style="margin-top: 4px;">
-                                        <div class="delta-cell">
-                                            <span class="delta-lbl">@(IsImagingMode ? "Examination" : "Investigation")</span>
-                                            <span class="delta-sep">:</span>
-                                            <strong class="delta-val">@string.Join(", ", grp.TestIds.Select(ServiceName))</strong>
-                                        </div>
-                                    </div>
-
-                                    @if (IsImagingMode)
+                                    else
                                     {
-                                        <div class="delta-analyzer-note" style="color: #854d0e; font-style: normal; font-weight: 600;">
-                                            <b>FILM COUNTER NOTICE:</b> Original imaging film/plate is to be collected from the Diagnostic Imaging Delivery Counter. This document constitutes the certified written radiology report.
-                                        </div>
-                                    }
-                                    else if (!string.IsNullOrWhiteSpace(analyzerMethodNote))
-                                    {
-                                        <div class="delta-analyzer-note">
-                                            @analyzerMethodNote
-                                        </div>
+                                        <div class="delta-cell delta-summary-date"><span class="delta-lbl">Report Delivery</span><span class="delta-sep">:</span><span class="delta-val">@GetReportDeliveryTime(grp.TestIds)</span></div>
+                                        <div class="delta-cell"><span class="delta-lbl">Contact</span><span class="delta-sep">:</span><span class="delta-val">@(string.IsNullOrWhiteSpace(selectedMemo.Contact) ? "—" : selectedMemo.Contact)</span></div>
+                                        <div class="delta-cell delta-summary-span2-right"><span class="delta-lbl">Referred By</span><span class="delta-sep">:</span><span class="delta-val">@DoctorFormatted(selectedMemo.DoctorID)</span></div>
+                                        <div class="delta-summary-rule" aria-hidden="true"></div>
+                                        <div class="delta-cell delta-summary-span2"><span class="delta-lbl">Examination</span><span class="delta-sep">:</span><strong class="delta-val">@string.Join(", ", grp.TestIds.Select(ServiceName))</strong></div>
+                                        <div class="delta-cell delta-summary-date delta-summary-specimen"><span class="delta-lbl">Modality</span><span class="delta-sep">:</span><strong class="delta-val">@GetImagingModality(ServiceName(activeTestId))</strong></div>
                                     }
                                 </div>
+                                @if (IsImagingMode)
+                                {
+                                    <div class="delta-analyzer-note" style="color: #854d0e; font-style: normal; font-weight: 600;">
+                                        <b>FILM COUNTER NOTICE:</b> Original imaging film/plate is to be collected from the Diagnostic Imaging Delivery Counter. This document constitutes the certified written radiology report.
+                                    </div>
+                                }
+                                else if (!string.IsNullOrWhiteSpace(analyzerMethodNote))
+                                {
+                                    <div class="delta-method-line">@analyzerMethodNote</div>
+                                }
 
                                         </td></tr>
                                         @if (!IsImagingMode)
@@ -985,6 +1287,12 @@
                                     @foreach (var res in testResults)
                                     {
                                         var isGroupHeader = IsGroupHeaderRow(res);
+                                        if (IsPathologyMode && IsClinicalCommentRow(res))
+                                        {
+                                            if (!string.IsNullOrWhiteSpace(res.ResultValue))
+                                                comments.Add((grp.TestIds.Count > 1 ? ServiceName(testId) : null, res.ResultValue));
+                                            continue;
+                                        }
                                         if (isGroupHeader)
                                         {
                                             <tr class="delta-group-heading">
@@ -1000,7 +1308,7 @@
                                                 <td class="text-center delta-val-cell">
                                                     <b>@res.ResultValue</b>
                                                 </td>
-                                                <td class="text-center delta-unit-cell">@(res.Unit ?? "—")</td>
+                                                <td class="text-center delta-unit-cell">@(string.IsNullOrWhiteSpace(res.Unit) ? "—" : res.Unit)</td>
                                                 <td class="delta-ref-cell">
                                                     @if (!string.IsNullOrWhiteSpace(res.ReferenceRange))
                                                     {
@@ -1027,6 +1335,14 @@
 
                                     </tbody>
                                 </table>
+                                @foreach (var comment in comments)
+                                {
+                                    <div class="delta-report-comment">
+                                        <strong>Comment</strong>
+                                        @if (comment.Test != null) { <span class="delta-comment-test">(@comment.Test)</span> }
+                                        <strong class="delta-remark-text">@comment.Text</strong>
+                                    </div>
+                                }
                             </div>
                         }
 
@@ -1064,7 +1380,6 @@
                                     Print by &amp; Date: <b>@currentUserDisplayName</b> on @DateTime.Now.ToString("dd/MM/yyyy hh:mm tt")
                                 </div>
                             </div>
-                            <PrintDeveloperFooter />
                         </div>
         </div>
     </div>
@@ -1299,12 +1614,31 @@
     private DateTime? queueDateFrom;
     private DateTime? queueDateTo;
     private string queueDatePreset = "all";
+    private bool showCustomDateModal;
+    private DateTime? draftQueueDateFrom;
+    private DateTime? draftQueueDateTo;
+    private bool showDiffCountWarningModal;
+    private LabReportRules.DifferentialCountCheck? pendingDiffCheck;
     private bool openingPreview;
+    private bool IsPathologyMode => !IsImagingMode && !IsSpecialMode;
+    private readonly CancellationTokenSource machineArrivalLifetime = new();
+    private HashSet<long> billsWithMachineResults = [];
+    private LabGatewayService.MachineDraftOutcome machineDraft = new([]);
+    private long? selectedMachineRun;
+    private bool confirmedMachineFinalStatus;
+    private bool loadingMachineDraft;
+    private bool machineCopyTraining;
+    private bool SelectedRunNeedsConfirmation => machineDraft.Runs.Any(run => run.Id == selectedMachineRun && run.NeedsFinalStatusConfirmation);
+    private bool ShowMachineColumn => IsPathologyMode;
+    private string MachineColumnTitle => currentTestResults.Any(r => r.MachineSourceResult != null)
+        && currentTestResults.Where(r => r.MachineSourceResult != null).All(r => r.MachineSourceResult!.DeviceID == "BC760")
+        ? "BC-760 values" : I18n.T("Machine Values");
 
     private List<LabTestResult> allResults = [];
     private List<LabTestResult> currentTestResults = [];
     private List<LabTestResult> initialTemplateBackup = [];
     private LabSampleCollection? currentSample;
+    private List<LabSpecimen> selectedMemoSpecimens = [];
     private string currentSampleType = "Blood";
     private readonly string[] QuickSpecimens = ["Blood", "Serum", "Plasma", "Urine", "Stool", "Sputum", "CSF", "Swab", "Fluid"];
     private string analyzerMethodNote = "";
@@ -1361,8 +1695,7 @@
     private bool IsSpecialMode => Navigation.ToBaseRelativePath(Navigation.Uri).Split('?')[0].Equals("diagnostic/special-results", StringComparison.OrdinalIgnoreCase);
 
     private int activeTestId = 0;
-    private bool showParameterTools;
-    private bool ShowParameterTools => IsImagingMode || IsSpecialMode || showParameterTools;
+    private bool ShowParameterTools => IsImagingMode || IsSpecialMode;
     private int selectedDoctorId = 0;
     private bool isVerified;
     private bool canVerify;
@@ -1386,6 +1719,9 @@
         public string? Sex { get; set; }
         public string? Contact { get; set; }
         public DateTime TransDate { get; set; }
+        public DateTime? CollectedAt { get; set; }
+        public DateTime? ReceivedAt { get; set; }
+        public DateTime? DeliveredAt { get; set; }
         public int TotalTests { get; set; }
         public int CompletedTests { get; set; }
         public int VerifiedTests { get; set; }
@@ -1451,6 +1787,41 @@
 
     protected override async Task OnParametersSetAsync() => await SyncRouteModeAsync();
 
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) _ = WatchMachineArrivalsAsync(machineArrivalLifetime.Token);
+        return Task.CompletedTask;
+    }
+
+    private async Task WatchMachineArrivalsAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+                await InvokeAsync(async () => { if (await RefreshMachineArrivalsAsync(ct)) StateHasChanged(); });
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (ObjectDisposedException) when (ct.IsCancellationRequested) { }
+    }
+
+    private async Task<bool> RefreshMachineArrivalsAsync(CancellationToken ct)
+    {
+        if (!IsPathologyMode) return false;
+        try
+        {
+            var arrived = await LabGateway.BillsWithMachineResultsAsync(recentOrderDtos.Select(x => x.ID).ToArray(), ct);
+            if (ct.IsCancellationRequested || !IsPathologyMode || arrived.SetEquals(billsWithMachineResults)) return false;
+            billsWithMachineResults = arrived;
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogDebug(ex, "Could not refresh the pathology machine result indicators.");
+            return false;
+        }
+    }
+
     private void HandleLocationChanged(object? sender, LocationChangedEventArgs e) => _ = InvokeAsync(SyncRouteModeAsync);
 
     private async Task SyncRouteModeAsync()
@@ -1502,6 +1873,74 @@
         queueDatePreset = "custom";
         await using var db = await DbFactory.CreateDbContextAsync();
         await LoadRecentOrdersAsync(db);
+    }
+
+    private string CustomDateButtonLabel
+    {
+        get
+        {
+            if (queueDatePreset != "custom" || (!queueDateFrom.HasValue && !queueDateTo.HasValue))
+                return I18n.T("Custom date");
+            if (queueDateFrom.HasValue && queueDateTo.HasValue)
+                return queueDateFrom.Value.Date == queueDateTo.Value.Date
+                    ? queueDateFrom.Value.ToString("dd MMM")
+                    : $"{queueDateFrom.Value:dd MMM} – {queueDateTo.Value:dd MMM}";
+            return queueDateFrom.HasValue
+                ? $"From {queueDateFrom.Value:dd MMM}"
+                : $"To {queueDateTo!.Value:dd MMM}";
+        }
+    }
+
+    private void OpenCustomDateModal()
+    {
+        draftQueueDateFrom = queueDateFrom ?? DateTime.Today;
+        draftQueueDateTo = queueDateTo ?? draftQueueDateFrom;
+        showCustomDateModal = true;
+    }
+
+    private void SelectQuickCustomRange(string key)
+    {
+        var today = DateTime.Today;
+        (draftQueueDateFrom, draftQueueDateTo) = key switch
+        {
+            "yesterday" => (today.AddDays(-1), today.AddDays(-1)),
+            "last7" => (today.AddDays(-6), today),
+            "last30" => (today.AddDays(-29), today),
+            "month" => (new DateTime(today.Year, today.Month, 1), today),
+            _ => (today, today)
+        };
+    }
+
+    private void OnDraftQueueDateChanged(ChangeEventArgs e, bool isFrom)
+    {
+        var value = DateTime.TryParse(e.Value?.ToString(), out var parsed) ? parsed.Date : (DateTime?)null;
+        if (isFrom) draftQueueDateFrom = value;
+        else draftQueueDateTo = value;
+
+        if (draftQueueDateFrom.HasValue && draftQueueDateTo.HasValue && draftQueueDateFrom > draftQueueDateTo)
+        {
+            if (isFrom) draftQueueDateTo = draftQueueDateFrom;
+            else draftQueueDateFrom = draftQueueDateTo;
+        }
+    }
+
+    private async Task ApplyCustomDateRangeAsync()
+    {
+        queueDateFrom = draftQueueDateFrom;
+        queueDateTo = draftQueueDateTo;
+        if (queueDateFrom.HasValue && queueDateTo.HasValue && queueDateFrom > queueDateTo)
+            (queueDateFrom, queueDateTo) = (queueDateTo, queueDateFrom);
+        queueDateFilter = null;
+        queueDatePreset = (queueDateFrom.HasValue || queueDateTo.HasValue) ? "custom" : "all";
+        showCustomDateModal = false;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        await LoadRecentOrdersAsync(db);
+    }
+
+    private async Task ResetCustomDateModalAsync()
+    {
+        showCustomDateModal = false;
+        await ClearQueueDateAsync();
     }
 
     private async Task SetQueueDatePresetAsync(string preset)
@@ -1565,10 +2004,11 @@
         if (!IsImagingMode && !IsSpecialMode && !string.IsNullOrWhiteSpace(searchQuery))
         {
             var term = searchQuery.Trim();
-            var billCode = term;
-            if (term.StartsWith("LAB-", StringComparison.OrdinalIgnoreCase)) billCode = term[4..];
-            else if (term.StartsWith("SMP-", StringComparison.OrdinalIgnoreCase)) billCode = term[4..].Split('-')[0];
-            else if (term.StartsWith("D", StringComparison.OrdinalIgnoreCase) && long.TryParse(term[1..], out _)) billCode = term[1..];
+            var billCode = term.TrimStart('#');
+            if (billCode.StartsWith("LAB-", StringComparison.OrdinalIgnoreCase)) billCode = billCode[4..];
+            else if (billCode.StartsWith("SMP-", StringComparison.OrdinalIgnoreCase)) billCode = billCode[4..].Split('-')[0];
+            else if ((billCode.StartsWith("B-", StringComparison.OrdinalIgnoreCase) || billCode.StartsWith("D-", StringComparison.OrdinalIgnoreCase)) && long.TryParse(billCode[2..], out _)) billCode = billCode[2..];
+            else if ((billCode.StartsWith("B", StringComparison.OrdinalIgnoreCase) || billCode.StartsWith("D", StringComparison.OrdinalIgnoreCase)) && long.TryParse(billCode[1..], out _)) billCode = billCode[1..];
             foreach (var part in term.Split('|'))
             {
                 if (part.StartsWith("INV:", StringComparison.OrdinalIgnoreCase)) billCode = part[4..];
@@ -1590,25 +2030,26 @@
         var recentMemoIds = recentCandidates.Select(x => x.ID).ToArray();
         var eligibleStatuses = (IsImagingMode || IsSpecialMode) ? ImagingReadyStatuses : PathologyReadyStatuses;
 
-        var sampleList = await db.LabSampleCollections.AsNoTracking()
-            .Where(x => recentMemoIds.Contains(x.MemoID))
-            .ToListAsync();
+        var sampleList = recentMemoIds.Length == 0
+            ? new List<LabSampleCollection>()
+            : await db.LabSampleCollections.AsNoTracking()
+                .Where(x => EF.Constant(recentMemoIds).Contains(x.MemoID))
+                .ToListAsync();
         var sampleDict = sampleList.ToDictionary(x => (x.MemoID, x.ServiceID));
 
-        var resultsList = await db.LabTestResults.AsNoTracking()
-            .Where(x => recentMemoIds.Contains(x.MemoID))
-            .ToListAsync();
+        var resultsList = recentMemoIds.Length == 0
+            ? new List<LabTestResult>()
+            : await db.LabTestResults.AsNoTracking()
+                .Where(x => EF.Constant(recentMemoIds).Contains(x.MemoID))
+                .ToListAsync();
         var resultsGroup = resultsList.GroupBy(x => (x.MemoID, x.ServiceID)).ToDictionary(g => g.Key, g => g.ToList());
 
-        // Collected tubes not yet received in the lab: stage 1 of the pathology workflow.
-        var awaitingTubesByMemo = (IsImagingMode || IsSpecialMode)
-            ? new Dictionary<long, List<(long ID, string Barcode)>>()
-            : (await db.LabSpecimens.AsNoTracking()
-                .Where(t => recentMemoIds.Contains(t.MemoID) && t.Status == "Collected")
-                .Select(t => new { t.ID, t.MemoID, t.Barcode })
-                .ToListAsync())
-                .GroupBy(t => t.MemoID)
-                .ToDictionary(g => g.Key, g => g.Select(t => (t.ID, t.Barcode)).ToList());
+        var queueSpecimens = !IsPathologyMode || recentMemoIds.Length == 0
+            ? []
+            : await db.LabSpecimens.AsNoTracking().Include(t => t.Tests)
+                .Where(t => EF.Constant(recentMemoIds).Contains(t.MemoID) && t.Status != "Rejected" && t.Status != "Replaced")
+                .ToListAsync();
+        var specimensByMemo = queueSpecimens.ToLookup(t => t.MemoID);
 
         var list = new List<RecentOrderDto>();
         foreach (var m in recentCandidates)
@@ -1634,10 +2075,27 @@
             }
 
             string overall = "Pending";
-            awaitingTubesByMemo.TryGetValue(m.ID, out var awaitingTubes);
+            var orderSpecimens = specimensByMemo[m.ID];
+            var awaitingTubes = orderSpecimens.Where(t => t.Status == "Collected").Select(t => (t.ID, t.Barcode)).ToList();
             if (verifiedTests == totalTests && totalTests > 0) overall = "Verified";
-            else if (awaitingTubes is { Count: > 0 }) overall = "AwaitingReceipt";
+            else if (awaitingTubes.Count > 0) overall = "AwaitingReceipt";
             else if (completedTests > 0) overall = "InProcess";
+
+            DateTime? collectedAt = null, receivedAt = null, deliveredAt = null;
+            if (IsPathologyMode)
+            {
+                var testIds = validItems.Select(i => i.TestID).ToHashSet();
+                var orderSamples = testIds.Select(id => sampleDict.GetValueOrDefault((m.ID, id))).OfType<LabSampleCollection>().ToList();
+                var orderResults = testIds.SelectMany(id => resultsGroup.GetValueOrDefault((m.ID, id)) ?? []).ToList();
+                var linkedSpecimens = orderResults.Where(r => r.SpecimenID.HasValue).Select(r => r.SpecimenID!.Value).ToHashSet();
+                var datedSpecimens = orderSpecimens.Where(t => linkedSpecimens.Contains(t.ID)).ToList();
+                if (datedSpecimens.Count == 0)
+                    datedSpecimens = orderSpecimens.Where(t => t.Tests.Any(test => testIds.Contains(test.ServiceID))).ToList();
+
+                collectedAt = LabReportRules.SampleTime(datedSpecimens, orderSamples, received: false);
+                receivedAt = LabReportRules.SampleTime(datedSpecimens, orderSamples, received: true);
+                if (overall == "Verified") deliveredAt = LabReportRules.DeliveryTime(orderResults, orderSamples);
+            }
 
             list.Add(new RecentOrderDto
             {
@@ -1648,6 +2106,9 @@
                 Sex = m.Sex,
                 Contact = m.Contact,
                 TransDate = m.TransDate,
+                CollectedAt = collectedAt,
+                ReceivedAt = receivedAt,
+                DeliveredAt = deliveredAt,
                 TotalTests = totalTests,
                 CompletedTests = completedTests,
                 VerifiedTests = verifiedTests,
@@ -1655,12 +2116,13 @@
                 TestNames = validItems.Select(x => ServiceName(x.TestID)).ToList(),
                 Departments = validItems.Select(x => QueueDepartmentName(x.TestID))
                     .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList(),
-                AwaitingReceiptTubes = awaitingTubes ?? []
+                AwaitingReceiptTubes = awaitingTubes
             });
         }
 
         recentOrderDtos = list;
         FilterQueueOrders();
+        await RefreshMachineArrivalsAsync(machineArrivalLifetime.Token);
     }
 
     private void FilterQueueOrders()
@@ -1682,6 +2144,7 @@
         {
             var s = queueSearchQuery.Trim();
             q = q.Where(x => x.ID.ToString().Contains(s, StringComparison.OrdinalIgnoreCase) ||
+                             $"B{x.ID:D8}".Contains(s, StringComparison.OrdinalIgnoreCase) ||
                              x.PatientName.Contains(s, StringComparison.OrdinalIgnoreCase) ||
                              (x.PatientID?.Contains(s, StringComparison.OrdinalIgnoreCase) ?? false) ||
                              (x.Contact?.Contains(s, StringComparison.OrdinalIgnoreCase) ?? false) ||
@@ -1787,26 +2250,25 @@
 
     private async Task CloseResultEntryAsync()
     {
-        if (await AutoSaveDraftAsync()) { showResultEntryModal = false; return; }
-        // A failed autosave (e.g. a test without report parameters) must not trap the user in the modal.
-        var reason = message;
-        var prompt = I18n.IsBangla
-            ? $"পরিবর্তন সংরক্ষণ করা যায়নি:\n{reason}\n\nসংরক্ষণ না করেই বন্ধ করবেন? অসংরক্ষিত পরিবর্তন বাদ যাবে।"
-            : $"Changes could not be saved:\n{reason}\n\nClose without saving? Unsaved changes will be discarded.";
-        if (!await JS.InvokeAsync<bool>("confirm", prompt)) return;
-        Reset();
-        Fail((I18n.IsBangla ? "অসংরক্ষিত পরিবর্তন বাদ দেওয়া হয়েছে। " : "Unsaved changes discarded. ") + reason);
+        publishFailureVisible = false;
+        publishRecoveryUrl = null;
+        if (HasUnsavedChanges && selectedMemo != null && activeTestId > 0)
+        {
+            await SwitchActiveTest(activeTestId);
+        }
+        showResultEntryModal = false;
     }
 
     private async Task OpenTestAsync(int testId)
     {
+        if (loadingMachineDraft) return;
         if (testId == activeTestId)
         {
+            if (!showResultEntryModal && IsPathologyMode) await SwitchActiveTest(testId);
             showResultEntryModal = true;
             return;
         }
 
-        if (!await AutoSaveDraftAsync()) return;
         await SwitchActiveTest(testId);
         showResultEntryModal = true;
     }
@@ -1868,9 +2330,13 @@
                 if (segs.Length > 0 && long.TryParse(segs[0], out var smpId)) parsedMemoId = smpId;
                 if (segs.Length > 1 && int.TryParse(segs[1], out var sl)) targetSL = sl;
             }
-            else if (raw.StartsWith("D", StringComparison.OrdinalIgnoreCase) && long.TryParse(raw[1..], out var dId))
+            else if ((raw.TrimStart('#').StartsWith("B-", StringComparison.OrdinalIgnoreCase) || raw.TrimStart('#').StartsWith("D-", StringComparison.OrdinalIgnoreCase)) && long.TryParse(raw.TrimStart('#')[2..], out var bdDashId))
             {
-                parsedMemoId = dId;
+                parsedMemoId = bdDashId;
+            }
+            else if ((raw.TrimStart('#').StartsWith("B", StringComparison.OrdinalIgnoreCase) || raw.TrimStart('#').StartsWith("D", StringComparison.OrdinalIgnoreCase)) && long.TryParse(raw.TrimStart('#')[1..], out var bdId))
+            {
+                parsedMemoId = bdId;
             }
             else if (long.TryParse(raw, out var numId))
             {
@@ -1934,13 +2400,18 @@
 
     private async Task LoadMemoAsync()
     {
+        if (loadingMachineDraft) return;
         if (!searchMemoId.HasValue || searchMemoId.Value <= 0)
         {
             Fail(I18n.IsBangla ? "একটি সঠিক মেমো নম্বর লিখুন।" : "Enter a valid diagnostic memo number.");
             return;
         }
 
-        if (selectedMemo != null && selectedMemo.ID != searchMemoId.Value && !await AutoSaveDraftAsync()) return;
+        if (selectedMemo != null && selectedMemo.ID != searchMemoId.Value)
+        {
+            publishFailureVisible = false;
+            publishRecoveryUrl = null;
+        }
 
         await using var db = await DbFactory.CreateDbContextAsync();
         selectedMemo = await db.EmergencyMemos.Include(x => x.Items).AsNoTracking()
@@ -1962,9 +2433,13 @@
                 .Distinct()
                 .ToList()
             : [];
-        allResults = await db.LabTestResults.AsNoTracking()
+        allResults = await db.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult)
             .Where(x => x.MemoID == selectedMemo.ID)
             .ToListAsync();
+        selectedMemoSpecimens = await db.LabSpecimens.AsNoTracking().Include(x => x.Tests)
+            .Where(x => x.MemoID == selectedMemo.ID && x.Status != "Rejected" && x.Status != "Replaced")
+            .ToListAsync();
+        machineCopyTraining = IsPathologyMode && await LabTrainingGuard.IsTrainingAsync(db, selectedMemo.ID);
         lastDraftSavedAt = null;
 
         if (orderItems.Count > 0)
@@ -1991,9 +2466,30 @@
         message = "";
     }
 
-    private async Task SwitchActiveTest(int testId)
+    private async Task SwitchActiveTest(int testId, long? selectedRun = null, bool confirmMissingStatus = false)
     {
         activeTestId = testId;
+        machineDraft = new([]);
+        selectedMachineRun = null;
+        confirmedMachineFinalStatus = false;
+        if (IsPathologyMode && !openingPreview && selectedMemo is { } bill && CurrentUserId((await AuthStateProvider.GetAuthenticationStateAsync()).User) is { } reviewer)
+        {
+            loadingMachineDraft = true;
+            try
+            {
+                machineDraft = await LabGateway.FillReportDraftAsync(bill.ID, testId, reviewer, selectedRun, confirmMissingStatus);
+                await using var machineDb = await DbFactory.CreateDbContextAsync();
+                allResults = await machineDb.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult)
+                    .Where(x => x.MemoID == bill.ID).ToListAsync();
+                if (machineDraft.Runs.Count == 1) selectedMachineRun = machineDraft.Runs[0].Id;
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "Could not load machine results for a pathology draft.");
+                machineDraft = new([], "Machine results could not be loaded. Reopen this report to retry.");
+            }
+            finally { loadingMachineDraft = false; }
+        }
         currentTestResults = allResults.Where(r => r.ServiceID == testId).ToList();
         isVerified = currentTestResults.Count > 0 && currentTestResults.All(x => x.IsVerified);
         selectedDoctorId = currentTestResults.Where(x => x.ReportedBy.HasValue).Select(x => x.ReportedBy!.Value).FirstOrDefault();
@@ -2046,6 +2542,7 @@
                     {
                         MemoID = selectedMemo?.ID ?? 0,
                         ServiceID = testId,
+                        ParameterID = t.ID,
                         ParameterName = t.ParameterName,
                         Unit = t.Unit,
                         ReferenceRange = t.ReferenceRange,
@@ -2065,24 +2562,29 @@
         else if (templates.Count > 0)
         {
             manualExtraNames.Clear();
-            if (!IsImagingMode && currentTestResults.Any(x => x.SpecimenID != null))
+            if (IsPathologyMode && currentTestResults.Any(x => x.MachineValue != null || x.SpecimenID != null))
             {
-                foreach (var extra in templates.Where(t => t.IsOptional && !t.IsHeading))
+                foreach (var template in templates)
                 {
-                    manualExtraNames.Add(extra.ParameterName.Trim());
-                    if (!currentTestResults.Any(r => r.ParameterID == extra.ID || string.Equals(r.ParameterName?.Trim(), extra.ParameterName.Trim(), StringComparison.OrdinalIgnoreCase)))
-                        currentTestResults.Add(new LabTestResult { MemoID = selectedMemo?.ID ?? 0, ServiceID = testId, ParameterID = extra.ID, ParameterName = extra.ParameterName, Unit = extra.Unit, ReferenceRange = extra.ReferenceRange, Flag = "Normal" });
+                    if (template.IsOptional && !template.IsHeading && currentTestResults.Any(x => x.SpecimenID != null)) manualExtraNames.Add(template.ParameterName.Trim());
+                    if (!currentTestResults.Any(r => r.ParameterID == template.ID || string.Equals(r.ParameterName?.Trim(), template.ParameterName.Trim(), StringComparison.OrdinalIgnoreCase)))
+                        currentTestResults.Add(new LabTestResult { MemoID = selectedMemo?.ID ?? 0, ServiceID = testId, ParameterID = template.ID,
+                            ParameterName = template.ParameterName, Unit = template.Unit, ReferenceRange = template.ReferenceRange, Flag = template.IsHeading ? "Header" : "Normal" });
                 }
-                // Show rows in report order.
-                currentTestResults = currentTestResults
-                    .OrderBy(r => templates.FirstOrDefault(t => t.ID == r.ParameterID || string.Equals(t.ParameterName.Trim(), r.ParameterName?.Trim(), StringComparison.OrdinalIgnoreCase))?.SortOrder ?? int.MaxValue)
-                    .ToList();
+                // Show rows in report order, with report-only extra parameters placed inside their related group.
+                currentTestResults = LabGatewayService.OrderResultsWithRelatedGroups(templates, currentTestResults);
             }
             foreach (var row in currentTestResults)
             {
                 var matched = templates.FirstOrDefault(t => t.ID == row.ParameterID)
                     ?? templates.FirstOrDefault(t => string.Equals(t.ParameterName?.Trim(), row.ParameterName?.Trim(), StringComparison.OrdinalIgnoreCase))
                     ?? (templates.Count == 1 && currentTestResults.Count == 1 ? templates[0] : null);
+                if (row.MachineSourceResult is { } machineSource
+                    && !string.IsNullOrWhiteSpace(machineSource.Unit)
+                    && (string.IsNullOrWhiteSpace(row.MachineValue) || string.Equals(machineSource.Value?.Trim(), row.MachineValue.Trim(), StringComparison.Ordinal)))
+                {
+                    row.Unit = machineSource.Unit.Trim();
+                }
                 if (matched != null)
                 {
                     if (string.IsNullOrWhiteSpace(row.Unit) && !string.IsNullOrWhiteSpace(matched.Unit))
@@ -2104,6 +2606,81 @@
         draftSnapshot = BuildDraftSnapshot();
     }
 
+    private async Task UseMachineRunAsync()
+    {
+        if (loadingMachineDraft || selectedMachineRun is not { } runId || (SelectedRunNeedsConfirmation && !confirmedMachineFinalStatus)) return;
+        await SwitchActiveTest(activeTestId, runId, confirmedMachineFinalStatus);
+    }
+
+    private void ResetMachineStatusConfirmation() => confirmedMachineFinalStatus = false;
+
+    private static string MachineRunTime(LabGatewayService.MachineRunOption run) =>
+        DateTime.TryParseExact(run.AnalyzerTime, "yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out var time) ? time.ToString("dd MMM yyyy HH:mm:ss") : $"{run.ReceivedAt:dd MMM yyyy HH:mm:ss} UTC";
+
+    private static string MachineDeviceName(string device) => device switch { "BC760" => "BC-760", "BS240" => "BS-240", "MAGLUMI800" => "MAGLUMI 800", _ => device };
+
+    private static string? OriginalMachineValue(LabTestResult row) => row.MachineSourceResult?.Value ?? row.MachineValue;
+
+    private async Task IncludeExtraMachineParametersAsync(long[] incomingIds)
+    {
+        if (loadingMachineDraft || selectedMemo == null || activeTestId <= 0 || incomingIds.Length == 0) return;
+        var reviewer = CurrentUserId((await AuthStateProvider.GetAuthenticationStateAsync()).User);
+        if (reviewer == null) return;
+        loadingMachineDraft = true;
+        try
+        {
+            var added = await LabGateway.IncludeExtraMachineParametersAsync(selectedMemo.ID, activeTestId, incomingIds, reviewer.Value);
+            loadingMachineDraft = false;
+            await SwitchActiveTest(activeTestId);
+            if (added > 0)
+            {
+                Success(I18n.IsBangla
+                    ? $"{added}টি অতিরিক্ত প্যারামিটার শুধু এই রিপোর্টের সংশ্লিষ্ট গ্রুপে যোগ করা হয়েছে।"
+                    : $"Added {added} extra parameter(s) into their related group for this report only.");
+            }
+        }
+        catch (Exception ex)
+        {
+            Fail(ex.GetBaseException().Message);
+        }
+        finally
+        {
+            loadingMachineDraft = false;
+        }
+    }
+
+    private async Task RemoveExtraMachineParameterAsync(LabTestResult row)
+    {
+        if (loadingMachineDraft || selectedMemo == null || activeTestId <= 0 || row.ID <= 0) return;
+        var reviewer = CurrentUserId((await AuthStateProvider.GetAuthenticationStateAsync()).User);
+        if (reviewer == null) return;
+        loadingMachineDraft = true;
+        try
+        {
+            var removed = await LabGateway.RemoveExtraMachineParameterAsync(row.ID, reviewer.Value);
+            loadingMachineDraft = false;
+            if (removed)
+            {
+                await SwitchActiveTest(activeTestId);
+                Success(I18n.IsBangla
+                    ? $"'{row.ParameterName}' এই রিপোর্ট থেকে সরানো হয়েছে।"
+                    : $"Removed '{row.ParameterName}' from this report.");
+            }
+        }
+        catch (Exception ex)
+        {
+            Fail(ex.GetBaseException().Message);
+        }
+        finally
+        {
+            loadingMachineDraft = false;
+        }
+    }
+
+    private Task PrintMachineCopyAsync() => !IsPathologyMode || selectedMemo == null || !ActiveTestHasAnalyzerValues ? Task.CompletedTask
+        : JS.InvokeVoidAsync("hpm.printElement", "lab-machine-copy-print", $"Machine copy - B{selectedMemo.ID:D8}").AsTask();
+
     private string BuildDraftSnapshot() => JsonSerializer.Serialize(new
     {
         MemoId = selectedMemo?.ID,
@@ -2124,18 +2701,30 @@
         })
     });
 
-    private async Task<bool> AutoSaveDraftAsync()
-    {
-        if (selectedMemo == null || activeTestId <= 0 || BuildDraftSnapshot() == draftSnapshot) return true;
-        if (ActiveTestHasAnalyzerValues)
-            return await SaveMachineEditsAsync();
+    private bool HasUnsavedChanges => selectedMemo != null && activeTestId > 0 && !string.IsNullOrEmpty(draftSnapshot) && BuildDraftSnapshot() != draftSnapshot;
 
+    private async Task SaveDraftAsync()
+    {
+        if (selectedMemo == null || activeTestId <= 0 || isAutoSaving || loadingMachineDraft) return;
+        publishFailureVisible = false;
+        publishRecoveryUrl = null;
         isAutoSaving = true;
         try
         {
-            var saved = await SaveResultsCoreAsync(showSuccess: false);
-            if (saved) lastDraftSavedAt = DateTime.Now;
-            return saved;
+            var saved = ActiveTestHasAnalyzerValues
+                ? await SaveMachineEditsAsync(forceDraft: true)
+                : await SaveResultsCoreAsync(showSuccess: false, forceDraft: true);
+            if (saved)
+            {
+                isVerified = false;
+                lastDraftSavedAt = DateTime.Now;
+                draftSnapshot = BuildDraftSnapshot();
+                Success(I18n.IsBangla ? "ড্রাফট হিসেবে সংরক্ষিত হয়েছে (প্রকাশিত হয়নি)।" : "Saved as draft (not published).");
+            }
+            else
+            {
+                publishFailureVisible = true;
+            }
         }
         finally
         {
@@ -2204,6 +2793,33 @@
     private bool IsGroupHeaderRow(LabTestResult r) =>
         !IsImagingMode && string.Equals(r.Flag, "Header", StringComparison.OrdinalIgnoreCase);
 
+    private bool IsClinicalCommentRow(LabTestResult row) =>
+        row.MachineValue == null && !IsGroupHeaderRow(row)
+        && LabReportRules.IsClinicalComment(row.ParameterName, row.Unit, row.ReferenceRange);
+
+    private bool CanEditClinicalComment => isAdministrator || !currentTestResults.Any(x => x.IsVerified
+        && (!canVerify || x.ReportedBy != currentDoctorProfileId));
+
+    private void SetClinicalComment(LabTestResult? row, string value)
+    {
+        if (!CanEditClinicalComment || loadingMachineDraft || isAutoSaving) return;
+        if (row == null)
+        {
+            row = currentTestResults.FirstOrDefault(IsClinicalCommentRow);
+            if (row == null)
+            {
+                if (string.IsNullOrWhiteSpace(value)) return;
+                row = new LabTestResult
+                {
+                    MemoID = selectedMemo!.ID, ServiceID = activeTestId,
+                    ParameterName = LabReportRules.ClinicalCommentName, Flag = "Normal"
+                };
+                currentTestResults.Add(row);
+            }
+        }
+        row.ResultValue = value;
+    }
+
     private void SetAllNormal()
     {
         var svcLower = ServiceName(activeTestId).ToLowerInvariant();
@@ -2261,7 +2877,7 @@
     {
         foreach (var r in currentTestResults)
         {
-            if (IsGroupHeaderRow(r)) continue;
+            if (IsGroupHeaderRow(r) || (IsPathologyMode && IsClinicalCommentRow(r))) continue;
             r.ResultValue = "";
             r.Flag = "Normal";
         }
@@ -2271,6 +2887,7 @@
     private async Task ResetToDefaultTemplateAsync()
     {
         if (activeTestId <= 0) return;
+        var comments = IsPathologyMode ? currentTestResults.Where(IsClinicalCommentRow).ToList() : [];
         await using var db = await DbFactory.CreateDbContextAsync();
         services = await db.Services.AsNoTracking().ToListAsync();
         categories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(x => x.ID);
@@ -2308,6 +2925,14 @@
             currentTestResults = GetDefaultParametersForService(ServiceName(activeTestId), activeTestId);
         }
 
+        foreach (var comment in comments)
+        {
+            var index = currentTestResults.FindIndex(x => IsClinicalCommentRow(x)
+                && string.Equals(x.ParameterName.Trim(), comment.ParameterName.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (index < 0) currentTestResults.Add(comment);
+            else currentTestResults[index] = comment;
+        }
+
         Success(I18n.IsBangla ? "ইনভেস্টিগেশন সেটআপ থেকে সর্বশেষ প্যারামিটার লোড করা হয়েছে।" : "Reloaded latest parameters from Investigations Setup.");
     }
 
@@ -2323,6 +2948,14 @@
 
         await using var db = await DbFactory.CreateDbContextAsync();
         var existingParams = await db.LabTestParameters.Where(x => x.ServiceID == activeTestId).ToListAsync();
+        if (IsPathologyMode)
+            validRows.RemoveAll(x => IsClinicalCommentRow(x) && x.ParameterName == LabReportRules.ClinicalCommentName
+                && !existingParams.Any(p => p.ParameterName.Trim() == x.ParameterName.Trim()));
+        if (validRows.Count == 0)
+        {
+            Fail(I18n.T("Add at least one parameter to save as master template.", "সেভ করার জন্য কমপক্ষে একটি প্যারামিটার রাখুন।"));
+            return;
+        }
         db.LabTestParameters.RemoveRange(existingParams);
 
         for (var i = 0; i < validRows.Count; i++)
@@ -2624,7 +3257,7 @@
         }
     }
 
-    private async Task<bool> SaveResultsCoreAsync(bool showSuccess = true)
+    private async Task<bool> SaveResultsCoreAsync(bool showSuccess = true, bool forceDraft = false)
     {
         publishDependencyTarget = "publish-error";
         if (selectedMemo == null || activeTestId <= 0) return false;
@@ -2632,7 +3265,7 @@
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
         var canVerifyNow = isAdministrator || (principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue);
         if (!isAdministrator && currentDoctorProfileId.HasValue) selectedDoctorId = currentDoctorProfileId.Value;
-        var verify = canVerifyNow && isVerified;
+        var verify = !forceDraft && canVerifyNow && isVerified;
         if (verify && selectedDoctorId == 0)
         {
             publishDependencyTarget = "publish-verifier";
@@ -2673,10 +3306,12 @@
                 if (manualOrder?.Specimen is { } manualTube && (!await db.EmergencyMemos.AnyAsync(x => x.ID == selectedMemo.ID && x.PatientID == manualTube.PatientID) || !await LabSpecimenService.AncestorsUsableAsync(db, manualTube, default)))
                     throw new PublishDependencyException("The specimen has a patient mismatch or rejected parent. Review this bill's specimen.", "specimens");
                 var configuredParameters = await db.LabTestParameters.Where(x => x.ServiceID == activeTestId).ToListAsync();
+                var rowsToSave = validRows.Where(x => !IsPathologyMode || !IsClinicalCommentRow(x)
+                    || !string.IsNullOrWhiteSpace(x.ResultValue)
+                    || configuredParameters.Any(p => p.ID == x.ParameterID || p.ParameterName.Trim() == x.ParameterName.Trim())).ToList();
                 if (!IsImagingMode && verify)
                 {
-                    var required = await db.LabTestParameters.Where(x => x.ServiceID == activeTestId).ToListAsync();
-                    var missing = LabReportRules.CheckComplete(required, validRows);
+                    var missing = LabReportRules.CheckComplete(configuredParameters, rowsToSave);
                     if (missing != null) throw new PublishDependencyException(missing, "publish-parameters");
                     if (orderItems.Where(x => x.TestID == activeTestId).Sum(x => x.Quantity) > 1)
                         throw new PublishDependencyException("Repeated test occurrences must be reviewed separately in Department reports.", "department");
@@ -2694,7 +3329,7 @@
                 db.LabTestResults.RemoveRange(existing);
 
                 var now = DateTime.Now;
-                foreach (var r in validRows)
+                foreach (var r in rowsToSave)
                 {
                     var original = existing.FirstOrDefault(x => x.MachineValue != null && string.Equals(x.ParameterName.Trim(), r.ParameterName.Trim(), StringComparison.OrdinalIgnoreCase));
                     var edited = original != null && !string.Equals(original.MachineValue!.Trim(), (r.ResultValue ?? "").Trim(), StringComparison.Ordinal);
@@ -2702,6 +3337,7 @@
                     {
                         MachineValue = original?.MachineValue,
                         MachineFlag = original?.MachineFlag,
+                        MachineSourceResultId = original?.MachineSourceResultId,
                         EditedBy = edited ? (original!.EditedBy ?? CurrentUserId(principal)) : null,
                         EditedAt = edited ? (original!.EditedAt ?? now) : null,
                         MemoID = selectedMemo.ID,
@@ -2760,7 +3396,7 @@
                 Success(I18n.IsBangla ? $"{ServiceName(activeTestId)}-এর লিখিত রিপোর্ট সংরক্ষিত হয়েছে।" : $"Written report for {ServiceName(activeTestId)} saved successfully.");
             }
             await using var dbQuery = await DbFactory.CreateDbContextAsync();
-            allResults = await dbQuery.LabTestResults.AsNoTracking().Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
+            allResults = await dbQuery.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult).Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
             currentTestResults = allResults.Where(r => r.ServiceID == activeTestId).ToList();
             draftSnapshot = BuildDraftSnapshot();
             await LoadRecentOrdersAsync(dbQuery);
@@ -2774,13 +3410,74 @@
         }
     }
 
+    private static string FormatDiffNumber(decimal value) =>
+        value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string FormatSignedDelta(decimal delta) =>
+        $"{(delta > 0m ? "+" : "")}{FormatDiffNumber(delta)}%";
+
+    private void ApplyDifferentialSuggestion(LabTestResult row, decimal suggestedValue)
+    {
+        OnResultValueInput(row, FormatDiffNumber(suggestedValue));
+    }
+
+    private void ApplySplitDifferentialSuggestion(LabReportRules.DifferentialCountCheck check)
+    {
+        if (check.NeutrophilRow != null && check.SplitNeutrophil is { } sn)
+            OnResultValueInput(check.NeutrophilRow, FormatDiffNumber(sn));
+        if (check.LymphocyteRow != null && check.SplitLymphocyte is { } sl)
+            OnResultValueInput(check.LymphocyteRow, FormatDiffNumber(sl));
+    }
+
+    private void AcceptModalDiffFix(Action applyFix)
+    {
+        applyFix();
+        CloseDiffWarningModal();
+    }
+
+    private void CloseDiffWarningModal()
+    {
+        showDiffCountWarningModal = false;
+        pendingDiffCheck = null;
+    }
+
     private async Task PublishAsync()
     {
         publishFailureVisible = false; publishRecoveryUrl = null;
-        if (!IsImagingMode && selectedMemo != null && allResults.Any(x => x.SpecimenID != null))
+        if (loadingMachineDraft) return;
+        if (IsPathologyMode && machineDraft.Runs.Count > 0)
+        {
+            Fail("Review and choose the machine run before publishing this test.");
+            publishFailureVisible = true;
+            return;
+        }
+        if (IsPathologyMode && selectedMemo != null && activeTestId > 0)
+        {
+            var diffCheck = LabReportRules.EvaluateDifferentialCount(ServiceName(activeTestId), currentTestResults);
+            if (diffCheck.Applies && !diffCheck.IsHundred)
+            {
+                pendingDiffCheck = diffCheck;
+                showDiffCountWarningModal = true;
+                return;
+            }
+        }
+        if (!IsImagingMode && selectedMemo != null && (ActiveTestHasAnalyzerValues || allResults.Any(x => x.SpecimenID != null)))
         {
             await PublishMachineReportAsync();
             return;
+        }
+        if (canVerify)
+        {
+            if (selectedDoctorId == 0)
+            {
+                publishDependencyTarget = "publish-verifier";
+                Fail(I18n.IsBangla ? "রিপোর্ট প্রকাশের আগে ডাক্তার/প্যাথলজিস্ট নির্বাচন করুন।" : $"Select the {(IsImagingMode ? "radiologist" : "pathologist")} before publishing this report.");
+                publishFailureVisible = true;
+                await InvokeAsync(StateHasChanged);
+                await JS.InvokeVoidAsync("hpm.revealDependency", publishDependencyTarget);
+                return;
+            }
+            isVerified = true;
         }
         var unsavedEdits = draftSnapshot != BuildDraftSnapshot();
         if (!await SaveResultsCoreAsync(showSuccess: false))
@@ -2804,12 +3501,28 @@
         lastDraftSavedAt = DateTime.Now;
         printMode = "all";
         showResultEntryModal = false;
-        showReportPreview = true;
+        if (IsPathologyMode && ReportVerified)
+        {
+            machinePreviewServiceIds = VerifiedOrderTestIds.ToArray();
+            showReportPreview = false;
+            showMachineReportPreview = true;
+        }
+        else showReportPreview = true;
         Success(I18n.IsBangla ? "রিপোর্ট প্রকাশিত হয়েছে। প্রিন্ট করার আগে A4 প্রিভিউ দেখুন।" : "Report published. Review the A4 preview before printing.");
     }
 
     private bool showMachineReportPreview;
+    private int[] machinePreviewServiceIds = [];
     private LabDepartmentReports? machineReportPreview;
+    private List<int> VerifiedOrderTestIds => orderItems
+        .Select(x => x.TestID)
+        .Distinct()
+        .Where(tid =>
+        {
+            var rows = allResults.Where(r => r.ServiceID == tid).ToList();
+            return rows.Count > 0 && rows.All(r => r.IsVerified);
+        })
+        .ToList();
     private Task PrintMachineReportAsync() => machineReportPreview?.PrintFinalAsync() ?? Task.CompletedTask;
 
     private async Task PublishMachineReportAsync()
@@ -2844,14 +3557,20 @@
                 var uid = int.Parse(principal.FindFirstValue(ClaimTypes.NameIdentifier)!);
                 await new LabReportReleaseService(DbFactory).VerifyAsync(selectedMemo!.ID, services, selectedDoctorId, uid, administrator);
                 await using var db = await DbFactory.CreateDbContextAsync();
-                allResults = await db.LabTestResults.AsNoTracking().Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
+                allResults = await db.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult).Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
                 currentTestResults = allResults.Where(x => x.ServiceID == activeTestId).ToList();
                 isVerified = currentTestResults.Count > 0 && currentTestResults.All(x => x.IsVerified);
                 draftSnapshot = BuildDraftSnapshot();
                 showResultEntryModal = false;
                 showReportPreview = false;
+                machinePreviewServiceIds = [activeTestId];
                 showMachineReportPreview = true;
                 Success(I18n.IsBangla ? "রিপোর্ট প্রকাশিত হয়েছে। এখন Print দিন।" : "Report published. Ready to print.");
+                if (initialized)
+                {
+                    try { await LoadRecentOrdersAsync(db); }
+                    catch (Exception ex) { Logger.LogWarning(ex, "Could not refresh the pathology orders queue after publishing."); }
+                }
                 return;
             }
             catch (InvalidOperationException ex) { error = ex.Message; target = "publish-parameters"; }
@@ -2898,7 +3617,7 @@
 
     // Saves typed values on a test whose results came from the analyzer. The analyzer's own value stays in MachineValue;
     // ResultValue/Flag (what the report prints) take the edited value, with who edited it and when.
-    private async Task<bool> SaveMachineEditsAsync()
+    private async Task<bool> SaveMachineEditsAsync(bool forceDraft = false)
     {
         if (selectedMemo == null || activeTestId <= 0) return true;
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
@@ -2913,9 +3632,32 @@
             var parameters = await db.LabTestParameters.Where(x => x.ServiceID == activeTestId).ToListAsync();
             var now = DateTime.Now;
             var saved = new List<(LabTestResult Row, LabTestResult Target)>();
+            var clearedComments = new List<LabTestResult>();
+            if (forceDraft && stored.Any(x => x.IsVerified))
+            {
+                if (!canVerifyNow)
+                {
+                    publishDependencyTarget = "department";
+                    Fail(I18n.IsBangla ? "এই রিপোর্ট ইতিমধ্যে সত্যায়িত। ড্রাফট করতে Doctor বা Administrator লাগবে।" : "This report is already verified. A doctor or administrator must move it back to draft.");
+                    return false;
+                }
+                if (!isAdministrator && stored.Any(x => x.IsVerified && x.ReportedBy != currentDoctorProfileId))
+                {
+                    Fail(I18n.IsBangla ? "অন্য ডাক্তারের সত্যায়িত রিপোর্ট বদলাতে Administrator লাগবে।" : "A report verified by another doctor requires an administrator.");
+                    return false;
+                }
+                foreach (var item in stored)
+                {
+                    item.IsVerified = false;
+                    item.ReportedAt = null;
+                }
+                var sampleDraft = await db.LabSampleCollections.FirstOrDefaultAsync(x => x.MemoID == selectedMemo.ID && x.ServiceID == activeTestId);
+                if (sampleDraft != null) sampleDraft.Status = "InProcess";
+            }
             foreach (var row in currentTestResults.Where(x => !IsManualExtra(x) && !IsGroupHeaderRow(x) && !string.IsNullOrWhiteSpace(x.ParameterName)))
             {
                 var value = row.ResultValue?.Trim() ?? "";
+                var unitValue = string.IsNullOrWhiteSpace(row.Unit) ? null : row.Unit.Trim();
                 var flag = string.IsNullOrWhiteSpace(row.Flag) ? "Normal" : row.Flag;
                 var target = row.ID > 0 ? stored.FirstOrDefault(x => x.ID == row.ID) : null;
                 if (target == null)
@@ -2928,15 +3670,19 @@
                     {
                         MemoID = selectedMemo.ID, ServiceID = activeTestId, ParameterID = parameter?.ID, ParameterName = row.ParameterName.Trim(),
                         SpecimenID = tubeRow.SpecimenID, MemoItemID = tubeRow.MemoItemID, Occurrence = tubeRow.Occurrence,
-                        Unit = parameter?.Unit ?? row.Unit, ReferenceRange = parameter?.ReferenceRange ?? row.ReferenceRange, Status = "Active",
-                        IsVerified = stored.Count > 0 && stored.All(x => x.IsVerified), ReportedBy = tubeRow.ReportedBy, ReportedAt = tubeRow.ReportedAt
+                        Unit = unitValue ?? parameter?.Unit, ReferenceRange = parameter?.ReferenceRange ?? row.ReferenceRange, Status = "Active",
+                        IsVerified = !forceDraft && stored.Count > 0 && stored.All(x => x.IsVerified),
+                        ReportedBy = forceDraft ? (selectedDoctorId != 0 ? selectedDoctorId : tubeRow.ReportedBy) : tubeRow.ReportedBy,
+                        ReportedAt = forceDraft ? null : tubeRow.ReportedAt
                     };
                     db.LabTestResults.Add(target);
                 }
-                else if (string.Equals(target.ResultValue?.Trim() ?? "", value, StringComparison.Ordinal) && string.Equals(target.Flag ?? "Normal", flag, StringComparison.Ordinal))
+                else if (string.Equals(target.ResultValue?.Trim() ?? "", value, StringComparison.Ordinal)
+                    && string.Equals(target.Flag ?? "Normal", flag, StringComparison.Ordinal)
+                    && string.Equals(target.Unit?.Trim() ?? "", unitValue ?? "", StringComparison.Ordinal))
                     continue;
 
-                if (target.ID > 0 && target.IsVerified)
+                if (!forceDraft && target.IsVerified && (target.ID > 0 || (IsPathologyMode && IsClinicalCommentRow(row))))
                 {
                     // Changing a signed value is an amendment: only a doctor/administrator may do it, and it is re-signed.
                     if (!canVerifyNow)
@@ -2954,7 +3700,16 @@
                     else { target.IsVerified = false; target.ReportedAt = null; }
                 }
 
+                if (IsPathologyMode && IsClinicalCommentRow(row) && value.Length == 0 && target.ParameterID == null
+                    && !parameters.Any(p => p.ParameterName.Trim() == target.ParameterName.Trim()))
+                {
+                    db.LabTestResults.Remove(target);
+                    clearedComments.Add(row);
+                    continue;
+                }
+
                 target.ResultValue = value;
+                if (unitValue != null) target.Unit = unitValue;
                 if (target.MachineValue != null && string.Equals(target.MachineValue.Trim(), value, StringComparison.Ordinal))
                 {
                     target.Flag = string.IsNullOrWhiteSpace(target.MachineFlag) ? flag : target.MachineFlag;
@@ -2967,13 +3722,14 @@
                 }
                 saved.Add((row, target));
             }
-            if (saved.Count > 0)
+            if (db.ChangeTracker.HasChanges())
             {
                 await db.SaveChangesAsync();
+                foreach (var row in clearedComments) currentTestResults.Remove(row);
                 foreach (var (row, target) in saved)
                 {
                     row.ID = target.ID; row.ParameterID = target.ParameterID; row.SpecimenID = target.SpecimenID; row.MemoItemID = target.MemoItemID; row.Occurrence = target.Occurrence;
-                    row.ResultValue = target.ResultValue; row.Flag = target.Flag; row.EditedBy = target.EditedBy; row.EditedAt = target.EditedAt;
+                    row.ResultValue = target.ResultValue; row.Unit = target.Unit; row.Flag = target.Flag; row.EditedBy = target.EditedBy; row.EditedAt = target.EditedAt;
                     row.IsVerified = target.IsVerified; row.ReportedBy = target.ReportedBy; row.ReportedAt = target.ReportedAt;
                 }
             }
@@ -2983,11 +3739,11 @@
             Fail((I18n.IsBangla ? "এডিট করা মান সংরক্ষণ করা যায়নি: " : "Could not save the edited values: ") + ex.GetBaseException().Message);
             return false;
         }
-        return await SaveReportExtrasAsync();
+        return await SaveReportExtrasAsync(refreshQueue: forceDraft);
     }
 
     // Saves the method note and typed extras (ESR, Blood Film) of the active test; analyzer values are never rewritten here.
-    private async Task<bool> SaveReportExtrasAsync()
+    private async Task<bool> SaveReportExtrasAsync(bool refreshQueue = false)
     {
         if (selectedMemo == null || activeTestId <= 0) return true;
         try
@@ -3023,7 +3779,11 @@
                 target.IsVerified = verified; target.ReportedBy = signer?.ReportedBy; target.ReportedAt = signer?.ReportedAt;
             }
             await db.SaveChangesAsync();
-            allResults = await db.LabTestResults.AsNoTracking().Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
+            allResults = await db.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult).Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
+            if (refreshQueue && initialized)
+            {
+                await LoadRecentOrdersAsync(db);
+            }
             // Keep the verifier fields as they were loaded; only note and extras are saved here.
             using var original = System.Text.Json.JsonDocument.Parse(string.IsNullOrWhiteSpace(draftSnapshot) ? "{\"DoctorId\":0,\"Verified\":false}" : draftSnapshot);
             var doctor = selectedDoctorId; var verifiedTick = isVerified;
@@ -3091,7 +3851,7 @@
             {
                 var uid = int.Parse(principal.FindFirstValue(ClaimTypes.NameIdentifier)!);
                 await new LabReportReleaseService(DbFactory).VerifyAsync(selectedMemo.ID, orderItems.Select(x => x.TestID).Distinct().ToArray(), selectedDoctorId, uid, isAdministrator);
-                allResults = await db.LabTestResults.AsNoTracking().Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
+                allResults = await db.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult).Where(x => x.MemoID == selectedMemo.ID).ToListAsync();
                 isVerified = true; await LoadRecentOrdersAsync(db); Success("Selected pathology tests verified after completeness checks."); return;
             }
             foreach (var r in results)
@@ -3158,7 +3918,7 @@
         sb.AppendLine($"--- {Branding.HospitalName} ---");
         sb.AppendLine($"{(IsSpecialMode ? "SPECIAL INVESTIGATION REPORT" : IsImagingMode ? "RADIOLOGY REPORT" : "DIAGNOSTIC LAB REPORT")}");
         sb.AppendLine($"Patient: {selectedMemo.PatientName} (PID: {selectedMemo.PatientID ?? "Walk-in"}) | {selectedMemo.Age} / {selectedMemo.Sex}");
-        sb.AppendLine($"Bill No: #D{selectedMemo.ID} | Date: {selectedMemo.TransDate:dd/MM/yyyy}");
+        sb.AppendLine($"Bill No: B{selectedMemo.ID:D8} | Date: {selectedMemo.TransDate:dd/MM/yyyy}");
         sb.AppendLine($"Test: {ServiceName(activeTestId)}");
         sb.AppendLine("--------------------------------");
         foreach (var r in currentTestResults.Where(x => !string.IsNullOrWhiteSpace(x.ParameterName)))
@@ -3195,10 +3955,15 @@
             await SelectOrder(id);
             if (selectedMemo?.ID != id) return;
             printMode = "all";
+            var allTestIds = orderItems.Select(x => x.TestID).Distinct().ToArray();
             await using var db = await DbFactory.CreateDbContextAsync();
-            await LabReportReleaseService.ValidateAsync(db, id, orderItems.Select(x => x.TestID).Distinct().ToArray(), true);
+            await LabReportReleaseService.ValidateAsync(db, id, allTestIds, true);
             showResultEntryModal = false;
-            if (allResults.Any(x => x.SpecimenID != null)) showMachineReportPreview = true;
+            if (IsPathologyMode || allResults.Any(x => x.SpecimenID != null))
+            {
+                machinePreviewServiceIds = allTestIds;
+                showMachineReportPreview = true;
+            }
             else showReportPreview = true;
         }
         // Preview never falls back to the result-entry form: say why the final report cannot open.
@@ -3244,6 +4009,9 @@
         allResults.Clear();
         currentTestResults.Clear();
         initialTemplateBackup.Clear();
+        machineDraft = new([]);
+        selectedMachineRun = null;
+        confirmedMachineFinalStatus = false;
         activeTestId = 0;
         queueSearchQuery = "";
         queueStatusFilter = "all";
@@ -3426,6 +4194,38 @@
         if (currentSample?.ReceivedAt != null) return currentSample.ReceivedAt.Value.ToString("dd/MM/yyyy hh:mm tt");
         if (currentSample?.ProcessingStartedAt != null) return currentSample.ProcessingStartedAt.Value.ToString("dd/MM/yyyy hh:mm tt");
         return "Not recorded";
+    }
+
+    private string GetReportDeliveryTime(IEnumerable<int> testIds)
+    {
+        var ids = testIds.ToHashSet();
+        var dates = allResults.Where(x => ids.Contains(x.ServiceID) && x.ReportedAt != null).Select(x => x.ReportedAt!.Value).ToList();
+        if (dates.Count > 0) return dates.Max().ToString("dd/MM/yyyy hh:mm tt");
+        if (currentSample?.CompletedAt != null) return currentSample.CompletedAt.Value.ToString("dd/MM/yyyy hh:mm tt");
+        return DateTime.Now.ToString("dd/MM/yyyy hh:mm tt");
+    }
+
+    private string GetPreviewSampleId(IEnumerable<int> testIds)
+    {
+        var ids = testIds.ToHashSet();
+        var codes = selectedMemoSpecimens
+            .Where(s => s.Tests.Any(t => ids.Contains(t.ServiceID)) && !string.IsNullOrWhiteSpace(s.Barcode))
+            .Select(s => s.Barcode)
+            .Distinct()
+            .ToList();
+        return codes.Count > 0 ? string.Join(", ", codes) : "—";
+    }
+
+    private string GetPreviewSpecimenType(IEnumerable<int> testIds)
+    {
+        var ids = testIds.ToHashSet();
+        var types = selectedMemoSpecimens
+            .Where(s => s.Tests.Any(t => ids.Contains(t.ServiceID)) && !string.IsNullOrWhiteSpace(s.SpecimenType))
+            .Select(s => s.SpecimenType.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (types.Count > 0) return string.Join(", ", types);
+        return string.IsNullOrWhiteSpace(currentSampleType) ? "Blood" : currentSampleType;
     }
 
     private List<int> GetTestsToDisplay()
@@ -3778,6 +4578,8 @@
 
     public void Dispose()
     {
+        machineArrivalLifetime.Cancel();
+        machineArrivalLifetime.Dispose();
         I18n.OnLanguageChanged -= HandleLanguageChanged;
         Navigation.LocationChanged -= HandleLocationChanged;
     }

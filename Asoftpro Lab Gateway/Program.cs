@@ -22,6 +22,18 @@ internal static class Program
             ServiceBase.Run(new ReceiverService());
             return;
         }
+        var executable = Environment.ProcessPath!;
+        var installed = Path.Combine(GatewayConfig.InstallDirectory, ApplicationDeployment.ExecutableName);
+        if (args.Contains("--upgrade"))
+        {
+            Environment.ExitCode = RunUpgrade(executable, installed, elevatedChild: true);
+            return;
+        }
+        if (args.Length == 0 && File.Exists(GatewayConfig.ConfigFile) && ApplicationDeployment.IsExternalRelease(executable, installed))
+        {
+            Environment.ExitCode = RunUpgrade(executable, installed, elevatedChild: false);
+            return;
+        }
         var connectionIndex = Array.IndexOf(args, "--connections");
         var connectionDevice = connectionIndex >= 0 && connectionIndex + 1 < args.Length ? args[connectionIndex + 1] : "MAGLUMI800";
         if (!DeviceCatalog.All.Any(d => d.Id == connectionDevice && d.DriverAvailable)) return;
@@ -82,6 +94,37 @@ internal static class Program
                 GatewayDiagnostics.Error("Gateway", "Startup", "STARTUP_FAILED", e, "Run the installed EXE with --setup to repair configuration.");
                 System.Windows.MessageBox.Show("Could not open the gateway. " + SafeError.Describe(e) + "\nRun the installed EXE with --setup to repair configuration.");
             }
+        }
+    }
+
+    private static int RunUpgrade(string executable, string installed, bool elevatedChild)
+    {
+        try
+        {
+            if (ApplicationDeployment.IsNewerRelease(executable, installed))
+            {
+                if (IsAdministrator()) WindowsInstaller.UpgradeAsync(executable, installed).GetAwaiter().GetResult();
+                else
+                {
+                    if (elevatedChild) throw new InvalidOperationException("Gateway updates require Windows administrator permission.");
+                    using var updater = Process.Start(new ProcessStartInfo(executable, "--upgrade") { UseShellExecute = true, Verb = "runas" })
+                        ?? throw new InvalidOperationException("Could not open the Gateway updater.");
+                    updater.WaitForExit();
+                    if (updater.ExitCode != 0) return updater.ExitCode;
+                }
+            }
+            if (!elevatedChild) Process.Start(new ProcessStartInfo(installed) { UseShellExecute = true })?.Dispose();
+            return 0;
+        }
+        catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 1223)
+        {
+            return 1;
+        }
+        catch (Exception error)
+        {
+            GatewayDiagnostics.Error("Gateway", "Setup", "UPGRADE_FAILED", error, "Check the Windows receiver service and retry from the extracted release.");
+            System.Windows.MessageBox.Show("Could not update Lab Gateway. " + SafeError.Describe(error), "Asoftpro Lab Gateway");
+            return 1;
         }
     }
 

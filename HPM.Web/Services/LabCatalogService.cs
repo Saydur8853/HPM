@@ -10,7 +10,7 @@ namespace HPM.Web.Services;
 
 /// <summary>
 /// Keeps a JSON copy of every lab test's report layout (parameters, units, reference ranges, department, review state)
-/// in App_Data/lab-report-parameters.json.
+/// in a hospital's writable layout backup.
 /// - The file is rewritten automatically whenever the app adds, edits or deletes a parameter or report setting.
 /// - When a test has no parameters in the database, its layout is restored from the file.
 /// The database stays the source of truth: the file never overwrites parameters that already exist.
@@ -18,7 +18,8 @@ namespace HPM.Web.Services;
 public sealed class LabCatalogService(string catalogPath, IServiceProvider services, ILogger<LabCatalogService> logger)
 {
     public const string FileName = "lab-report-parameters.json";
-    private static readonly JsonSerializerOptions Json = new()
+    public const string BackupFileName = "lab-report-parameters.local.json";
+    internal static readonly JsonSerializerOptions Json = new()
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -31,8 +32,14 @@ public sealed class LabCatalogService(string catalogPath, IServiceProvider servi
     private Catalog? cached;
     private DateTime cachedStamp;
 
-    public sealed record Catalog(int SchemaVersion, DateTime GeneratedAt, string Note, List<CatalogTest> Tests);
-    public sealed record CatalogTest(int ServiceId, string TestName, string? BilledName, string? Department, string? LayoutStatus, string? ReviewNote, List<CatalogParameter> Parameters);
+    public sealed record Catalog(int SchemaVersion, DateTime GeneratedAt, string Note, List<CatalogTest> Tests, List<CatalogCategory>? Categories = null);
+    public sealed record CatalogTest(int ServiceId, string TestName, string? BilledName, string? Department, string? LayoutStatus,
+        string? ReviewNote, List<CatalogParameter> Parameters, CatalogService? Service = null,
+        List<string>? Aliases = null, string? PreviousName = null);
+    public sealed record CatalogCategory(int Id, string Name, string DiagnosticType, decimal? ServiceCharge = null, bool? IsPercentage = null);
+    public sealed record CatalogService(int CategoryId, string DiagnosticType, string? Sku, decimal? SaleRate, int? DeliveryHours,
+        decimal? BuyRate = null, bool? IsVATApp = null, int? InvestigationModuleId = null, string? DiscountType = null,
+        decimal? DiscountValue = null, DateTime? DiscountStart = null, DateTime? DiscountEnd = null);
     public sealed record CatalogParameter(string Name, string? Unit, string? ReferenceRange, bool IsHeading, bool IsOptional);
 
     public string CatalogPath => catalogPath;
@@ -130,15 +137,7 @@ public sealed class LabCatalogService(string catalogPath, IServiceProvider servi
         var restored = 0;
         foreach (var test in candidates.Where(x => existing.Contains(x.ServiceId) && !configured.Contains(x.ServiceId)))
         {
-            for (var i = 0; i < test.Parameters.Count; i++)
-            {
-                var p = test.Parameters[i];
-                db.LabTestParameters.Add(new LabTestParameter
-                {
-                    ServiceID = test.ServiceId, ParameterName = Clip(p.Name, 100)!, Unit = Clip(p.Unit, 50), ReferenceRange = Clip(p.ReferenceRange, 200),
-                    SortOrder = i + 1, IsHeading = p.IsHeading, IsOptional = p.IsOptional
-                });
-            }
+            AddParameters(db, test, test.ServiceId);
             var department = LabReportRules.Departments.FirstOrDefault(d => d == test.Department);
             if (department != null && !settings.ContainsKey(test.ServiceId))
                 db.LabReportSettings.Add(new LabReportSetting { ServiceID = test.ServiceId, Department = department, LayoutStatus = "Draft", LayoutNote = Clip(test.ReviewNote, 300) });
@@ -149,7 +148,20 @@ public sealed class LabCatalogService(string catalogPath, IServiceProvider servi
         return restored;
     }
 
-    private static string? Clip(string? value, int max)
+    internal static void AddParameters(HpmDbContext db, CatalogTest test, int serviceId)
+    {
+        for (var i = 0; i < test.Parameters.Count; i++)
+        {
+            var p = test.Parameters[i];
+            db.LabTestParameters.Add(new LabTestParameter
+            {
+                ServiceID = serviceId, ParameterName = Clip(p.Name, 100)!, Unit = Clip(p.Unit, 50), ReferenceRange = Clip(p.ReferenceRange, 200),
+                SortOrder = i + 1, IsHeading = p.IsHeading, IsOptional = p.IsOptional
+            });
+        }
+    }
+
+    internal static string? Clip(string? value, int max)
     {
         var v = value?.Trim();
         return string.IsNullOrEmpty(v) ? null : v.Length > max ? v[..max] : v;

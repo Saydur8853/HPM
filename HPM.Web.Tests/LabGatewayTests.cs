@@ -12,6 +12,42 @@ public sealed class LabGatewayTests
     private static readonly Guid GatewayId = Guid.Parse("881aab05-d7dc-4df7-98e5-0dcc1f109020");
 
     [Fact]
+    public async Task Bc760_preset_keeps_manual_mappings_and_only_adds_unique_compatible_cbc_parameters()
+    {
+        var factory = await SeedAsync();
+        await using (var db = factory.CreateDbContext())
+        {
+            (await db.Services.SingleAsync()).Name = "CBC, ESR";
+            db.LabTestParameters.AddRange(
+                new LabTestParameter { ServiceID = 32, ParameterName = "Total Leucocyte Count", Unit = "10^9/L" },
+                new LabTestParameter { ServiceID = 32, ParameterName = "Haematocrit/PCV", Unit = "L/L" },
+                new LabTestParameter { ServiceID = 32, ParameterName = "ESR (Westergren Method)", Unit = "mm in 1st hour" },
+                new LabTestParameter { ServiceID = 32, ParameterName = "NRBC", Unit = "%" },
+                new LabTestParameter { ServiceID = 32, ParameterName = "MCV", Unit = "fL" },
+                new LabTestParameter { ServiceID = 32, ParameterName = "MCV", Unit = "fL" });
+            await db.SaveChangesAsync();
+        }
+
+        var service = new LabGatewayService(factory);
+        var outcome = await service.AddBc760CbcMappingsAsync(GatewayId, 32);
+        Assert.Equal(1, outcome.Added);
+        Assert.Equal(1, outcome.AlreadyMapped);
+        Assert.Contains("Haematocrit/PCV", outcome.NeedsReview);
+        Assert.Contains("MCV", outcome.NeedsReview);
+        Assert.Equal(0, (await service.AddBc760CbcMappingsAsync(GatewayId, 32)).Added);
+
+        await using var verify = factory.CreateDbContext();
+        var mappings = await verify.LabGatewayMappings.ToListAsync();
+        Assert.Equal(2, mappings.Count);
+        Assert.Contains(mappings, x => x.TestCode == "HGB" && x.ParameterID == 7);
+        var wbc = Assert.Single(mappings, x => x.TestCode == "6690-2");
+        Assert.Equal("10^3/uL", wbc.ExpectedUnit);
+        Assert.Equal("10^9/L", wbc.ReportUnit);
+        Assert.Equal(1m, wbc.ValueFactor);
+        Assert.Empty(verify.LabTestResults);
+    }
+
+    [Fact]
     public async Task Result_is_matched_to_bill_and_parameter_and_imported_unverified_only_once()
     {
         var factory = await SeedAsync(); var service = new LabGatewayService(factory); var payload = Payload(); payload.Flag = "H^^A^^^^";
@@ -58,7 +94,17 @@ public sealed class LabGatewayTests
         if (scenario == "missing-mapping") payload.TestCode = "UNKNOWN";
         if (scenario == "wrong-unit") payload.Unit = "g/L";
         if (scenario == "preliminary") payload.SourceStatus = "P";
-        await service.ReceiveAsync(GatewayId, payload);
+        if (scenario is "patient-only" or "missing-bill" or "wrong-test")
+        {
+            await using var oldInbox = factory.CreateDbContext();
+            oldInbox.LabGatewayIncomingResults.Add(new()
+            {
+                GatewayID = GatewayId, EventID = payload.EventId, SampleID = payload.SampleId,
+                DeviceID = payload.DeviceId, TestCode = payload.TestCode, Value = payload.Value
+            });
+            await oldInbox.SaveChangesAsync();
+        }
+        else await service.ReceiveAsync(GatewayId, payload);
         long id;
         await using (var db = factory.CreateDbContext())
         {
@@ -73,6 +119,46 @@ public sealed class LabGatewayTests
         await using var verify = factory.CreateDbContext();
         Assert.Equal("Needs attention", (await verify.LabGatewayIncomingResults.SingleAsync()).Status);
         Assert.DoesNotContain(await verify.LabTestResults.ToListAsync(), x => x.ResultValue == "12.1");
+    }
+
+    [Theory]
+    [InlineData("2")]
+    [InlineData("2612090001")]
+    [InlineData("PATIENT-A")]
+    [InlineData("SMP-9999-32")]
+    [InlineData("SMP-1250-99")]
+    public async Task Unregistered_sample_is_rejected_before_writing_to_the_inbox(string sample)
+    {
+        var factory = await SeedAsync();
+        var service = new LabGatewayService(factory);
+        var payload = Payload();
+        payload.SampleId = sample;
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => service.ReceiveAsync(GatewayId, payload));
+        Assert.Equal(nameof(GatewayResultRequest.SampleId), error.ParamName);
+        await using var db = factory.CreateDbContext();
+        Assert.Empty(await db.LabGatewayIncomingResults.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Registered_tube_can_receive_results_before_collection_and_mapping()
+    {
+        var factory = await SeedAsync();
+        var payload = Payload();
+        payload.SampleId = "2612090001";
+        payload.TestCode = "UNMAPPED";
+        await using (var db = factory.CreateDbContext())
+        {
+            db.LabSpecimens.Add(new() { Barcode = payload.SampleId, MemoID = 1250, PatientID = "PATIENT-A", SpecimenType = "Whole blood" });
+            await db.SaveChangesAsync();
+        }
+
+        var service = new LabGatewayService(factory);
+        Assert.Equal("Stored", (await service.ReceiveAsync(GatewayId, payload)).Status);
+        Assert.Equal("Stored", (await service.ReceiveAsync(GatewayId, payload)).Status);
+        await using var verify = factory.CreateDbContext();
+        Assert.Equal(payload.SampleId, (await verify.LabGatewayIncomingResults.SingleAsync()).SampleID);
+        Assert.Empty(await verify.LabTestResults.ToListAsync());
     }
 
     [Fact]
@@ -103,6 +189,137 @@ public sealed class LabGatewayTests
         Assert.False(LabGatewayService.TokenMatches(new string('B', 64), LabGatewayService.HashToken(token)));
         var payload = Payload(); payload.Value = new string('x', 4001); Assert.False(payload.IsValid());
         payload.Value = ""; Assert.False(payload.IsValid()); payload.Value = "12"; payload.EventId = Guid.Empty; Assert.False(payload.IsValid());
+    }
+
+    [Fact]
+    public async Task Bc760_extra_parameters_filter_audit_codes_insert_for_one_report_only_and_group_properly()
+    {
+        var factory = await SeedAsync();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.LabTestParameters.AddRange(
+                new LabTestParameter { ID = 8, ServiceID = 32, ParameterName = "Total Leucocyte Count", Unit = "10^9/L", SortOrder = 2 },
+                new LabTestParameter { ID = 9, ServiceID = 32, ParameterName = "Platelet Count", Unit = "10^9/L", SortOrder = 3 },
+                new LabTestParameter { ID = 10, ServiceID = 32, ParameterName = "ESR", Unit = "mm", SortOrder = 4, IsOptional = true });
+            await db.SaveChangesAsync();
+        }
+
+        var service = new LabGatewayService(factory);
+        foreach (var (code, val, unit, range) in new[]
+        {
+            ("16358", "Review", "", "^"),
+            ("09999", "Review", "", "^"),
+            ("51584-1", "0.02", "10^3/uL", "0.00^999.99"),
+            ("32207-3", "15.4", "", "15.0^17.0"),
+            ("10002", "0.187", "%", "0.108^0.282")
+        })
+        {
+            var req = Payload();
+            req.TestCode = code;
+            req.Value = val;
+            req.Unit = unit;
+            req.ReferenceRange = range;
+            await service.ReceiveAsync(GatewayId, req);
+        }
+
+        var draft = await service.FillReportDraftAsync(1250, 32, reviewer: 7);
+        Assert.Null(draft.Notice);
+        Assert.NotNull(draft.ExtraParameters);
+        Assert.Equal(["IMG#", "PDW", "PCT"], draft.ExtraParameters!.Select(x => x.Name).ToArray());
+        Assert.Equal("WBC", draft.ExtraParameters.Single(x => x.Name == "IMG#").Group);
+        Assert.Equal("Platelets", draft.ExtraParameters.Single(x => x.Name == "PDW").Group);
+        Assert.Equal("15.0 - 17.0", draft.ExtraParameters.Single(x => x.Name == "PDW").ReferenceRange);
+
+        var added = await service.IncludeExtraMachineParametersAsync(1250, 32, draft.ExtraParameters.Select(x => x.IncomingId).ToArray(), reviewer: 7);
+        Assert.Equal(3, added);
+
+        await using (var db = factory.CreateDbContext())
+        {
+            // Master layout untouched (only original 4 parameters).
+            Assert.Equal(4, await db.LabTestParameters.CountAsync(x => x.ServiceID == 32));
+            var stored = await db.LabTestResults.Where(x => x.MemoID == 1250 && x.ServiceID == 32).ToListAsync();
+            Assert.Equal(3, stored.Count);
+            Assert.All(stored, r => Assert.Null(r.ParameterID));
+
+            // Group ordering puts IMG# after WBC and PDW/PCT after Platelets (before ESR).
+            var templates = await db.LabTestParameters.Where(x => x.ServiceID == 32).OrderBy(x => x.SortOrder).ToListAsync();
+            var combined = templates.Select(t => new LabTestResult { ParameterID = t.ID, ParameterName = t.ParameterName }).Concat(stored).ToList();
+            var ordered = LabGatewayService.OrderResultsWithRelatedGroups(templates, combined).Select(x => x.ParameterName).ToArray();
+            Assert.Equal(["Haemoglobin", "Total Leucocyte Count", "IMG#", "Platelet Count", "PDW", "PCT", "ESR"], ordered);
+
+            // Removal restores incoming row to Received.
+            var pdwId = stored.Single(x => x.ParameterName == "PDW").ID;
+            Assert.True(await service.RemoveExtraMachineParameterAsync(pdwId, reviewer: 7));
+        }
+
+        var afterRemove = await service.FillReportDraftAsync(1250, 32, reviewer: 7);
+        Assert.Equal(["PDW"], afterRemove.ExtraParameters!.Select(x => x.Name).ToArray());
+    }
+
+    [Fact]
+    public async Task Machine_unit_overrides_report_unit_for_unconverted_values_and_falls_back_when_blank()
+    {
+        var factory = await SeedAsync();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.LabTestParameters.AddRange(
+                new LabTestParameter { ID = 8, ServiceID = 32, ParameterName = "Total Leucocyte Count", Unit = "10^9/L", ReferenceRange = "4 - 11" },
+                new LabTestParameter { ID = 9, ServiceID = 32, ParameterName = "RDW-SD", Unit = "fL", ReferenceRange = "37 - 54" });
+            db.LabGatewayMappings.AddRange(
+                new LabGatewayMapping { GatewayID = GatewayId, DeviceID = "BC760", TestCode = "WBC", ParameterID = 8, ServiceID = 32, ExpectedUnit = "10^3/uL", ReportUnit = "10^9/L" },
+                new LabGatewayMapping { GatewayID = GatewayId, DeviceID = "BC760", TestCode = "RDW-SD", ParameterID = 9, ServiceID = 32, ExpectedUnit = "", ReportUnit = "fL" });
+            await db.SaveChangesAsync();
+        }
+
+        var service = new LabGatewayService(factory);
+        var wbcReq = Payload(); wbcReq.TestCode = "WBC"; wbcReq.Value = "7.24"; wbcReq.Unit = "10^3/uL";
+        var rdwReq = Payload(); rdwReq.TestCode = "RDW-SD"; rdwReq.Value = "45.0"; rdwReq.Unit = "";
+        await service.ReceiveAsync(GatewayId, wbcReq);
+        await service.ReceiveAsync(GatewayId, rdwReq);
+        await service.FillReportDraftAsync(1250, 32, reviewer: 7);
+
+        await using var check = factory.CreateDbContext();
+        var wbc = await check.LabTestResults.SingleAsync(x => x.MemoID == 1250 && x.ParameterID == 8);
+        var rdw = await check.LabTestResults.SingleAsync(x => x.MemoID == 1250 && x.ParameterID == 9);
+        Assert.Equal("10^3/uL", wbc.Unit);
+        Assert.Equal("fL", rdw.Unit);
+    }
+
+    [Fact]
+    public void Differential_count_check_flags_non_100_on_cbc_and_ignores_absolute_counts()
+    {
+        var rows = new List<LabTestResult>
+        {
+            new() { ParameterName = "Differential Leucocyte Count", Flag = "Header" },
+            new() { ParameterName = "Neutrophil", ResultValue = "63", Unit = "%" },
+            new() { ParameterName = "Lymphocyte", ResultValue = "22.6", Unit = "%" },
+            new() { ParameterName = "Monocyte", ResultValue = "07", Unit = "%" },
+            new() { ParameterName = "Eosinophil", ResultValue = "06", Unit = "%" },
+            new() { ParameterName = "Basophil", ResultValue = "00", Unit = "%" },
+            new() { ParameterName = "Absolute Leucocyte Count", Flag = "Header" },
+            new() { ParameterName = "Absolute Neutrophil", ResultValue = "4.62", Unit = "10^3/uL" },
+            new() { ParameterName = "IMG%", ResultValue = "0.5", Unit = "%" }
+        };
+
+        var check = LabReportRules.EvaluateDifferentialCount("CBC, ESR", rows);
+        Assert.True(check.Applies);
+        Assert.False(check.IsHundred);
+        Assert.Equal(98.6m, check.Total);
+        Assert.Equal(5, check.Items.Count);
+        Assert.Equal(64.4m, check.SuggestedNeutrophil);
+        Assert.Equal(24.0m, check.SuggestedLymphocyte);
+        Assert.Equal(63.7m, check.SplitNeutrophil);
+        Assert.Equal(23.3m, check.SplitLymphocyte);
+        Assert.Equal(100.0m, check.SplitNeutrophil!.Value + check.SplitLymphocyte!.Value + 7m + 6m + 0m);
+
+        rows[1].ResultValue = "64.4";
+        var ok = LabReportRules.EvaluateDifferentialCount("CBC (Complete Blood Count) with ESR", rows);
+        Assert.True(ok.Applies);
+        Assert.True(ok.IsHundred);
+        Assert.Equal(100.0m, ok.Total);
+
+        var nonCbc = LabReportRules.EvaluateDifferentialCount("Uric Acid", rows);
+        Assert.False(nonCbc.Applies);
     }
 
     internal static GatewayResultRequest Payload() => new() { EventId = Guid.NewGuid(), DeviceId = "BC760", SampleId = "SMP-1250-32", TestCode = "HGB", Value = "12.1", Unit = "g/dL", Flag = "H", SourceStatus = "F" };

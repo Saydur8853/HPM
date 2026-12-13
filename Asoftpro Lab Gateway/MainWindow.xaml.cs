@@ -30,7 +30,9 @@ public partial class MainWindow : Window
         VersionText.Text = $"Version {version}";
         foreach (var device in DeviceCatalog.All)
         {
-            var panel = new DevicePanel(device);
+            var panel = new DevicePanel(device, !preview && device.Id == "BC760"
+                ? (id, tubeBarcode) => new GatewayStore(this.config, device.Id).QueueSavedBc760ForHpmAsync(id, tubeBarcode, lifetime.Token)
+                : null);
             panel.ConnectionRequested += (_, _) => OpenConnectionSettings(device.Id);
             panel.DataRequested += async (_, _) => { if (loaded) await RefreshAsync(); };
             panels.Add(device.Id, panel);

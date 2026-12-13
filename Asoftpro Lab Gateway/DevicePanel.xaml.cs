@@ -10,15 +10,19 @@ public partial class DevicePanel : UserControl
     private readonly HistoryBrowseState resultsState = new(), messagesState = new();
     private DataTable? resultsTable, messagesTable;
     private bool ready, applyingRows, synchronizing, loading;
+    private bool queuingForHpm;
     private string? loadError;
+    private readonly Func<long, string, Task<bool>>? queueForHpm;
     public LabDevice Device { get; }
     public HistoryKind Kind => HistoryTabs.SelectedIndex == 1 ? HistoryKind.Messages : HistoryKind.Results;
     public HistoryBrowseState BrowseState => Kind == HistoryKind.Results ? resultsState : messagesState;
     public event EventHandler? ConnectionRequested;
     public event EventHandler? DataRequested;
-    public DevicePanel(LabDevice device)
+    public DevicePanel(LabDevice device, Func<long, string, Task<bool>>? queueForHpm = null)
     {
+        this.queueForHpm = queueForHpm;
         InitializeComponent(); Device = device; DeviceName.Text = device.Name;
+        QueueForHpmPanel.Visibility = queueForHpm == null ? Visibility.Collapsed : Visibility.Visible;
         ConfigureButton.Visibility = device.DriverAvailable ? Visibility.Visible : Visibility.Collapsed;
         SetStatus(device.DriverAvailable ? "Not configured" : "Driver not configured");
         ClearData(); ready = true; UpdatePaging();
@@ -105,7 +109,33 @@ public partial class DevicePanel : UserControl
     {
         var payload = MessagesGrid.SelectedItem is DataRowView row ? row["payload"].ToString() ?? "" : "";
         if (RawPayload.Text != payload) RawPayload.Text = payload;
+        if (!applyingRows && !queuingForHpm)
+        {
+            ConfirmedTubeBarcode.Clear();
+            QueueForHpmStatus.Text = "";
+        }
+        QueueForHpmButton.IsEnabled = !queuingForHpm && MessagesGrid.SelectedItem is DataRowView selected && Equals(selected["Status"], "Received");
         HistoryRow_Selected(sender, e);
+    }
+    private async void QueueForHpm_Click(object sender, RoutedEventArgs e)
+    {
+        if (queueForHpm == null || MessagesGrid.SelectedItem is not DataRowView row || row["ID"] is not long messageId) return;
+        queuingForHpm = true;
+        QueueForHpmButton.IsEnabled = MessagesGrid.IsEnabled = ConfirmedTubeBarcode.IsEnabled = false;
+        try
+        {
+            var queued = await queueForHpm(messageId, ConfirmedTubeBarcode.Text.Trim());
+            QueueForHpmStatus.Text = queued
+                ? "Queued for HPM Sync. Open Results and click Latest to see the HPM match ID."
+                : "This result already has a delivery for that tube barcode. Check Results and HPM Sync.";
+        }
+        catch (Exception error) { QueueForHpmStatus.Text = SafeError.Describe(error); }
+        finally
+        {
+            queuingForHpm = false;
+            MessagesGrid.IsEnabled = ConfirmedTubeBarcode.IsEnabled = true;
+            QueueForHpmButton.IsEnabled = MessagesGrid.SelectedItem is DataRowView selected && Equals(selected["Status"], "Received");
+        }
     }
     private void Results_AutoGeneratingColumn(object sender, DataGridAutoGeneratingColumnEventArgs e)
     {

@@ -70,6 +70,12 @@ public sealed class LabGatewaySqlTests
             http.DefaultRequestHeaders.Authorization = new("Bearer", new string('B', 64));
             using (var denied = await http.PostAsJsonAsync(endpoint, payload)) Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
             http.DefaultRequestHeaders.Authorization = new("Bearer", token);
+            var unmatched = LabGatewayTests.Payload(); unmatched.SampleId = "2";
+            using (var rejected = await http.PostAsJsonAsync(endpoint, unmatched))
+            {
+                Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+                Assert.Contains("sample_not_registered", await rejected.Content.ReadAsStringAsync());
+            }
             using (var accepted = await http.PostAsJsonAsync(endpoint, payload))
             {
                 Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
@@ -131,11 +137,12 @@ public sealed class LabGatewaySqlTests
                 var billIds = tubeBills.Values.ToArray();
                 Assert.Equal(tubeBill, await db.EmergencyMemos.Where(x => EF.Constant(billIds).Contains(x.ID)).Select(x => x.ID).SingleAsync());
             }
-            Assert.Contains("Imported as unverified", await service.ImportAsync(incomingId, 7));
+            Assert.Empty((await service.FillReportDraftAsync(tubeBill, test.ID, 7, confirmMissingStatus: true)).Runs);
             await using (var db = factory.CreateDbContext())
             {
-                var numeric = await db.LabTestResults.SingleAsync(x => x.MemoID == tubeBill);
+                var numeric = await db.LabTestResults.Include(x => x.MachineSourceResult).SingleAsync(x => x.MemoID == tubeBill);
                 Assert.Equal(tubeId, numeric.SpecimenID); Assert.Equal(itemId, numeric.MemoItemID); Assert.Equal(parameter.ID, numeric.ParameterID);
+                Assert.Equal(incomingId, numeric.MachineSourceResultId); Assert.Equal("12.1", numeric.MachineSourceResult!.Value);
                 Assert.False(numeric.IsVerified);
                 Assert.Equal(3, await db.LabSpecimenEvents.CountAsync(x => x.SpecimenID == tubeId));
             }

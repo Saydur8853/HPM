@@ -41,7 +41,7 @@ public sealed class LabSpecimenWorkflowTests
     }
 
     [Fact]
-    public async Task Publishing_an_edited_machine_value_prints_the_edit_and_keeps_the_machine_original()
+    public async Task Publishing_an_edited_machine_value_and_clinical_comment_keeps_the_machine_original()
     {
         var f = await SeedAsync(); var specimens = new LabSpecimenService(f);
         var tube = await specimens.CreateAsync(5201, "Serum", [new(11, 1), new(12, 1)], 7);
@@ -66,12 +66,19 @@ public sealed class LabSpecimenWorkflowTests
         var edited = current.Single();
         var machine = edited.ResultValue;
         edited.ResultValue = "31"; edited.Flag = "High";
+        const string comment = "First line\nSecond line";
+        type.GetMethod("SetClinicalComment", flags)!.Invoke(view, [null, comment]);
         await (Task)type.GetMethod("PublishAsync", flags)!.Invoke(view, null)!;
         Assert.True((bool)type.GetField("showMachineReportPreview", flags)!.GetValue(view)!);
         var row = await db.LabTestResults.AsNoTracking().SingleAsync(x => x.ID == edited.ID);
         Assert.Equal("31", row.ResultValue); Assert.Equal("High", row.Flag);
         Assert.Equal(machine, row.MachineValue); Assert.Equal(7, row.EditedBy); Assert.NotNull(row.EditedAt);
         Assert.True(row.IsVerified);
+        var savedComment = await db.LabTestResults.AsNoTracking().SingleAsync(x => x.ParameterName == "Clinical Comment");
+        Assert.Equal(comment, savedComment.ResultValue);
+        Assert.Equal(row.SpecimenID, savedComment.SpecimenID);
+        Assert.Equal(row.ServiceID, savedComment.ServiceID);
+        Assert.True(savedComment.IsVerified);
         Assert.Equal("Saddam", (await db.LabSampleCollections.AsNoTracking().SingleAsync(x => x.MemoID == 5201 && x.ServiceID == 41)).Technologist);
         var other = await db.LabTestResults.AsNoTracking().SingleAsync(x => x.ServiceID != 41);
         Assert.Equal(other.MachineValue, other.ResultValue); Assert.Null(other.EditedBy);
@@ -243,6 +250,66 @@ public sealed class LabSpecimenWorkflowTests
         Assert.Contains("explicitly reviewed", await gateway.ImportAsync(id, 7, confirmMissingStatus: true));
         await using var verify = f.CreateDbContext(); Assert.False((await verify.LabTestResults.SingleAsync()).IsVerified);
         Assert.Equal(7, (await verify.LabGatewayIncomingResults.SingleAsync()).ReviewedBy);
+    }
+
+    [Fact]
+    public async Task Report_opening_preserves_machine_source_and_existing_editable_draft()
+    {
+        var f = await SeedAsync(); var specimens = new LabSpecimenService(f);
+        var tube = await specimens.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await specimens.TransitionAsync(tube, "Collect", 7);
+        await specimens.TransitionAsync(tube, "Receive", 8);
+        var barcode = await CodeAsync(f, tube);
+        var gateway = new LabGatewayService(f);
+        await using (var db = f.CreateDbContext())
+        {
+            var map = await db.LabGatewayMappings.SingleAsync(x => x.TestCode == "ALT");
+            map.ExpectedUnit = "ukat/L"; map.ReportUnit = "U/L"; map.ValueFactor = 60;
+            db.LabTestResults.Add(new() { MemoID = 5201, ServiceID = 41, ParameterID = 1, ParameterName = "ALT", ResultValue = "42", Unit = "U/L" });
+            await db.SaveChangesAsync();
+        }
+        await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "0.5", Unit = "ukat/L", SourceStatus = "F" });
+        Assert.Equal(new long[] { 5201 }, await gateway.BillsWithMachineResultsAsync([5201, 5278]));
+        Assert.Empty((await gateway.FillReportDraftAsync(5201, 41, 7)).Runs);
+        await gateway.FillReportDraftAsync(5201, 41, 7);
+
+        await using var verify = f.CreateDbContext();
+        var result = await verify.LabTestResults.Include(x => x.MachineSourceResult).SingleAsync();
+        Assert.Equal("42", result.ResultValue);
+        Assert.Equal("30", result.MachineValue);
+        Assert.Equal("0.5", result.MachineSourceResult!.Value);
+        Assert.Equal("ukat/L", result.MachineSourceResult.Unit);
+        Assert.Equal(tube, result.SpecimenID);
+        Assert.False(result.IsVerified);
+        result.ResultValue = "45";
+        await verify.SaveChangesAsync();
+        Assert.Equal("0.5", (await verify.LabGatewayIncomingResults.SingleAsync()).Value);
+    }
+
+    [Fact]
+    public async Task Report_opening_requires_run_selection_and_confirmation_for_missing_final_status()
+    {
+        var f = await SeedAsync(); var specimens = new LabSpecimenService(f);
+        var tube = await specimens.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await specimens.TransitionAsync(tube, "Collect", 7);
+        await specimens.TransitionAsync(tube, "Receive", 8);
+        var barcode = await CodeAsync(f, tube);
+        var gateway = new LabGatewayService(f);
+        await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "20", Unit = "U/L", SourceStatus = "F", CompletedAtRaw = "20261212110000" });
+        await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "25", Unit = "U/L", CompletedAtRaw = "20261212120000" });
+        var runs = (await gateway.FillReportDraftAsync(5201, 41, 7)).Runs;
+        Assert.Equal(2, runs.Count);
+        var chosen = Assert.Single(runs.Where(x => x.NeedsFinalStatusConfirmation));
+        Assert.Equal(2, (await gateway.FillReportDraftAsync(5201, 41, 7, chosen.Id)).Runs.Count);
+        await using (var verify = f.CreateDbContext()) Assert.Empty(await verify.LabTestResults.ToListAsync());
+
+        await gateway.FillReportDraftAsync(5201, 41, 7, chosen.Id, confirmMissingStatus: true);
+        await gateway.FillReportDraftAsync(5201, 41, 7);
+        await using var db = f.CreateDbContext();
+        var result = await db.LabTestResults.SingleAsync();
+        Assert.Equal("25", result.ResultValue);
+        Assert.False(result.IsVerified);
+        Assert.Equal("Received", (await db.LabGatewayIncomingResults.SingleAsync(x => x.Value == "20")).Status);
     }
 
     [Fact]

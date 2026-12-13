@@ -7,6 +7,7 @@ public static class DiagnosticTestRouting
     public const string Pathology = "Pathology";
     public const string Imaging = "Imaging";
     public const string Procedure = "Procedure";
+    public const string Material = "Material";
 
     private static readonly HashSet<int> PathologyCategoryIds = [8, 41, 56, 66, 91, 101];
 
@@ -17,6 +18,7 @@ public static class DiagnosticTestRouting
 
     public static string Resolve(Service service, ServiceCategory? category = null)
     {
+        if (string.Equals(service.DiagnosticType, Material, StringComparison.OrdinalIgnoreCase)) return Material;
         if (string.Equals(service.DiagnosticType, Procedure, StringComparison.OrdinalIgnoreCase)) return Procedure;
         if (string.Equals(service.DiagnosticType, Imaging, StringComparison.OrdinalIgnoreCase)) return Imaging;
         if (string.Equals(service.DiagnosticType, Pathology, StringComparison.OrdinalIgnoreCase)) return Pathology;
@@ -89,6 +91,7 @@ public static class DiagnosticTestRouting
     {
         Pathology => "PAT",
         Procedure => "SPL",
+        Material => "MAT",
         _ => "IMG"
     };
 

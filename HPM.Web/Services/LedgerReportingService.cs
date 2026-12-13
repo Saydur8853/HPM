@@ -156,11 +156,11 @@ public sealed class LedgerReportingService(IDbContextFactory<HpmDbContext> dbFac
         string MethodOf(int id) => id == cash ? MethodCash : id == bank ? MethodBank : MethodMfs;
         var facts = raw.Select(x => new CollectionFact(x.Day, x.AccountID, MethodOf(x.AccountID), x.EnteredBy, x.Module, x.Kind, x.Debit, x.Credit, x.Vouchers)).ToList();
 
-        var userIds = facts.Select(x => x.EnteredBy).Distinct().ToList();
+        var userIds = facts.Select(x => x.EnteredBy).Distinct().ToArray();
         var names = new Dictionary<int, string>();
-        if (userIds.Count > 0)
+        if (userIds.Length > 0)
         {
-            var users = await db.Users.AsNoTracking().Where(u => userIds.Contains(u.Id)).ToListAsync(ct);
+            var users = await db.Users.AsNoTracking().Where(u => EF.Constant(userIds).Contains(u.Id)).ToListAsync(ct);
             foreach (var u in users)
                 names[u.Id] = u.GetEffectiveName();
         }

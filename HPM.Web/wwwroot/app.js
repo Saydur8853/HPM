@@ -655,12 +655,159 @@ window.hpm = {
                 }
             } catch (e) {}
         };
+        this._printWhenReady(printWindow, cleanup);
+    },
+
+    _printWhenReady: function (printWindow, cleanup) {
         printWindow.onafterprint = cleanup;
-        setTimeout(() => {
-            printWindow.focus();
-            printWindow.print();
-            setTimeout(cleanup, 60000);
-        }, 350);
+        let printed = false;
+        const triggerPrint = () => {
+            if (printed) return;
+            printed = true;
+            window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+                printWindow.focus();
+                printWindow.print();
+                setTimeout(cleanup, 60000);
+            }));
+        };
+
+        const doc = printWindow.document;
+        const waitPromises = [];
+        doc.querySelectorAll('link[rel="stylesheet"]').forEach((link) => {
+            try {
+                if (link.sheet) return;
+            } catch (e) {}
+            waitPromises.push(new Promise((resolve) => {
+                link.addEventListener('load', resolve, { once: true });
+                link.addEventListener('error', resolve, { once: true });
+            }));
+        });
+        doc.querySelectorAll('img').forEach((img) => {
+            if (img.complete) return;
+            waitPromises.push(new Promise((resolve) => {
+                img.addEventListener('load', resolve, { once: true });
+                img.addEventListener('error', resolve, { once: true });
+            }));
+        });
+        if (doc.fonts && doc.fonts.ready) {
+            waitPromises.push(doc.fonts.ready.catch(() => {}));
+        }
+
+        const fallbackTimer = setTimeout(triggerPrint, 3000);
+        Promise.all(waitPromises).finally(() => {
+            clearTimeout(fallbackTimer);
+            triggerPrint();
+        });
+    },
+
+    _fitLabA4Pages: function (source) {
+        const sheets = [...source.querySelectorAll('.lab-a4-sheet')];
+        const fits = sheets.map(sheet => {
+            const area = sheet.querySelector('.lab-a4-results');
+            const content = area.querySelector('.lab-a4-results-content');
+            const message = sheet.nextElementSibling;
+            const fitsAt = scale => {
+                content.style.setProperty('--lab-fit-scale', scale);
+                return content.getBoundingClientRect().height <= area.clientHeight - 1
+                    && content.scrollWidth * scale <= area.clientWidth + 1;
+            };
+            let scale = 1;
+            let fit = fitsAt(scale);
+            if (!fit) {
+                let low = 0.02;
+                let high = 1;
+                fit = fitsAt(low);
+                if (fit) {
+                    for (let step = 0; step < 12; step++) {
+                        const middle = (low + high) / 2;
+                        if (fitsAt(middle)) low = middle;
+                        else high = middle;
+                    }
+                }
+                scale = low;
+                fitsAt(scale);
+            }
+            if (message?.classList.contains('lab-a4-fit-message')) {
+                message.hidden = fit && scale >= 0.65;
+                message.textContent = fit
+                    ? 'This report uses small text to fit on one A4 page.'
+                    : 'This report cannot fit on one A4 page with the current header and footer space.';
+            }
+            return fit;
+        });
+        return fits.length > 0 && fits.every(Boolean);
+    },
+
+    fitLabA4Preview: function (elementId) {
+        const source = document.getElementById(elementId);
+        if (!source) return;
+        const refit = () => {
+            if (source.isConnected) this._fitLabA4Pages(source);
+        };
+        refit();
+        document.fonts?.ready.then(refit);
+        source.querySelectorAll('img').forEach(image => {
+            if (!image.complete) image.addEventListener('load', refit, { once: true });
+        });
+    },
+
+    printLabA4: async function (elementId, title) {
+        const source = document.getElementById(elementId);
+        if (!source) return false;
+        await document.fonts?.ready;
+        await Promise.allSettled([...source.querySelectorAll('img')].map(image => image.decode()));
+        if (!this._fitLabA4Pages(source)) return false;
+        // Keep the preview's screen rules and viewport breakpoints. Other reports use different print spacing.
+        const collectScreenRules = rules => [...rules].map(rule => {
+            if (rule.type === CSSRule.PAGE_RULE) return '';
+            if (rule.type === CSSRule.MEDIA_RULE) {
+                return window.matchMedia(rule.conditionText).matches ? collectScreenRules(rule.cssRules) : '';
+            }
+            return rule.cssText;
+        }).join('\n');
+        const screenCss = [...document.styleSheets]
+            .filter(sheet => sheet.href && /\/(app|diagnostic-ui)\.css(\?|$)/.test(sheet.href) && !sheet.disabled)
+            .map(sheet => collectScreenRules(sheet.cssRules))
+            .join('\n');
+
+        const frame = document.createElement('iframe');
+        frame.title = 'A4 report print';
+        frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:210mm;height:297mm;border:0';
+        document.body.appendChild(frame);
+        const printWindow = frame.contentWindow;
+        const doc = printWindow.document;
+        doc.open();
+        doc.write('<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>');
+        doc.close();
+        doc.title = title;
+        const style = doc.createElement('style');
+        style.textContent = screenCss + `
+            @page { size: A4 portrait; margin: 0; }
+            html, body { margin: 0; padding: 0; background: white; }
+            #department-reports-print .lab-department-sheet {
+                position: relative;
+                width: 210mm;
+                height: 296.8mm;
+                margin: 0;
+                overflow: hidden;
+                break-inside: avoid;
+            }
+            #department-reports-print .lab-department-sheet + .lab-department-sheet { break-before: page; }
+            #department-reports-print .lab-a4-sheet {
+                position: absolute;
+                inset: 0;
+                margin: 0;
+                border-color: transparent;
+                border-radius: 0;
+                box-shadow: none;
+            }
+            .no-print { display: none !important; }
+            * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+        `;
+        doc.head.appendChild(style);
+        doc.body.appendChild(source.cloneNode(true));
+        this._printWhenReady(printWindow, () => frame.remove());
+        return true;
     },
 
     downloadPatientCardPng: async function (containerId, fileName) {
@@ -1168,14 +1315,19 @@ window.hpm = {
         const isTubeLabel = isTubeLabelBatch || isUniqueTubeLabel || elementId === 'sample-sticker-print' || elementId === 'tube-label-print' || elementId === 'imaging-tag-print' || (source && (source.classList.contains('specimen-tube-label') || source.classList.contains('tube-labels-container') || source.classList.contains('sample-sticker-label') || source.classList.contains('imaging-study-tag')));
         const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt'))));
         const isA5 = !isTubeLabel && ((source && (source.classList.contains('a5-memo-sheet') || source.classList.contains('print-a5-sheet'))) || (elementId === 'diagnostic-print' && source && !source.classList.contains('print-a4-sheet')));
-        const isLabReport = elementId === 'lab-report-print';
+        const isLabReport = elementId === 'lab-report-print' || elementId === 'lab-machine-copy-print';
         const isPadReport = !!source.querySelector('.delta-pad-mode');
         const padFooterGapCm = isPadReport ? Math.min(5, Math.max(0,
             parseFloat(getComputedStyle(source.querySelector('.delta-pad-mode')).getPropertyValue('--lab-pad-footer-gap')) || 0)) : 0;
-        const needsDevFooter = !isTubeLabel && !source.querySelector('.print-dev-brand-footer');
+        const needsDevFooter = !isTubeLabel && !source.hasAttribute('data-hide-developer-footer')
+            && !source.querySelector('.print-dev-brand-footer');
         const devFooterHtml = needsDevFooter ? this.getDeveloperFooterHtml(isThermal) : '';
+        const appCssHref = document.querySelector('link[rel="stylesheet"][href*="app.css"]')?.href || '/app.css';
+        const diagnosticCssHref = document.querySelector('link[rel="stylesheet"][href*="diagnostic-ui.css"]')?.href || '';
+        const scopedCssHref = document.querySelector('link[rel="stylesheet"][href*="HPM.Web.styles.css"]')?.href || '';
+        const stylesheetLinks = `<link rel="stylesheet" href="${appCssHref}">${diagnosticCssHref ? `\n        <link rel="stylesheet" href="${diagnosticCssHref}">` : ''}${scopedCssHref ? `\n        <link rel="stylesheet" href="${scopedCssHref}">` : ''}`;
         printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${safeTitle}</title>
-        <link rel="stylesheet" href="/app.css">
+        ${stylesheetLinks}
         <style>
             ${this.getDeveloperFooterCss()}
             ${isTubeLabelBatch ? `
@@ -1375,12 +1527,7 @@ window.hpm = {
                 }
             } catch (e) {}
         };
-        printWindow.onafterprint = cleanup;
-        setTimeout(() => {
-            printWindow.focus();
-            printWindow.print();
-            setTimeout(cleanup, 60000);
-        }, 350);
+        this._printWhenReady(printWindow, cleanup);
     },
 
     downloadFile: function (fileName, contentType, base64Data) {
@@ -1529,12 +1676,7 @@ window.hpm = {
                 }
             } catch (e) {}
         };
-        printWindow.onafterprint = cleanup;
-        setTimeout(() => {
-            printWindow.focus();
-            printWindow.print();
-            setTimeout(cleanup, 60000);
-        }, 350);
+        this._printWhenReady(printWindow, cleanup);
     },
 
     initDoctorInfiniteScroll: function (containerId, listId, dotNetRef) {
@@ -1801,12 +1943,31 @@ window.hpm = {
 })();
 
 
-// Esc closes any open dropdown menu (mega menus, settings, user menu) by clicking its backdrop,
+document.addEventListener('click', (event) => {
+    const menu = document.querySelector('details.dtm-more[open]');
+    if (!menu) return;
+    if (!menu.contains(event.target) || event.target.closest('.dtm-more-action')) {
+        menu.open = false;
+    }
+}, true);
+
+// Esc closes any open dropdown menu (mega menus, settings, user menu) or investigation modal by clicking its backdrop,
 // so Blazor's own close handler runs. Ignored while typing in a field inside an open dialog.
 document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
+    const moreMenu = document.querySelector('details.dtm-more[open]');
+    if (moreMenu && !moreMenu.querySelector('.bu-modal-backdrop')) {
+        moreMenu.open = false;
+        e.preventDefault();
+        return;
+    }
     var backdrop = document.querySelector('.phx-scrim, .legacy-menu-backdrop, .header-backoffice-backdrop, .header-settings-backdrop, .user-dropdown-backdrop');
-    if (backdrop) { backdrop.click(); e.preventDefault(); }
+    if (backdrop) { backdrop.click(); e.preventDefault(); return; }
+    const dtmBackdrops = document.querySelectorAll('.dtm-modal-backdrop');
+    if (dtmBackdrops.length > 0) {
+        dtmBackdrops[dtmBackdrops.length - 1].click();
+        e.preventDefault();
+    }
 });
 // Interactive public booking forms need a token and its browser cookie together.
 window.hpmPublicBookingToken = async function () {

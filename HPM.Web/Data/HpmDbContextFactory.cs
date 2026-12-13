@@ -24,7 +24,7 @@ public sealed class HpmDbContextFactory : IDesignTimeDbContextFactory<HpmDbConte
         var connectionString = configuration.GetConnectionString("HpmDatabase")
             ?? throw new InvalidOperationException("Connection string 'HpmDatabase' was not found.");
         var options = new DbContextOptionsBuilder<HpmDbContext>()
-            .UseSqlServer(connectionString, sql => sql.CommandTimeout(180))
+            .UseSqlServer(connectionString, sql => sql.UseCompatibilityLevel(110).CommandTimeout(180))
             .Options;
 
         return new HpmDbContext(options);

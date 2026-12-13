@@ -3,6 +3,31 @@ using Xunit;
 
 public class ApplicationDeploymentTests
 {
+    [Fact]
+    public void OnlyNewerExternalSingleFileReleaseTriggersAnUpgrade()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "GatewayDeploymentTests", Guid.NewGuid().ToString("N"));
+        var incoming = Path.Combine(root, "incoming", ApplicationDeployment.ExecutableName);
+        var installed = Path.Combine(root, "installed", ApplicationDeployment.ExecutableName);
+        Directory.CreateDirectory(Path.GetDirectoryName(incoming)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(installed)!);
+        try
+        {
+            File.Copy(typeof(ApplicationDeployment).Assembly.Location, installed);
+            File.Copy(installed, incoming);
+            Assert.True(ApplicationDeployment.IsExternalRelease(incoming, installed));
+            Assert.False(ApplicationDeployment.IsNewerRelease(incoming, installed));
+            Assert.False(ApplicationDeployment.IsExternalRelease(installed, installed));
+
+            File.Copy(typeof(object).Assembly.Location, incoming, overwrite: true);
+            Assert.True(ApplicationDeployment.IsNewerRelease(incoming, installed));
+            Assert.False(ApplicationDeployment.IsNewerRelease(installed, incoming));
+            File.WriteAllText(Path.ChangeExtension(incoming, ".dll"), "Framework-dependent build companion");
+            Assert.False(ApplicationDeployment.IsExternalRelease(incoming, installed));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Fact] public void LockedInstalledAppGivesActionableErrorAndPreservesExistingFile()
     {
         var root = Path.Combine(Path.GetTempPath(), "GatewayDeploymentTests", Guid.NewGuid().ToString("N"));

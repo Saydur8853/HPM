@@ -31,10 +31,10 @@
                             <input id="input-patient-id"
                                    class="classic-input id-input"
                                    tabindex="1"
-                                   value="@idInput"
-                                   @oninput="OnIdInput"
+                                   @bind="idInput" @bind:event="oninput" @bind:after="OnIdInput"
                                    @onkeydown="HandleIdKeyDown"
                                    @onfocus="FilterIdSuggestionsAsync"
+                                   @onblur="CancelIdSuggestionRequest"
                                    placeholder="@I18n.T("ID")"
                                    title="@I18n.T("Type Patient ID & press Enter to search (or ESC to clear)")" />
                             <button type="button" tabindex="-1" class="id-btn search-btn" @onclick="SearchByIdAsync" title="@I18n.T("Search by ID (Enter)")">
@@ -49,7 +49,7 @@
                                 <div class="suggestions-dropdown id-dropdown" id="patient-id-suggestions-list">
                                     <div class="suggestions-header">
                                         <span>@I18n.T("Recent / Matching Patients")</span>
-                                        <span class="close-sugg" tabindex="-1" @onclick="() => showIdSuggestions = false" @onmousedown:preventDefault>✕</span>
+                                        <span class="close-sugg" tabindex="-1" @onclick="CloseIdSuggestions" @onmousedown:preventDefault>✕</span>
                                     </div>
                                     @foreach (var p in idSuggestions)
                                     {
@@ -89,10 +89,10 @@
                             <input id="input-contact-no"
                                    class="classic-input phone-input"
                                    tabindex="2"
-                                   value="@editor.Contact"
-                                   @oninput="OnPhoneInput"
+                                   @bind="editor.Contact" @bind:event="oninput" @bind:after="OnPhoneInput"
                                    @onkeydown="HandlePhoneKeyDown"
                                    @onfocus="FilterPhoneSuggestionsAsync"
+                                   @onblur="CancelPhoneSuggestionRequest"
                                    placeholder="@I18n.T("Mobile No.")"
                                    title="@I18n.T("Enter mobile & press Enter to search (or ESC to clear)")" />
                             <button type="button" tabindex="-1" class="id-btn search-btn" @onclick="SearchByPhoneAsync" title="@I18n.T("Search by Phone (Enter)")">
@@ -107,7 +107,7 @@
                                 <div class="suggestions-dropdown phone-dropdown" id="patient-phone-suggestions-list">
                                     <div class="suggestions-header">
                                         <span>@I18n.T("Recent / Matching Contacts")</span>
-                                        <span class="close-sugg" tabindex="-1" @onclick="() => showPhoneSuggestions = false" @onmousedown:preventDefault>✕</span>
+                                        <span class="close-sugg" tabindex="-1" @onclick="ClosePhoneSuggestions" @onmousedown:preventDefault>✕</span>
                                     </div>
                                     @foreach (var p in phoneSuggestions)
                                     {
@@ -899,6 +899,8 @@
     private bool showPhoneSuggestions = false;
     private bool hasMorePhoneSuggestions = true;
     private bool isLoadingMorePhones = false;
+    private CancellationTokenSource? idSuggestionRequest;
+    private CancellationTokenSource? phoneSuggestionRequest;
     private bool showCardPreview = false;
     private bool showPatientDocuments;
     private string patientPrintLayout = "CR80";
@@ -917,8 +919,8 @@
 
     private void OpenPatientDocuments()
     {
-        showIdSuggestions = false;
-        showPhoneSuggestions = false;
+        CloseIdSuggestions();
+        ClosePhoneSuggestions();
         showPatientDocuments = true;
     }
 
@@ -1097,10 +1099,10 @@
                     CloseDependencyModal();
                     break;
                 }
-                if (showIdSuggestions || showPhoneSuggestions)
+                if (showIdSuggestions || showPhoneSuggestions || idSuggestionRequest != null || phoneSuggestionRequest != null)
                 {
-                    showIdSuggestions = false;
-                    showPhoneSuggestions = false;
+                    CloseIdSuggestions();
+                    ClosePhoneSuggestions();
                     break;
                 }
                 await ClearAsync();
@@ -1136,14 +1138,14 @@
     public async Task HandlePatientClickOutside(bool outsideId, bool outsidePhone)
     {
         bool changed = false;
-        if (outsideId && showIdSuggestions)
+        if (outsideId && (showIdSuggestions || idSuggestionRequest != null))
         {
-            showIdSuggestions = false;
+            CloseIdSuggestions();
             changed = true;
         }
-        if (outsidePhone && showPhoneSuggestions)
+        if (outsidePhone && (showPhoneSuggestions || phoneSuggestionRequest != null))
         {
-            showPhoneSuggestions = false;
+            ClosePhoneSuggestions();
             changed = true;
         }
         if (changed)
@@ -1164,8 +1166,8 @@
         if (showNewPatientModal) return;
         if (!await ConfirmDiscardAsync()) return;
         if (editor.ID > 0 && HasUnsavedChanges()) Reset();
-        showIdSuggestions = false;
-        showPhoneSuggestions = false;
+        CloseIdSuggestions();
+        ClosePhoneSuggestions();
         newPatientInitialContact = contact;
         showNewPatientModal = true;
     }
@@ -1229,11 +1231,10 @@
 
     // ---------- Search ----------
 
-    private async Task OnIdInput(ChangeEventArgs e)
+    private Task OnIdInput()
     {
-        idInput = e.Value?.ToString() ?? string.Empty;
         notFoundTerm = null;
-        await FilterIdSuggestionsAsync();
+        return LoadSuggestionsAsync(byPhone: false, debounce: true);
     }
 
     private static IQueryable<Registration> BuildPatientQuery(HpmDbContext db, string term)
@@ -1250,44 +1251,89 @@
                 .SelectWithoutPhoto();
     }
 
-    private async Task FilterIdSuggestionsAsync()
+    private Task FilterIdSuggestionsAsync() => LoadSuggestionsAsync(byPhone: false, debounce: false);
+    private Task FilterPhoneSuggestionsAsync() => LoadSuggestionsAsync(byPhone: true, debounce: false);
+
+    private void CancelIdSuggestionRequest() => idSuggestionRequest?.Cancel();
+    private void CancelPhoneSuggestionRequest() => phoneSuggestionRequest?.Cancel();
+
+    private void CloseIdSuggestions()
     {
-        var term = (idInput ?? string.Empty).Trim();
-        hasMorePatientIdSuggestions = true;
+        CancelIdSuggestionRequest();
+        showIdSuggestions = false;
+    }
+
+    private void ClosePhoneSuggestions()
+    {
+        CancelPhoneSuggestionRequest();
+        showPhoneSuggestions = false;
+    }
+
+    private async Task LoadSuggestionsAsync(bool byPhone, bool debounce)
+    {
+        var term = (byPhone ? editor.Contact : idInput)?.Trim() ?? string.Empty;
+        using var request = new CancellationTokenSource();
+        if (byPhone)
+        {
+            CancelPhoneSuggestionRequest();
+            phoneSuggestionRequest = request;
+        }
+        else
+        {
+            CancelIdSuggestionRequest();
+            idSuggestionRequest = request;
+        }
+        var ct = request.Token;
         try
         {
-            await using var db = await DbFactory.CreateDbContextAsync();
-            var q = BuildPatientQuery(db, term);
-            idSuggestions = await q.Take(patientPageSize).ToListAsync();
-            hasMorePatientIdSuggestions = idSuggestions.Count >= patientPageSize;
-            showIdSuggestions = idSuggestions.Count > 0;
-            try
+            if (debounce) await Task.Delay(225, ct);
+            await using var db = await DbFactory.CreateDbContextAsync(ct);
+            var query = byPhone ? BuildPhoneQuery(db, term) : BuildPatientQuery(db, term);
+            var suggestions = await query.Take(patientPageSize).ToListAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            if (byPhone)
             {
-                await JS.InvokeVoidAsync("hpm.resetPatientIdScrollTop", "patient-id-suggestions-list");
+                phoneSuggestions = suggestions;
+                hasMorePhoneSuggestions = suggestions.Count >= patientPageSize;
+                showPhoneSuggestions = suggestions.Count > 0;
             }
+            else
+            {
+                idSuggestions = suggestions;
+                hasMorePatientIdSuggestions = suggestions.Count >= patientPageSize;
+                showIdSuggestions = suggestions.Count > 0;
+            }
+            try { await JS.InvokeVoidAsync("hpm.resetPatientIdScrollTop", ct, byPhone ? "patient-phone-suggestions-list" : "patient-id-suggestions-list"); }
             catch { }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch
         {
-            idSuggestions.Clear();
-            showIdSuggestions = false;
-            hasMorePatientIdSuggestions = false;
+            if (ct.IsCancellationRequested) return;
+            if (byPhone) { phoneSuggestions = []; hasMorePhoneSuggestions = false; ClosePhoneSuggestions(); }
+            else { idSuggestions = []; hasMorePatientIdSuggestions = false; CloseIdSuggestions(); }
+        }
+        finally
+        {
+            if (ReferenceEquals(phoneSuggestionRequest, request)) phoneSuggestionRequest = null;
+            if (ReferenceEquals(idSuggestionRequest, request)) idSuggestionRequest = null;
         }
     }
 
     [JSInvokable]
     public async Task LoadMorePatientsFromJs()
     {
-        if (isLoadingMorePatients || !hasMorePatientIdSuggestions || !showIdSuggestions) return;
+        if (idSuggestionRequest != null || isLoadingMorePatients || !hasMorePatientIdSuggestions || !showIdSuggestions) return;
         isLoadingMorePatients = true;
-        await InvokeAsync(StateHasChanged);
-
+        var page = idSuggestions;
         var term = (idInput ?? string.Empty).Trim();
+        await InvokeAsync(StateHasChanged);
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
             var q = BuildPatientQuery(db, term);
-            var nextBatch = await q.Skip(idSuggestions.Count).Take(patientPageSize).ToListAsync();
+            var nextBatch = await q.Skip(page.Count).Take(patientPageSize).ToListAsync();
+            if (!ReferenceEquals(idSuggestions, page) || (idInput ?? string.Empty).Trim() != term || !showIdSuggestions) return;
             if (nextBatch.Count > 0)
             {
                 idSuggestions.AddRange(nextBatch);
@@ -1300,7 +1346,7 @@
         }
         catch
         {
-            hasMorePatientIdSuggestions = false;
+            if (ReferenceEquals(idSuggestions, page) && (idInput ?? string.Empty).Trim() == term) hasMorePatientIdSuggestions = false;
         }
         finally
         {
@@ -1309,11 +1355,10 @@
         }
     }
 
-    private async Task OnPhoneInput(ChangeEventArgs e)
+    private Task OnPhoneInput()
     {
-        editor.Contact = e.Value?.ToString() ?? string.Empty;
         notFoundTerm = null;
-        await FilterPhoneSuggestionsAsync();
+        return LoadSuggestionsAsync(byPhone: true, debounce: true);
     }
 
     private static IQueryable<Registration> BuildPhoneQuery(HpmDbContext db, string term)
@@ -1328,44 +1373,20 @@
                 .SelectWithoutPhoto();
     }
 
-    private async Task FilterPhoneSuggestionsAsync()
-    {
-        var term = (editor.Contact ?? string.Empty).Trim();
-        hasMorePhoneSuggestions = true;
-        try
-        {
-            await using var db = await DbFactory.CreateDbContextAsync();
-            var q = BuildPhoneQuery(db, term);
-            phoneSuggestions = await q.Take(patientPageSize).ToListAsync();
-            hasMorePhoneSuggestions = phoneSuggestions.Count >= patientPageSize;
-            showPhoneSuggestions = phoneSuggestions.Count > 0;
-            try
-            {
-                await JS.InvokeVoidAsync("hpm.resetPatientIdScrollTop", "patient-phone-suggestions-list");
-            }
-            catch { }
-        }
-        catch
-        {
-            phoneSuggestions.Clear();
-            showPhoneSuggestions = false;
-            hasMorePhoneSuggestions = false;
-        }
-    }
-
     [JSInvokable]
     public async Task LoadMorePhonesFromJs()
     {
-        if (isLoadingMorePhones || !hasMorePhoneSuggestions || !showPhoneSuggestions) return;
+        if (phoneSuggestionRequest != null || isLoadingMorePhones || !hasMorePhoneSuggestions || !showPhoneSuggestions) return;
         isLoadingMorePhones = true;
-        await InvokeAsync(StateHasChanged);
-
+        var page = phoneSuggestions;
         var term = (editor.Contact ?? string.Empty).Trim();
+        await InvokeAsync(StateHasChanged);
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
             var q = BuildPhoneQuery(db, term);
-            var nextBatch = await q.Skip(phoneSuggestions.Count).Take(patientPageSize).ToListAsync();
+            var nextBatch = await q.Skip(page.Count).Take(patientPageSize).ToListAsync();
+            if (!ReferenceEquals(phoneSuggestions, page) || (editor.Contact ?? string.Empty).Trim() != term || !showPhoneSuggestions) return;
             if (nextBatch.Count > 0)
             {
                 phoneSuggestions.AddRange(nextBatch);
@@ -1378,7 +1399,7 @@
         }
         catch
         {
-            hasMorePhoneSuggestions = false;
+            if (ReferenceEquals(phoneSuggestions, page) && (editor.Contact ?? string.Empty).Trim() == term) hasMorePhoneSuggestions = false;
         }
         finally
         {
@@ -1390,8 +1411,8 @@
     /// <param name="fromPhoneSearch">The contact box holds the search term, so it is not an unsaved edit.</param>
     private async Task SelectSuggestion(Registration p, bool fromPhoneSearch)
     {
-        showIdSuggestions = false;
-        showPhoneSuggestions = false;
+        CloseIdSuggestions();
+        ClosePhoneSuggestions();
         if (!await ConfirmDiscardAsync(fromPhoneSearch)) return;
         if (p.PhotoData is null && p.ID > 0)
         {
@@ -1414,7 +1435,7 @@
     {
         if (e.Key == "Tab")
         {
-            showIdSuggestions = false;
+            CloseIdSuggestions();
             if (e.ShiftKey && editor.ID > 0)
             {
                 await JS.InvokeVoidAsync("hpm.focusElementById", "btn-save-profile");
@@ -1423,11 +1444,11 @@
         else if (e.Key == "Escape")
         {
             // Form clearing (with confirmation) is handled by the page-level Esc shortcut.
-            showIdSuggestions = false;
+            CloseIdSuggestions();
         }
         else if (e.Key == "Enter")
         {
-            showIdSuggestions = false;
+            CloseIdSuggestions();
             await SearchByIdAsync();
         }
     }
@@ -1436,16 +1457,16 @@
     {
         if (e.Key == "Tab")
         {
-            showPhoneSuggestions = false;
+            ClosePhoneSuggestions();
         }
         else if (e.Key == "Escape")
         {
             // Form clearing (with confirmation) is handled by the page-level Esc shortcut.
-            showPhoneSuggestions = false;
+            ClosePhoneSuggestions();
         }
         else if (e.Key == "Enter")
         {
-            showPhoneSuggestions = false;
+            ClosePhoneSuggestions();
             await SearchByPhoneAsync();
         }
     }
@@ -1461,7 +1482,7 @@
 
     private async Task SearchByIdAsync()
     {
-        showIdSuggestions = false;
+        CloseIdSuggestions();
         notFoundTerm = null;
         if (string.IsNullOrWhiteSpace(idInput) || idInput.Trim().Equals("AUTO", StringComparison.OrdinalIgnoreCase))
         {
@@ -1551,7 +1572,7 @@
 
     private async Task SearchByPhoneAsync()
     {
-        showPhoneSuggestions = false;
+        ClosePhoneSuggestions();
         notFoundTerm = null;
         if (string.IsNullOrWhiteSpace(editor.Contact)) return;
         var phone = editor.Contact.Trim();
@@ -1607,6 +1628,8 @@
 
     private void Select(Registration p)
     {
+        CloseIdSuggestions();
+        ClosePhoneSuggestions();
         PatientSelection.Select(p.PatientID);
         notFoundTerm = null;
         editor = new Registration
@@ -1737,8 +1760,8 @@
         editor = NewPatient();
         idInput = string.Empty;
         notFoundTerm = null;
-        showIdSuggestions = false;
-        showPhoneSuggestions = false;
+        CloseIdSuggestions();
+        ClosePhoneSuggestions();
         showCardPreview = false;
         showWristbandPreview = false;
         showPrintMenu = false;
@@ -2138,6 +2161,8 @@
 
     public async ValueTask DisposeAsync()
     {
+        CancelIdSuggestionRequest();
+        CancelPhoneSuggestionRequest();
         I18n.OnLanguageChanged -= HandleLanguageChanged;
         if (shortcutReference != null)
         {
