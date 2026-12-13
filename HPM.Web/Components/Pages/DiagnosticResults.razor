@@ -17,6 +17,7 @@
 @inject LabGatewayService LabGateway
 @inject ILogger<DiagnosticResults> Logger
 @implements IDisposable
+@implements IAsyncDisposable
 @using HPM.Web.Components.Common
 
 <PageTitle>@I18n.T(IsSpecialMode ? "Special Investigation Report" : IsImagingMode ? "Imaging Report Entry" : "Pathology Results & Report") | @Branding.HospitalName</PageTitle>
@@ -133,6 +134,14 @@
 
                 @if (selectedMemo != null)
                 {
+                    @if (!string.IsNullOrWhiteSpace(scanModalNotice))
+                    {
+                        <div class="results-scan-modal-notice" role="status">
+                            <span>ℹ @scanModalNotice</span>
+                            <button type="button" class="results-scan-notice-close" @onclick="() => scanModalNotice = null" aria-label="@I18n.T("Dismiss")">✕</button>
+                        </div>
+                    }
+
                     <!-- Compact Metadata Strip (Specimen, Timestamps & Referring Doctor in 1 clean bar) -->
                     <div class="results-sample-summary" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:7px 12px; font-size:11.5px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px 16px; color:#475569;">
                         @if (!IsImagingMode && !IsSpecialMode)
@@ -652,6 +661,13 @@
                     <span class="pill results-queue-count">
                         @filteredQueueOrders.Count
                     </span>
+                    @if (IsPathologyMode)
+                    {
+                        <span class="results-scanner-ready-pill" title="@I18n.T("Scan any tube barcode directly without clicking a search field")">
+                            <span class="results-scanner-dot" aria-hidden="true"></span>
+                            @I18n.T("Scanner ready")
+                        </span>
+                    }
                 </div>
                 @if (!IsImagingMode && !IsSpecialMode)
                 {
@@ -1619,6 +1635,9 @@
     private DateTime? draftQueueDateTo;
     private bool showDiffCountWarningModal;
     private LabReportRules.DifferentialCountCheck? pendingDiffCheck;
+    private DotNetObjectReference<DiagnosticResults>? scannerDotNetRef;
+    private string? scanModalNotice;
+    private bool processingBarcodeScan;
     private bool openingPreview;
     private bool IsPathologyMode => !IsImagingMode && !IsSpecialMode;
     private readonly CancellationTokenSource machineArrivalLifetime = new();
@@ -1787,10 +1806,147 @@
 
     protected override async Task OnParametersSetAsync() => await SyncRouteModeAsync();
 
-    protected override Task OnAfterRenderAsync(bool firstRender)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender) _ = WatchMachineArrivalsAsync(machineArrivalLifetime.Token);
-        return Task.CompletedTask;
+        if (firstRender)
+        {
+            _ = WatchMachineArrivalsAsync(machineArrivalLifetime.Token);
+            if (IsPathologyMode)
+            {
+                scannerDotNetRef = DotNetObjectReference.Create(this);
+                await JS.InvokeVoidAsync("hpmLabScanner.register", scannerDotNetRef);
+            }
+        }
+    }
+
+    [JSInvokable]
+    public Task HandleBarcodeScanAsync(string rawCode) => ProcessTubeBarcodeScanAsync(rawCode, fromSearchBox: false);
+
+    private static string? ExtractTubeBarcode(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var trimmed = raw.Trim();
+        if (LabTubeCode.IsTubeCode(trimmed)) return trimmed;
+        if (trimmed.StartsWith("HPM:TUBE|", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var part in trimmed.Split('|'))
+            {
+                var seg = part.Trim();
+                if (seg.StartsWith("TUBE:", StringComparison.OrdinalIgnoreCase)) seg = seg[5..].Trim();
+                else if (seg.StartsWith("BARCODE:", StringComparison.OrdinalIgnoreCase)) seg = seg[8..].Trim();
+                if (LabTubeCode.IsTubeCode(seg)) return seg;
+            }
+        }
+        return null;
+    }
+
+    private async Task ProcessTubeBarcodeScanAsync(string rawCode, bool fromSearchBox)
+    {
+        if (!IsPathologyMode || processingBarcodeScan || receivingOrderId != null || loadingMachineDraft) return;
+        if (!fromSearchBox && (showResultEntryModal || showReportPreview || showMachineReportPreview || showCustomDateModal || showDiffCountWarningModal)) return;
+
+        var tubeCode = ExtractTubeBarcode(rawCode);
+        if (tubeCode == null)
+        {
+            if (!fromSearchBox)
+            {
+                Fail(I18n.IsBangla ? $"সঠিক টিউব বারকোড নয়: {rawCode.Trim()}" : $"Not a valid tube barcode: {rawCode.Trim()}");
+                await PlayScanBeepAsync("error");
+                await InvokeAsync(StateHasChanged);
+            }
+            return;
+        }
+
+        processingBarcodeScan = true;
+        scanModalNotice = null;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var tube = await db.LabSpecimens.AsNoTracking()
+                .Include(x => x.Tests)
+                .SingleOrDefaultAsync(x => x.Barcode == tubeCode);
+
+            if (tube == null)
+            {
+                Fail(I18n.IsBangla ? $"টিউব বারকোড {tubeCode} পাওয়া যায়নি।" : $"Tube barcode {tubeCode} not found.");
+                await PlayScanBeepAsync("error");
+                return;
+            }
+
+            var billDisplay = $"B{tube.MemoID:D8}";
+            if (tube.Status == "Collected")
+            {
+                receivingOrderId = tube.MemoID;
+                try
+                {
+                    var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+                    if (!int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
+                        throw new InvalidOperationException("Please sign in again.");
+                    await Specimens.TransitionAsync(tube.ID, "Receive", userId);
+                    if (fromSearchBox) searchQuery = "";
+                    await using var refreshDb = await DbFactory.CreateDbContextAsync();
+                    await LoadRecentOrdersAsync(refreshDb);
+                    Success(I18n.IsBangla
+                        ? $"ল্যাবে অটো রিসিভ হয়েছে: {billDisplay} ({tube.Barcode})"
+                        : $"Sample received in lab: {billDisplay} ({tube.Barcode})");
+                    await PlayScanBeepAsync("received");
+                }
+                finally
+                {
+                    receivingOrderId = null;
+                }
+            }
+            else if (tube.Status is "Received" or "Completed")
+            {
+                if (fromSearchBox) searchQuery = "";
+                var alreadyMsg = I18n.IsBangla
+                    ? $"আগেই রিসিভ করা হয়েছে: {billDisplay} ({tube.Barcode}) — রেজাল্ট ওপেন করা হয়েছে।"
+                    : $"Already received: {billDisplay} ({tube.Barcode}) — opened results.";
+                await SelectOrder(tube.MemoID);
+                if (selectedMemo?.ID == tube.MemoID)
+                {
+                    var tubeTestId = tube.Tests
+                        .Select(t => t.ServiceID)
+                        .FirstOrDefault(sid => orderItems.Any(i => i.TestID == sid));
+                    if (tubeTestId > 0 && tubeTestId != activeTestId)
+                    {
+                        await SwitchActiveTest(tubeTestId);
+                    }
+                    showResultEntryModal = true;
+                    scanModalNotice = alreadyMsg;
+                }
+                Success(alreadyMsg);
+                await PlayScanBeepAsync("opened");
+            }
+            else
+            {
+                Fail(I18n.IsBangla
+                    ? $"টিউব {tube.Barcode} ({billDisplay}) বর্তমানে '{tube.Status}' অবস্থায় আছে — রিসিভ করা যাবে না।"
+                    : $"Tube {tube.Barcode} ({billDisplay}) is '{tube.Status}' and cannot be received.");
+                await PlayScanBeepAsync("error");
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            Fail(ex.Message);
+            await PlayScanBeepAsync("error");
+        }
+        catch
+        {
+            Fail(I18n.T("Could not process scanned tube barcode. Refresh and try again."));
+            await PlayScanBeepAsync("error");
+        }
+        finally
+        {
+            processingBarcodeScan = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task PlayScanBeepAsync(string kind)
+    {
+        try { await JS.InvokeVoidAsync("hpmLabScanner.playBeep", kind); }
+        catch { }
     }
 
     private async Task WatchMachineArrivalsAsync(CancellationToken ct)
@@ -2164,7 +2320,7 @@
                 throw new InvalidOperationException("Please sign in again.");
             foreach (var tube in order.AwaitingReceiptTubes)
                 await Specimens.TransitionAsync(tube.ID, "Receive", user);
-            Success($"{I18n.T("Sample received in lab")}: #{order.ID} ({string.Join(", ", order.AwaitingReceiptTubes.Select(t => t.Barcode))})");
+            Success($"{I18n.T("Sample received in lab")}: B{order.ID:D8} ({string.Join(", ", order.AwaitingReceiptTubes.Select(t => t.Barcode))})");
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
@@ -2252,6 +2408,7 @@
     {
         publishFailureVisible = false;
         publishRecoveryUrl = null;
+        scanModalNotice = null;
         if (HasUnsavedChanges && selectedMemo != null && activeTestId > 0)
         {
             await SwitchActiveTest(activeTestId);
@@ -2288,6 +2445,11 @@
     {
         if (!IsImagingMode && !IsSpecialMode)
         {
+            if (ExtractTubeBarcode(searchQuery) != null)
+            {
+                await ProcessTubeBarcodeScanAsync(searchQuery, fromSearchBox: true);
+                return;
+            }
             searching = true; message = "";
             try { await using var queueDb = await DbFactory.CreateDbContextAsync(); await LoadRecentOrdersAsync(queueDb); }
             catch { Fail("Search could not be completed. Please retry."); }
@@ -4580,7 +4742,16 @@
     {
         machineArrivalLifetime.Cancel();
         machineArrivalLifetime.Dispose();
+        scannerDotNetRef?.Dispose();
+        scannerDotNetRef = null;
         I18n.OnLanguageChanged -= HandleLanguageChanged;
         Navigation.LocationChanged -= HandleLocationChanged;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try { await JS.InvokeVoidAsync("hpmLabScanner.unregister"); }
+        catch { }
+        Dispose();
     }
 }

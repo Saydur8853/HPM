@@ -9,6 +9,7 @@
 @inject PatientSelectionState PatientSelection
 @inject ILogger<DiagnosticBilling> Logger
 @implements IDisposable
+@implements IAsyncDisposable
 @using System.Data.Common
 @using System.Security.Claims
 @using HPM.Web.Components.Common
@@ -2160,6 +2161,7 @@
         if (firstRender)
         {
             dotNetRef ??= DotNetObjectReference.Create(this);
+            try { await JS.InvokeVoidAsync("hpmLabScanner.register", dotNetRef); } catch { }
         }
         if (pendingFocusId is { } focusId)
         {
@@ -3864,6 +3866,17 @@
         }
     }
 
+    [JSInvokable]
+    public async Task HandleBarcodeScanAsync(string rawCode)
+    {
+        if (string.IsNullOrWhiteSpace(rawCode) || showAlertModal) return;
+        diagScanQuery = rawCode.Trim();
+        await ProcessDiagScanAsync();
+        var tone = messageClass.Contains("danger", StringComparison.OrdinalIgnoreCase) ? "error" : "received";
+        try { await JS.InvokeVoidAsync("hpmLabScanner.playBeep", tone); } catch { }
+        await InvokeAsync(StateHasChanged);
+    }
+
     private async Task ProcessDiagScanAsync()
     {
         if (string.IsNullOrWhiteSpace(diagScanQuery)) return;
@@ -3876,6 +3889,7 @@
             {
                 if (p.StartsWith("REG:", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (editor.ID != 0) Reset();
                     editor.PatientID = p.Substring(4).Trim();
                     await LoadPatientAsync();
                     diagScanQuery = "";
@@ -3889,7 +3903,16 @@
         }
 
         long parsedId = 0;
-        if (raw.StartsWith("HPM:LAB|", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("HPM:TUBE|", StringComparison.OrdinalIgnoreCase))
+        if (LabTubeCode.IsTubeCode(raw))
+        {
+            await using var tubeDb = await DbFactory.CreateDbContextAsync();
+            var tubeMemoId = await tubeDb.LabSpecimens.AsNoTracking()
+                .Where(x => x.Barcode == raw)
+                .Select(x => (long?)x.MemoID)
+                .FirstOrDefaultAsync();
+            if (tubeMemoId.HasValue) parsedId = tubeMemoId.Value;
+        }
+        else if (raw.StartsWith("HPM:LAB|", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("HPM:TUBE|", StringComparison.OrdinalIgnoreCase))
         {
             var parts = raw.Split('|');
             foreach (var p in parts)
@@ -3928,9 +3951,14 @@
             {
                 await SelectAsync(found);
                 diagScanQuery = "";
-                Success(I18n.IsBangla ? $"ডায়াগনস্টিক মেমো #{parsedId} লোড করা হয়েছে।" : $"Diagnostic memo #{parsedId} loaded.");
+                Success(I18n.IsBangla ? $"ডায়াগনস্টিক বিল B{parsedId:D8} লোড করা হয়েছে।" : $"Diagnostic bill B{parsedId:D8} loaded.");
                 return;
             }
+        }
+
+        if (editor.ID != 0 && (raw.StartsWith("P", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("REG", StringComparison.OrdinalIgnoreCase)))
+        {
+            Reset();
         }
 
         if (editor.ID == 0)
@@ -3945,6 +3973,7 @@
                 editor.PatientID = raw;
                 await LoadPatientAsync();
             }
+            diagScanQuery = "";
         }
     }
 
@@ -4148,7 +4177,14 @@
     public void Dispose()
     {
         dotNetRef?.Dispose();
+        dotNetRef = null;
         I18n.OnLanguageChanged -= HandleLanguageChanged;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try { await JS.InvokeVoidAsync("hpmLabScanner.unregister"); } catch { }
+        Dispose();
     }
 
     /// <summary>Set by a save that posted a due-collection receipt, for the success message.</summary>

@@ -939,6 +939,7 @@
             try
             {
                 await JS.InvokeVoidAsync("hpm.attachPatientShortcuts", shortcutReference);
+                await JS.InvokeVoidAsync("hpmLabScanner.register", shortcutReference);
             }
             catch
             {
@@ -1478,6 +1479,53 @@
             // Loop back to first input
             await JS.InvokeVoidAsync("hpm.focusElementById", "input-patient-id");
         }
+    }
+
+    [JSInvokable]
+    public async Task HandleBarcodeScanAsync(string rawCode)
+    {
+        if (string.IsNullOrWhiteSpace(rawCode)) return;
+        var scanned = rawCode.Trim();
+        try
+        {
+            var resolved = scanned;
+            if (LabTubeCode.IsTubeCode(scanned))
+            {
+                await using var db = await DbFactory.CreateDbContextAsync();
+                var tubePid = await db.LabSpecimens.AsNoTracking()
+                    .Where(x => x.Barcode == scanned)
+                    .Select(x => x.PatientID)
+                    .FirstOrDefaultAsync();
+                if (!string.IsNullOrWhiteSpace(tubePid)) resolved = tubePid;
+            }
+            else if ((scanned.StartsWith("B-", StringComparison.OrdinalIgnoreCase) || scanned.StartsWith("D-", StringComparison.OrdinalIgnoreCase))
+                     && long.TryParse(scanned[2..], out var dashBillId))
+            {
+                await using var db = await DbFactory.CreateDbContextAsync();
+                var billPid = await db.EmergencyMemos.AsNoTracking()
+                    .Where(x => x.ID == dashBillId && x.ModuleID == 2)
+                    .Select(x => x.PatientID)
+                    .FirstOrDefaultAsync();
+                if (!string.IsNullOrWhiteSpace(billPid)) resolved = billPid;
+            }
+            else if ((scanned.StartsWith("B", StringComparison.OrdinalIgnoreCase) || scanned.StartsWith("D", StringComparison.OrdinalIgnoreCase))
+                     && long.TryParse(scanned[1..], out var billId))
+            {
+                await using var db = await DbFactory.CreateDbContextAsync();
+                var billPid = await db.EmergencyMemos.AsNoTracking()
+                    .Where(x => x.ID == billId && x.ModuleID == 2)
+                    .Select(x => x.PatientID)
+                    .FirstOrDefaultAsync();
+                if (!string.IsNullOrWhiteSpace(billPid)) resolved = billPid;
+            }
+
+            idInput = resolved;
+            await SearchByIdAsync();
+            var tone = messageClass == "success" ? "received" : messageClass == "info" ? "opened" : "error";
+            try { await JS.InvokeVoidAsync("hpmLabScanner.playBeep", tone); } catch { }
+            await InvokeAsync(StateHasChanged);
+        }
+        catch { }
     }
 
     private async Task SearchByIdAsync()
@@ -2169,6 +2217,7 @@
             try
             {
                 await JS.InvokeVoidAsync("hpm.detachPatientShortcuts");
+                await JS.InvokeVoidAsync("hpmLabScanner.unregister");
             }
             catch
             {
