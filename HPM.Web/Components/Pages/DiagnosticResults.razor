@@ -33,6 +33,16 @@
                 <span>@I18n.T(IsSpecialMode ? "Special Investigation Reports" : IsImagingMode ? "Imaging & Radiology Reports" : "Pathology & Lab Results")</span>
             </h1>
 
+            @if (IsPathologyMode)
+            {
+                <button type="button" class="btn btn-secondary tickets-btn results-pending-task-btn"
+                        @onclick="OpenPendingTasksAsync" disabled="@(loadingMachineDraft || PendingTaskCount == 0)"
+                        title="@I18n.T("Open the department pending result workspace", "ডিপার্টমেন্টের পেন্ডিং রেজাল্ট ওয়ার্কস্পেস খুলুন")">
+                    <span>@I18n.T("Pending Task", "পেন্ডিং টাস্ক")</span>
+                    <span class="results-pending-task-count">@PendingTaskCount</span>
+                </button>
+            }
+
             @if (!string.IsNullOrWhiteSpace(message))
             {
                 <span class="tickets-inline-alert @messageClass" title="@message">
@@ -75,7 +85,7 @@
             <div class="results-entry-backdrop" @onclick="CloseResultEntryAsync"></div>
         }
         <!-- Left Panel: Result Entry Card -->
-        <div class="results-form-card @(!IsImagingMode && !IsSpecialMode ? "pathology-entry-card" : "") @(showResultEntryModal ? "results-entry-modal" : selectedMemo != null ? "results-entry-collapsed" : "") @(ShowDepartmentRail ? "has-dept-rail" : "")">
+        <div id="pathology-result-entry" class="results-form-card @(!IsImagingMode && !IsSpecialMode ? "pathology-entry-card" : "") @(showResultEntryModal ? "results-entry-modal" : selectedMemo != null ? "results-entry-collapsed" : "") @(ShowDepartmentRail ? "has-dept-rail" : "")">
             @if (ShowDepartmentRail)
             {
                 var railDept = EffectiveRailDepartment;
@@ -111,10 +121,10 @@
                         }
                         @foreach (var o in railList)
                         {
-                            var (done, total) = RailProgress(o);
-                            var pct = total == 0 ? 0 : done * 100 / total;
-                            var deptTests = o.Tests.Where(t => InDepartment(t, railDept)).Select(t => ServiceName(t.TestID)).ToList();
-                            <button type="button" class="dept-rail-bill @(selectedMemo?.ID == o.ID ? "active" : "") @(done == total && total > 0 ? "done" : "")"
+                            var departmentTests = o.Tests.Where(t => InDepartment(t, railDept)).ToList();
+                            var departmentWorkComplete = departmentTests.Count > 0 && departmentTests.All(t => t.Verified);
+                            var deptTests = departmentTests.Select(t => ServiceName(t.TestID)).ToList();
+                            <button type="button" class="dept-rail-bill @(selectedMemo?.ID == o.ID ? "active" : "") @(departmentWorkComplete ? "done" : "")"
                                     disabled="@loadingMachineDraft" @onclick="() => OpenRailOrderAsync(o.ID)">
                                 <span class="r1">
                                     <span class="bno">B@(o.ID.ToString("D8"))</span>
@@ -122,7 +132,7 @@
                                     {
                                         <span class="badge warn">@I18n.T("Sample not received", "স্যাম্পল রিসিভ হয়নি")</span>
                                     }
-                                    else if (done == total && total > 0)
+                                    else if (departmentWorkComplete)
                                     {
                                         <span class="badge ok">✓ @I18n.T("Published", "পাবলিশড")</span>
                                     }
@@ -133,12 +143,27 @@
                                 </span>
                                 <span class="pn">@o.PatientName</span>
                                 <span class="meta">@o.Age / @o.Sex · @string.Join(", ", deptTests.Take(3))@(deptTests.Count > 3 ? $" +{deptTests.Count - 3}" : "")</span>
-                                <span class="prog"><span class="bar"><i style="width:@(pct)%"></i></span><span class="ptxt">@done / @total</span></span>
                             </button>
                         }
                     </div>
                     <div class="dept-rail-foot">@I18n.T("Same date range as the main list", "মূল তালিকার একই তারিখ")</div>
                 </aside>
+            }
+            @if (NoPendingDepartmentWork)
+            {
+                <div class="dept-no-pending-work" role="status" aria-live="polite">
+                    <div class="dept-no-pending-actions">
+                        <button type="button" class="results-entry-fullscreen-btn"
+                                onclick="window.hpmToggleElementFullscreen && window.hpmToggleElementFullscreen('pathology-result-entry')"
+                                title="@I18n.T("Full screen / Exit full screen", "ফুল স্ক্রিন / ফুল স্ক্রিন বন্ধ")">⛶</button>
+                        <button type="button" class="tickets-modal-close" @onclick="CloseResultEntryAsync" title="@I18n.T("Close")">&#10005;</button>
+                    </div>
+                    <div class="dept-no-pending-content">
+                        <span class="dept-no-pending-icon">✓</span>
+                        <h2>@I18n.T("No pending tasks", "কোনো পেন্ডিং টাস্ক নেই")</h2>
+                        <p>@I18n.T($"There are no pending results in {EffectiveRailDepartment}.", $"{EffectiveRailDepartment} ডিপার্টমেন্টে কোনো পেন্ডিং রেজাল্ট নেই।")</p>
+                    </div>
+                </div>
             }
             @if (selectedMemo != null)
             {
@@ -155,14 +180,21 @@
                         </span>
                     </div>
                     <div style="display:flex; align-items:center; gap:8px;">
-                        @if (orderItems.Count > 0)
+                        @if (DepartmentScopedOrderItems.Count > 0)
                         {
                             <span class="pill" style="font-size:11px; font-weight:700; background:#f8fafc; color:#334155; border:1px solid #cbd5e1;">
-                                @CompletedTestsCount / @orderItems.Count @I18n.T("Completed")
+                                @DepartmentCompletedTestsCount / @DepartmentScopedOrderItems.Count @I18n.T("Completed")
                             </span>
                         }
                         @if (showResultEntryModal)
                         {
+                            <button type="button" class="results-entry-fullscreen-btn"
+                                    onclick="window.hpmToggleElementFullscreen && window.hpmToggleElementFullscreen('pathology-result-entry')"
+                                    title="@I18n.T("Full screen / Exit full screen", "ফুল স্ক্রিন / ফুল স্ক্রিন বন্ধ")"
+                                    aria-label="@I18n.T("Toggle result entry full screen", "রেজাল্ট এন্ট্রি ফুল স্ক্রিন করুন")">
+                                <span class="result-fs-enter" aria-hidden="true">⛶</span>
+                                <span class="result-fs-exit" aria-hidden="true">⛶</span>
+                            </button>
                             <button type="button" class="tickets-modal-close" @onclick="CloseResultEntryAsync" title="@I18n.T("Close")">&#10005;</button>
                         }
                         else if (activeTestId > 0)
@@ -227,19 +259,16 @@
                     <!-- Unified Test Tabs + Quick Actions Bar -->
                     <div class="results-test-toolbar" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding-top:2px;">
                         <div class="results-test-tabs" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                            @foreach (var test in orderItems)
+                            @foreach (var test in DepartmentScopedOrderItems)
                             {
                                 var sName = ServiceName(test.TestID);
                                 var hasResults = allResults.Any(x => x.ServiceID == test.TestID && !string.IsNullOrWhiteSpace(x.ResultValue));
                                 var isTestVerified = allResults.Any(x => x.ServiceID == test.TestID) && allResults.Where(x => x.ServiceID == test.TestID).All(x => x.IsVerified);
-                                var otherDept = ShowDepartmentRail && activeTestId != test.TestID
-                                                && !string.Equals(QueueDepartmentName(test.TestID), EffectiveRailDepartment, StringComparison.OrdinalIgnoreCase);
                                 <button type="button"
-                                        class="btn tickets-btn @(activeTestId == test.TestID ? "btn-primary" : "btn-secondary") @(otherDept ? "dept-other-test" : "")"
+                                        class="btn tickets-btn @(activeTestId == test.TestID ? "btn-primary" : "btn-secondary")"
                                         style="font-size:11.5px; padding:4px 12px; border-radius:8px; font-weight:600;"
-                                        title="@(otherDept ? $"{I18n.T("Other department", "অন্য ডিপার্টমেন্ট")}: {QueueDepartmentName(test.TestID)}" : null)"
                                         @onclick="() => OpenTestAsync(test.TestID)">
-                                    @(isTestVerified ? "✓ " : hasResults ? "• " : "")@sName@(otherDept ? $" · {QueueDepartmentName(test.TestID)}" : "")
+                                    @(isTestVerified ? "✓ " : hasResults ? "• " : "")@sName
                                 </button>
                             }
                         </div>
@@ -546,37 +575,67 @@
                         <div class="results-signoff-panel" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; display:flex; flex-direction:column; gap:8px;">
                             @if (!IsImagingMode)
                             {
-                                <details class="results-optional-note" open="@IsSpecialMode">
-                                <summary>@I18n.T("Method note")</summary>
+                                <div class="results-optional-note results-optional-note-always-open">
+                                <div class="results-method-note-title">@I18n.T("Method note")</div>
                                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:nowrap;">
                                     <span style="font-size:11.5px; font-weight:600; color:#475569; white-space:nowrap; width:92px; flex-shrink:0;">@I18n.T("Method Note"):</span>
-                                    <select class="classic-input tickets-select" style="width:185px !important; flex:0 0 185px; height:28px !important; font-size:11.5px;" value="@selectedNotePresetId" @onchange="OnAnalyzerPresetSelected">
-                                        <option value="">@I18n.T("Saved Notes...")</option>
-                                        @foreach (var p in analyzerNotePresets)
+                                    @{ var currentNotePreset = CurrentNotePreset; }
+                                    <div class="method-note-picker" @onkeydown="OnMethodNoteKeyDown">
+                                        <button type="button" class="method-note-trigger" @onclick="() => methodNoteMenuOpen = !methodNoteMenuOpen"
+                                                aria-haspopup="listbox" aria-expanded="@(methodNoteMenuOpen ? "true" : "false")"
+                                                title="@(currentNotePreset != null ? $"{currentNotePreset.Title} : {currentNotePreset.NoteText}" : analyzerMethodNote)">
+                                            @if (currentNotePreset != null)
+                                            {
+                                                <span class="method-note-line"><strong>@currentNotePreset.Title</strong> : @currentNotePreset.NoteText</span>
+                                            }
+                                            else if (!string.IsNullOrWhiteSpace(analyzerMethodNote))
+                                            {
+                                                <span class="method-note-line">@analyzerMethodNote</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="method-note-line method-note-placeholder">@I18n.T("Select a method note…", "মেথড নোট বেছে নিন…")</span>
+                                            }
+                                            <span class="method-note-caret" aria-hidden="true">▾</span>
+                                        </button>
+                                        @if (methodNoteMenuOpen)
                                         {
-                                            <option value="@p.Id">@p.Title</option>
+                                            <div class="method-note-dismiss" @onclick="() => methodNoteMenuOpen = false"></div>
+                                            <div class="method-note-menu" role="listbox" aria-label="@I18n.T("Method note")">
+                                                <button type="button" role="option" aria-selected="@(currentNotePreset == null && string.IsNullOrWhiteSpace(analyzerMethodNote) ? "true" : "false")"
+                                                        class="method-note-option method-note-none" @onclick="() => ChooseMethodNote(null)">
+                                                    @I18n.T("No method note", "কোনো মেথড নোট নয়")
+                                                </button>
+                                                @foreach (var p in analyzerNotePresets)
+                                                {
+                                                    var isOn = currentNotePreset?.Id == p.Id;
+                                                    <button type="button" role="option" aria-selected="@(isOn ? "true" : "false")"
+                                                            class="method-note-option @(isOn ? "on" : "")" @onclick="() => ChooseMethodNote(p)">
+                                                        <strong>@p.Title</strong> : @p.NoteText
+                                                    </button>
+                                                }
+                                            </div>
                                         }
-                                    </select>
-                                    <input type="text" class="classic-input" @bind="analyzerMethodNote" style="width:auto !important; flex:1 1 auto; min-width:140px; height:28px !important; font-size:11.5px;" placeholder="@I18n.T("Optional analyzer or method note...")" />
+                                    </div>
                                     <button type="button" class="btn btn-secondary tickets-btn" style="height:28px; padding:0 10px; font-size:11px; white-space:nowrap; flex-shrink:0;" @onclick="OpenAnalyzerNoteModal">
                                         @I18n.T("Notes")
                                     </button>
                                 </div>
-                                </details>
+                                </div>
                             }
 
                             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px 14px; flex-wrap:wrap;">
                                 <div style="display:flex; align-items:center; gap:8px; flex:0 1 340px; min-width:250px; flex-wrap:nowrap;">
                                     <span style="font-size:11.5px; font-weight:600; color:#475569; white-space:nowrap; width:92px; flex-shrink:0;">@I18n.T(IsImagingMode ? "Radiographer" : "Technologist"):</span>
-                                    <input type="text" class="classic-input" list="technologist-options" autocomplete="off"
-                                           style="width:auto !important; flex:1 1 auto; min-width:90px; height:28px !important; font-size:11.5px;"
-                                           @bind="checkedByTechnologist" placeholder="@I18n.T("Select or type")" />
-                                    <datalist id="technologist-options">
-                                        @foreach (var name in technologistOptions)
+                                    <select class="classic-input results-technologist-select"
+                                            aria-label="@I18n.T(IsImagingMode ? "Select radiographer" : "Select technologist")"
+                                            @bind="checkedByTechnologist">
+                                        <option value="">@I18n.T(IsImagingMode ? "Select Radiographer" : "Select Technologist")</option>
+                                        @foreach (var name in TechnologistOptions)
                                         {
-                                            <option value="@name"></option>
+                                            <option value="@name">@name</option>
                                         }
-                                    </datalist>
+                                    </select>
                                     <button type="button" class="btn btn-secondary tickets-btn"
                                             style="height:28px; padding:0 10px; font-size:11px; white-space:nowrap; flex-shrink:0;"
                                             @onclick="OpenTechnologistModal">
@@ -706,13 +765,6 @@
                         <button class="btn btn-primary tickets-btn" type="button" @onclick="PublishAsync" disabled="@(isAutoSaving || loadingMachineDraft)">
                             @I18n.T("Publish")
                         </button>
-                        @if (ShowDepartmentRail)
-                        {
-                            <button class="btn tickets-btn dept-publish-next" type="button" @onclick="PublishAndNextAsync" disabled="@(isAutoSaving || loadingMachineDraft)"
-                                    title="@I18n.T("Publish this test and open the department's next pending test", "এই টেস্ট পাবলিশ করে ডিপার্টমেন্টের পরের পেন্ডিং টেস্ট খুলুন")">
-                                @I18n.T("Publish & Next", "পাবলিশ ও পরেরটা") ›
-                            </button>
-                        }
                     </div>
                 </div>
             }
@@ -863,7 +915,7 @@
                                         }
                                         else
                                         {
-                                            <button type="button" class="btn btn-secondary results-open-btn" disabled="@loadingMachineDraft" @onclick="() => SelectOrder(o.ID)">
+                                            <button type="button" class="btn btn-secondary results-open-btn" disabled="@loadingMachineDraft" @onclick="() => OpenResultsFromQueueAsync(o.ID)">
                                                 @I18n.T("Open results")
                                                 @if (billsWithMachineResults.Contains(o.ID))
                                                 {
@@ -1539,7 +1591,7 @@
                 </div>
 
                 <small style="color:#64748b; line-height:1.4;">
-                    @I18n.T("Saved names are reusable for any test. Names already used on reports remain available in suggestions and past reports are never changed.")
+                    @I18n.T("Only the names saved here appear in the Technologist list. Removing a name never changes reports already saved with it.", "শুধু এখানে সেভ করা নামগুলোই টেকনোলজিস্ট লিস্টে আসবে। কোনো নাম মুছলেও আগে সেভ করা রিপোর্ট বদলাবে না।")
                 </small>
                 <div style="max-height:240px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:8px;">
                     <table class="data-table" style="margin:0;">
@@ -1730,9 +1782,7 @@
     private string currentUserDisplayName = "Lab Technician";
     private string checkedByTechnologist = "";
     private string defaultTechnologist = "";
-    private List<string> historicalTechnologistOptions = [];
     private List<string> managedTechnologists = [];
-    private List<string> technologistOptions = [];
     private bool showTechnologistModal;
     private string editingTechnologistName = "";
     private string technologistFormName = "";
@@ -1776,7 +1826,14 @@
     private bool isAdministrator;
     private int? currentDoctorProfileId;
 
-    private int CompletedTestsCount => orderItems.Count(t => allResults.Any(r => r.ServiceID == t.TestID && !string.IsNullOrWhiteSpace(r.ResultValue)));
+    private List<CashMemoSubDInvestigation> DepartmentScopedOrderItems =>
+        ShowDepartmentRail && !string.IsNullOrWhiteSpace(EffectiveRailDepartment)
+            ? orderItems.Where(x => string.Equals(QueueDepartmentName(x.TestID), EffectiveRailDepartment, StringComparison.OrdinalIgnoreCase)).ToList()
+            : orderItems;
+    private int DepartmentCompletedTestsCount => DepartmentScopedOrderItems.Count(t =>
+        allResults.Any(r => r.ServiceID == t.TestID && !string.IsNullOrWhiteSpace(r.ResultValue)));
+    private int PendingTaskCount => recentOrderDtos.Count(o => o.Tests.Any(t =>
+        !t.Verified && (queueDepartmentFilter == "all" || string.Equals(t.Department, queueDepartmentFilter, StringComparison.OrdinalIgnoreCase))));
     private bool ReportVerified => orderItems.Count > 0
         && orderItems.Select(x => x.TestID).Distinct().All(testId =>
             allResults.Any(x => x.ServiceID == testId) && allResults.Where(x => x.ServiceID == testId).All(x => x.IsVerified));
@@ -1828,16 +1885,8 @@
             if (currentUser is not null) currentUserDisplayName = currentUser.GetEffectiveName();
         }
         defaultTechnologist = isPureLabTech ? currentUserDisplayName : "";
-        checkedByTechnologist = defaultTechnologist;
-        historicalTechnologistOptions = await db.LabSampleCollections.AsNoTracking()
-            .Where(x => x.Technologist != null && x.Technologist != "")
-            .Select(x => x.Technologist!)
-            .Distinct()
-            .OrderBy(x => x)
-            .Take(100)
-            .ToListAsync();
         await LoadTechnologistPresetsAsync();
-        RefreshTechnologistOptions();
+        checkedByTechnologist = DefaultManagedTechnologist;
         doctors = await db.Doctors.AsNoTracking().Where(x => x.Name != null).ToListAsync();
         labConsultants = await db.LabConsultants.AsNoTracking().Where(x => x.Is_Active).OrderBy(x => x.Name).ToListAsync();
         await LoadAnalyzerNotePresetsAsync();
@@ -1865,10 +1914,47 @@
 
     protected override async Task OnParametersSetAsync() => await SyncRouteModeAsync();
 
-    protected override Task OnAfterRenderAsync(bool firstRender)
+    private DotNetObjectReference<DiagnosticResults>? hotkeyRef;
+    private bool handlingEscape;
+    private int hotkeyToken;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender) _ = WatchMachineArrivalsAsync(machineArrivalLifetime.Token);
-        return Task.CompletedTask;
+        if (!firstRender) return;
+        _ = WatchMachineArrivalsAsync(machineArrivalLifetime.Token);
+        hotkeyRef = DotNetObjectReference.Create(this);
+        try { hotkeyToken = await JS.InvokeAsync<int>("hpm.attachPageHotkeys", hotkeyRef, new[] { "Escape" }); }
+        catch (JSDisconnectedException) { }
+    }
+
+    /// <summary>Esc closes the top-most open window on this page, one per press.</summary>
+    [JSInvokable]
+    public async Task OnPageHotkey(string key)
+    {
+        if (key != "Escape" || handlingEscape) return;
+        handlingEscape = true;
+        try
+        {
+            if (methodNoteMenuOpen) methodNoteMenuOpen = false;
+            else if (showDiffCountWarningModal) CloseDiffWarningModal();
+            else if (showAnalyzerNoteModal) CloseAnalyzerNoteModal();
+            else if (showTechnologistModal) CloseTechnologistModal();
+            else if (showConsultantModal) CloseConsultantModal();
+            else if (showCustomDateModal) showCustomDateModal = false;
+            else if (showMachineReportPreview) showMachineReportPreview = false;
+            else if (showReportPreview) showReportPreview = false;
+            else if (showResultEntryModal)
+            {
+                if (HasUnsavedChanges && !await JS.InvokeAsync<bool>("hpm.confirm", I18n.IsBangla
+                        ? "এই টেস্টে সেভ না করা পরিবর্তন আছে। সেগুলো বাদ দিয়ে বন্ধ করবেন?"
+                        : "This test has unsaved changes. Discard them and close?"))
+                    return;
+                await CloseResultEntryAsync();
+            }
+            else return;
+            StateHasChanged();
+        }
+        finally { handlingEscape = false; }
     }
 
     private async Task WatchMachineArrivalsAsync(CancellationToken ct)
@@ -2285,7 +2371,11 @@
     private string railSearch = "";
     private int? preferredTestId;
 
-    private bool ShowDepartmentRail => IsPathologyMode && showResultEntryModal && selectedMemo != null;
+    // True only when the window was opened from "Pending Task"; "Open results" keeps the classic single-bill window.
+    private bool pendingTaskWorkspace;
+
+    private bool ShowDepartmentRail => pendingTaskWorkspace && IsPathologyMode && showResultEntryModal && selectedMemo != null;
+    private bool NoPendingDepartmentWork => ShowDepartmentRail && railTab == "pending" && RailOrders("pending").Count == 0;
 
     /// <summary>The chosen department, else the one of the test being worked on.</summary>
     private string EffectiveRailDepartment => !string.IsNullOrWhiteSpace(railDepartment)
@@ -2314,19 +2404,45 @@
         return q.ToList();
     }
 
-    private (int Done, int Total) RailProgress(RecentOrderDto o)
-    {
-        var tests = o.Tests.Where(t => InDepartment(t, EffectiveRailDepartment)).ToList();
-        return (tests.Count(t => t.Verified), tests.Count);
-    }
-
     private bool IsTestVerified(int testId)
     {
         var rows = allResults.Where(r => r.ServiceID == testId).ToList();
         return rows.Count > 0 && rows.All(r => r.IsVerified);
     }
 
-    private void OnRailDepartmentChanged(ChangeEventArgs e) => railDepartment = e.Value?.ToString() ?? "";
+    private async Task OnRailDepartmentChanged(ChangeEventArgs e)
+    {
+        var requestedDepartment = e.Value?.ToString()?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(requestedDepartment) ||
+            string.Equals(requestedDepartment, EffectiveRailDepartment, StringComparison.OrdinalIgnoreCase)) return;
+
+        if (HasUnsavedChanges && !await JS.InvokeAsync<bool>("hpm.confirm", I18n.IsBangla
+                ? "এই টেস্টে সেভ না করা পরিবর্তন আছে। সেগুলো বাদ দিয়ে অন্য ডিপার্টমেন্টে যাবেন?"
+                : "This test has unsaved changes. Discard them and switch department?"))
+        {
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        railDepartment = requestedDepartment;
+        railTab = "pending";
+
+        var pendingOrders = RailOrders("pending");
+        if (pendingOrders.Count == 0)
+        {
+            return;
+        }
+
+        var currentPendingOrder = pendingOrders.FirstOrDefault(x => x.ID == selectedMemo?.ID);
+        if (currentPendingOrder is not null)
+        {
+            var currentBillTest = currentPendingOrder.Tests.First(t => InDepartment(t, requestedDepartment) && !t.Verified);
+            await SwitchActiveTest(currentBillTest.TestID);
+            return;
+        }
+
+        await OpenBillForDepartmentAsync(pendingOrders[0].ID);
+    }
 
     private async Task OpenRailOrderAsync(long id)
     {
@@ -2336,6 +2452,38 @@
                 : "This test has unsaved changes. Discard them and open the other bill?"))
             return;
         await OpenBillForDepartmentAsync(id);
+    }
+
+    private async Task OpenPendingTasksAsync()
+    {
+        if (loadingMachineDraft) return;
+
+        var department = queueDepartmentFilter != "all" ? queueDepartmentFilter : "";
+        var firstOrder = recentOrderDtos.FirstOrDefault(o => o.Tests.Any(t =>
+            !t.Verified && (string.IsNullOrWhiteSpace(department) || string.Equals(t.Department, department, StringComparison.OrdinalIgnoreCase))));
+        if (firstOrder is null)
+        {
+            Fail(I18n.IsBangla ? "নির্বাচিত ডিপার্টমেন্টে কোনো পেন্ডিং রেজাল্ট নেই।" : "There are no pending results in the selected department.");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(department))
+        {
+            department = firstOrder.Tests.First(t => !t.Verified).Department;
+        }
+
+        railDepartment = department;
+        railTab = "pending";
+        railSearch = "";
+        pendingTaskWorkspace = true;
+        await OpenBillForDepartmentAsync(firstOrder.ID);
+    }
+
+    private async Task OpenResultsFromQueueAsync(long id)
+    {
+        pendingTaskWorkspace = false;
+        railDepartment = "";
+        await SelectOrder(id);
     }
 
     private async Task OpenBillForDepartmentAsync(long id)
@@ -2456,6 +2604,7 @@
             await SwitchActiveTest(activeTestId);
         }
         showResultEntryModal = false;
+        pendingTaskWorkspace = false;
     }
 
     private async Task OpenTestAsync(int testId)
@@ -2709,8 +2858,7 @@
         // Sign-off metadata is test-specific. Never carry another test's technologist into this one.
         checkedByTechnologist = !string.IsNullOrWhiteSpace(currentSample?.Technologist)
             ? currentSample.Technologist
-            : defaultTechnologist;
-        RememberTechnologist(checkedByTechnologist);
+            : DefaultManagedTechnologist;
         if (currentSample != null && !string.IsNullOrWhiteSpace(currentSample.Remarks))
         {
             analyzerMethodNote = currentSample.Remarks;
@@ -3569,7 +3717,6 @@
                         sample.SpecimenType = currentSampleType;
                     }
                     sample.Technologist = CleanTechnologist();
-                    RememberTechnologist(sample.Technologist);
                     if (!IsImagingMode && !string.IsNullOrWhiteSpace(analyzerMethodNote))
                     {
                         var trimmedNote = analyzerMethodNote.Trim();
@@ -3792,22 +3939,22 @@
         return name.Length == 0 ? null : name.Length > 100 ? name[..100] : name;
     }
 
-    private void RememberTechnologist(string? name)
+    /// <summary>Only the names kept in Manage Technologists. An old report's own name (no longer in that list)
+    /// is shown just while that report is open, so it is not silently blanked.</summary>
+    private List<string> TechnologistOptions
     {
-        var normalized = name?.Trim();
-        if (string.IsNullOrWhiteSpace(normalized)) return;
-        if (!historicalTechnologistOptions.Contains(normalized, StringComparer.OrdinalIgnoreCase)) historicalTechnologistOptions.Add(normalized);
-        RefreshTechnologistOptions();
+        get
+        {
+            var options = managedTechnologists.ToList();
+            var current = checkedByTechnologist.Trim();
+            if (current.Length > 0 && !options.Contains(current, StringComparer.OrdinalIgnoreCase)) options.Add(current);
+            return options.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        }
     }
 
-    private void RefreshTechnologistOptions() => technologistOptions = historicalTechnologistOptions
-        .Concat(managedTechnologists)
-        .Append(defaultTechnologist)
-        .Where(x => !string.IsNullOrWhiteSpace(x))
-        .Select(x => x.Trim())
-        .Distinct(StringComparer.OrdinalIgnoreCase)
-        .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
-        .ToList();
+    /// <summary>The signed-in lab technologist is pre-filled only when their name is in the managed list.</summary>
+    private string DefaultManagedTechnologist =>
+        managedTechnologists.FirstOrDefault(x => string.Equals(x, defaultTechnologist.Trim(), StringComparison.OrdinalIgnoreCase)) ?? "";
 
     private void RestoreMachineValue(LabTestResult row)
     {
@@ -3956,7 +4103,6 @@
                 var trimmed = analyzerMethodNote.Trim();
                 sample.Remarks = trimmed.Length == 0 ? null : trimmed.Length > 200 ? trimmed[..200] : trimmed;
                 sample.Technologist = CleanTechnologist();
-                RememberTechnologist(sample.Technologist);
             }
             var stored = await db.LabTestResults.Where(x => x.MemoID == selectedMemo.ID && x.ServiceID == activeTestId).ToListAsync();
             var machineRows = stored.Where(x => x.SpecimenID != null).ToList();
@@ -4574,7 +4720,6 @@
         }
         if (!managedTechnologists.Contains(name, StringComparer.OrdinalIgnoreCase)) managedTechnologists.Add(name);
         managedTechnologists = managedTechnologists.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
-        RefreshTechnologistOptions();
         checkedByTechnologist = name;
         await PersistTechnologistPresetsAsync();
         ResetTechnologistForm();
@@ -4584,7 +4729,6 @@
     {
         managedTechnologists.RemoveAll(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase));
         if (string.Equals(checkedByTechnologist, name, StringComparison.OrdinalIgnoreCase)) checkedByTechnologist = "";
-        RefreshTechnologistOptions();
         await PersistTechnologistPresetsAsync();
     }
 
@@ -4637,8 +4781,31 @@
         if (match != null) analyzerMethodNote = match.NoteText;
     }
 
+    private bool methodNoteMenuOpen;
+
+    /// <summary>The saved note in use: the chosen one, else the one whose text matches the bill's note.</summary>
+    private AnalyzerNotePreset? CurrentNotePreset =>
+        analyzerNotePresets.FirstOrDefault(x => x.Id == selectedNotePresetId
+                                                && string.Equals(x.NoteText.Trim(), analyzerMethodNote.Trim(), StringComparison.OrdinalIgnoreCase))
+        ?? (string.IsNullOrWhiteSpace(analyzerMethodNote)
+            ? null
+            : analyzerNotePresets.FirstOrDefault(x => string.Equals(x.NoteText.Trim(), analyzerMethodNote.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+    private void ChooseMethodNote(AnalyzerNotePreset? p)
+    {
+        selectedNotePresetId = p?.Id ?? "";
+        analyzerMethodNote = p?.NoteText ?? "";
+        methodNoteMenuOpen = false;
+    }
+
+    private void OnMethodNoteKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") methodNoteMenuOpen = false;
+    }
+
     private void OpenAnalyzerNoteModal()
     {
+        methodNoteMenuOpen = false;
         ResetAnalyzerNoteForm();
         if (!string.IsNullOrWhiteSpace(analyzerMethodNote))
         {
@@ -4783,5 +4950,10 @@
         machineArrivalLifetime.Dispose();
         I18n.OnLanguageChanged -= HandleLanguageChanged;
         Navigation.LocationChanged -= HandleLocationChanged;
+        if (hotkeyRef != null)
+        {
+            _ = JS.InvokeVoidAsync("hpm.detachPageHotkeys", hotkeyToken).AsTask().ContinueWith(_ => { }, TaskScheduler.Default);
+            hotkeyRef.Dispose();
+        }
     }
 }
