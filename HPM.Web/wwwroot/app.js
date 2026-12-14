@@ -1862,9 +1862,13 @@ window.hpm = {
             dotNetRef.invokeMethodAsync('OnPageHotkey', e.key);
         };
         document.addEventListener('keydown', window.hpm._pageHotkeyHandler, true);
+        window.hpm._pageHotkeyToken = (window.hpm._pageHotkeyToken || 0) + 1;
+        return window.hpm._pageHotkeyToken;
     },
 
-    detachPageHotkeys: function () {
+    // Pass the token attachPageHotkeys returned to remove only your own handler (a newer page may own it now).
+    detachPageHotkeys: function (token) {
+        if (token && token !== window.hpm._pageHotkeyToken) return;
         if (window.hpm._pageHotkeyHandler) {
             document.removeEventListener('keydown', window.hpm._pageHotkeyHandler, true);
             window.hpm._pageHotkeyHandler = null;
@@ -1936,6 +1940,21 @@ window.hpm = {
             if (el.requestFullscreen) el.requestFullscreen();
             else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
         }
+    };
+
+    window.hpmToggleElementFullscreen = function (elementId) {
+        var doc = document;
+        var current = doc.fullscreenElement || doc.webkitFullscreenElement;
+        if (current) {
+            if (doc.exitFullscreen) return doc.exitFullscreen();
+            if (doc.webkitExitFullscreen) return doc.webkitExitFullscreen();
+            return;
+        }
+
+        var el = doc.getElementById(elementId);
+        if (!el) return;
+        if (el.requestFullscreen) return el.requestFullscreen();
+        if (el.webkitRequestFullscreen) return el.webkitRequestFullscreen();
     };
 
     document.addEventListener('fullscreenchange', syncFullscreenIcon);
