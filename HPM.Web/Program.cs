@@ -283,10 +283,26 @@ await using (var scope = app.Services.CreateAsyncScope())
     }
 }
 
-app.MapGet("/favicon.ico", (HospitalSetupService branding) =>
+// A versioned URL (?v=...) never changes content, so the browser may keep it for a year.
+static void CacheBrandingImage(HttpContext http) =>
+    http.Response.Headers.CacheControl = http.Request.Query.ContainsKey("v")
+        ? "public, max-age=31536000, immutable"
+        : "no-cache";
+
+app.MapGet("/favicon.ico", (HttpContext http, HospitalSetupService branding) =>
 {
     var (bytes, contentType) = branding.GetFaviconBytes();
+    CacheBrandingImage(http);
     return Results.File(bytes, contentType);
+}).AllowAnonymous();
+
+// Hospital and developer logos as images (see HospitalSetupService.LogoUrl).
+app.MapGet("/branding/{kind}", (string kind, HttpContext http, HospitalSetupService branding) =>
+{
+    if (kind is not ("logo" or "developer-logo")) return Results.NotFound();
+    if (branding.GetLogoImage(developer: kind == "developer-logo") is not { } image) return Results.NotFound();
+    CacheBrandingImage(http);
+    return Results.File(image.Bytes, image.ContentType);
 }).AllowAnonymous();
 
 app.MapGet("/health", async (IDbContextFactory<HpmDbContext> dbFactory) =>
