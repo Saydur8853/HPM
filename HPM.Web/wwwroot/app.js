@@ -408,6 +408,8 @@ window.hpm = {
             background: #ffffff !important;
             overflow: hidden !important;
             font-family: 'Plus Jakarta Sans', 'Hind Siliguri', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
         }
         .patient-cr80-card {
             width: 85.60mm !important;
@@ -429,9 +431,9 @@ window.hpm = {
             padding: 0 !important;
         }
         .patient-cr80-card .card-header {
-            height: 11.5mm !important;
-            min-height: 11.5mm !important;
-            max-height: 11.5mm !important;
+            height: 13mm !important;
+            min-height: 13mm !important;
+            max-height: 13mm !important;
             background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%) !important;
             color: #ffffff !important;
             padding: 1.5mm 3.5mm !important;
@@ -446,7 +448,8 @@ window.hpm = {
             display: flex !important;
             align-items: center !important;
             gap: 2mm !important;
-            max-width: 61mm !important;
+            flex: 1 !important;
+            min-width: 0 !important;
             overflow: hidden !important;
         }
         .patient-cr80-card .card-logo {
@@ -479,13 +482,16 @@ window.hpm = {
             overflow: hidden !important;
         }
         .patient-cr80-card .card-hospital-name {
-            font-size: 8pt !important;
+            font-size: 6.5pt !important;
             font-weight: 800 !important;
             color: #ffffff !important;
-            white-space: nowrap !important;
+            white-space: normal !important;
             overflow: hidden !important;
-            text-overflow: ellipsis !important;
-            letter-spacing: 0.2px !important;
+            letter-spacing: 0.1px !important;
+            line-height: 1.2 !important;
+            display: -webkit-box !important;
+            -webkit-line-clamp: 2 !important;
+            -webkit-box-orient: vertical !important;
         }
         .patient-cr80-card .card-doc-type {
             font-size: 5pt !important;
@@ -514,9 +520,9 @@ window.hpm = {
             text-transform: uppercase !important;
         }
         .patient-cr80-card .card-body {
-            height: 28mm !important;
-            min-height: 28mm !important;
-            max-height: 28mm !important;
+            height: 26mm !important;
+            min-height: 26mm !important;
+            max-height: 26mm !important;
             padding: 1.5mm 3.5mm 1mm 3.5mm !important;
             display: flex !important;
             align-items: center !important;
@@ -526,7 +532,7 @@ window.hpm = {
         }
         .patient-cr80-card .card-info-col {
             flex: 1 !important;
-            max-width: 58mm !important;
+            max-width: 54mm !important;
             display: flex !important;
             flex-direction: column !important;
             justify-content: space-around !important;
@@ -545,9 +551,9 @@ window.hpm = {
         }
         .patient-cr80-card .card-grid {
             display: grid !important;
-            grid-template-columns: 1fr 1fr !important;
-            row-gap: 0.6mm !important;
-            column-gap: 2mm !important;
+            grid-template-columns: 23mm 28mm !important;
+            row-gap: 0.5mm !important;
+            column-gap: 1.5mm !important;
         }
         .patient-cr80-card .card-field {
             display: flex !important;
@@ -568,12 +574,12 @@ window.hpm = {
             letter-spacing: 0.3px !important;
         }
         .patient-cr80-card .field-val {
-            font-size: 7pt !important;
+            font-size: 6.5pt !important;
             font-weight: 700 !important;
             color: #1e293b !important;
             white-space: nowrap !important;
             overflow: hidden !important;
-            text-overflow: ellipsis !important;
+            text-overflow: clip !important;
         }
         .patient-cr80-card .blood-highlight {
             color: #dc2626 !important;
@@ -1313,7 +1319,7 @@ window.hpm = {
         const labelWidth = Math.min(75, Math.max(40, Number(source.dataset.labelWidth) || 50));
         const labelHeight = Math.min(60, Math.max(25, Number(source.dataset.labelHeight) || 32));
         const isTubeLabel = isTubeLabelBatch || isUniqueTubeLabel || elementId === 'sample-sticker-print' || elementId === 'tube-label-print' || elementId === 'imaging-tag-print' || (source && (source.classList.contains('specimen-tube-label') || source.classList.contains('tube-labels-container') || source.classList.contains('sample-sticker-label') || source.classList.contains('imaging-study-tag')));
-        const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt'))));
+        const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || elementId === 'ticket-thermal-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt, .thermal-sheet'))));
         const isA5 = !isTubeLabel && ((source && (source.classList.contains('a5-memo-sheet') || source.classList.contains('print-a5-sheet'))) || (elementId === 'diagnostic-print' && source && !source.classList.contains('print-a4-sheet')));
         const isLabReport = elementId === 'lab-report-print' || elementId === 'lab-machine-copy-print';
         const isPadReport = !!source.querySelector('.delta-pad-mode');
