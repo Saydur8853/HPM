@@ -7,7 +7,7 @@ public interface IBarcodeQrService
 {
     string GenerateQrSvg(string content, int pixelsPerModule = 4);
     string GenerateBarcodeSvg(string content, int barHeight = 45, bool includeText = true);
-    string GeneratePatientQrPayload(long patientId, string regNo, string name, string? phone = null);
+    string GeneratePatientQrPayload(long patientId, string regNo, string name, string? phone = null, string? bloodGroup = null, string? sex = null, DateTime? dob = null);
     string GenerateTicketQrPayload(long ticketId, long patientId, string patientName, string doctorName, decimal fee);
     string GenerateAppointmentQrPayload(long appointmentId, int serialNo, string patientName, string doctorName, DateTime apptDate);
     string GenerateEmergencyQrPayload(long emergencyId, long patientId, string patientName, decimal total, decimal due);
@@ -120,9 +120,20 @@ public class BarcodeQrService : IBarcodeQrService
         return svg.ToString();
     }
 
-    public string GeneratePatientQrPayload(long patientId, string regNo, string name, string? phone = null)
+    public string GeneratePatientQrPayload(long patientId, string regNo, string name, string? phone = null, string? bloodGroup = null, string? sex = null, DateTime? dob = null)
     {
-        return $"HPM:PAT|ID:{patientId}|REG:{regNo}|NAME:{name}|TEL:{phone ?? ""}";
+        var sb = new StringBuilder();
+        sb.AppendLine($"Name   : {name}");
+        sb.AppendLine($"PID    : {regNo}");
+        if (!string.IsNullOrWhiteSpace(phone))
+            sb.AppendLine($"Phone  : {phone}");
+        if (!string.IsNullOrWhiteSpace(sex))
+            sb.AppendLine($"Sex    : {sex}");
+        if (!string.IsNullOrWhiteSpace(bloodGroup))
+            sb.AppendLine($"Blood  : {bloodGroup}");
+        if (dob.HasValue)
+            sb.AppendLine($"DOB    : {dob.Value:dd-MMM-yyyy}");
+        return sb.ToString().TrimEnd();
     }
 
     public string GenerateTicketQrPayload(long ticketId, long patientId, string patientName, string doctorName, decimal fee)

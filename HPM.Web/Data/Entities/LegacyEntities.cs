@@ -24,7 +24,7 @@ public sealed class Registration
     [StringLength(100)] public string? PresentPS { get; set; }
     [StringLength(50)] public string? PresentDistrict { get; set; }
     [StringLength(50)] public string? Contact { get; set; }
-    [EmailAddress, StringLength(50)] public string? Email { get; set; }
+    [StringLength(50)] public string? Email { get; set; }
     [StringLength(50)] public string? Occupation { get; set; }
     public int EnteredBy { get; set; } = 1;
     public DateTime TransDate { get; set; } = DateTime.Now;
