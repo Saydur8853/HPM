@@ -16,6 +16,10 @@
 
     function show(state, text, action) {
         clearTimeout(hideTimer);
+        if (isStaticPage()) {
+            status.hidden = true;
+            return;
+        }
         status.hidden = false;
         status.dataset.state = state;
         message.textContent = text;
@@ -23,7 +27,13 @@
         retry.textContent = action || 'Retry';
     }
 
+    // Static pages (sign-in) are plain HTML forms that post to the server; they never need the live connection.
+    function isStaticPage() {
+        return content.hasAttribute('data-hpm-static-page');
+    }
+
     function lockActions(locked) {
+        if (isStaticPage()) locked = false;
         disconnected = locked;
         document.body.toggleAttribute('data-hpm-disconnected', locked);
         content.setAttribute('aria-busy', String(locked));
@@ -34,7 +44,7 @@
 
     // Capture native form submits too (including Enter), not just Blazor clicks.
     function guardAction(event) {
-        if (!disconnected || !content.contains(event.target)) return;
+        if (!disconnected || isStaticPage() || !content.contains(event.target)) return;
         if (event.type === 'submit' || event.target.closest('button, a, input[type="submit"], input[type="button"], [role="button"]')) {
             event.preventDefault();
             event.stopImmediatePropagation();

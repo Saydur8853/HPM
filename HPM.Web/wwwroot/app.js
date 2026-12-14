@@ -1872,6 +1872,11 @@ window.hpm = {
         return window.hpm._pageHotkeyToken;
     },
 
+    // Background polls skip their work while the tab is hidden (another tab, minimised window).
+    isPageVisible: function () {
+        return document.visibilityState !== 'hidden';
+    },
+
     // Pass the token attachPageHotkeys returned to remove only your own handler (a newer page may own it now).
     detachPageHotkeys: function (token) {
         if (token && token !== window.hpm._pageHotkeyToken) return;
@@ -2193,4 +2198,117 @@ window.hpmLabScanner = (function () {
             } catch (_) {}
         }
     };
+})();
+
+// ── Sign-in page helpers ──────────────────────────────────────────────
+// The sign-in pages are plain server-rendered HTML (no live connection), so the
+// language buttons and the show/hide buttons there work with this script alone.
+(function () {
+    var LANGUAGE_KEY = 'hpm_language';
+
+    function isLanguage(code) { return code === 'en' || code === 'bn'; }
+
+    function readStoredLanguage() {
+        try { return localStorage.getItem(LANGUAGE_KEY); } catch (_) { return null; }
+    }
+
+    // The language cookie tells the server which language to render the sign-in page in.
+    window.hpmRememberLanguage = function (code) {
+        if (!isLanguage(code)) return;
+        document.cookie = LANGUAGE_KEY + '=' + code + '; path=/; max-age=31536000; samesite=lax';
+    };
+
+    window.hpmSwitchLanguage = function (code) {
+        if (!isLanguage(code)) return;
+        try { localStorage.setItem(LANGUAGE_KEY, code); } catch (_) { }
+        window.hpmRememberLanguage(code);
+        window.location.reload();
+    };
+
+    // A language chosen before the cookie existed lives only in localStorage:
+    // copy it into the cookie and, on a static page shown in the other language, reload once.
+    var stored = readStoredLanguage();
+    if (isLanguage(stored)) {
+        var hadCookie = document.cookie.split('; ').some(function (c) { return c === LANGUAGE_KEY + '=' + stored; });
+        window.hpmRememberLanguage(stored);
+        var shown = document.querySelector('[data-hpm-static-page] [data-hpm-lang]');
+        if (!hadCookie && shown && shown.getAttribute('data-hpm-lang') !== stored) {
+            window.location.reload();
+        }
+    }
+
+    // Show/hide buttons for password and phone fields: <button data-hpm-reveal="input-id">.
+    document.addEventListener('click', function (event) {
+        var button = event.target.closest && event.target.closest('[data-hpm-reveal]');
+        if (!button || button.disabled) return;
+        var input = document.getElementById(button.getAttribute('data-hpm-reveal'));
+        if (!input) return;
+        var reveal = input.type === 'password';
+        input.type = reveal ? 'text' : 'password';
+        button.setAttribute('aria-pressed', String(reveal));
+        var label = button.getAttribute(reveal ? 'data-hide-label' : 'data-show-label');
+        if (label) button.setAttribute('aria-label', label);
+    });
+})();
+
+// ── Calm typing for live text boxes (site-wide) ───────────────────────
+// Boxes that update the page on every keystroke (Blazor oninput) sent one server round trip per key.
+// Over a slow connection that made typing lag, jump and re-render whole pages for each letter.
+// Here the browser holds the keystrokes and sends the box's text once typing pauses. Enter, Tab,
+// Esc, arrow keys, leaving the box, or clicking elsewhere send it at once, so scanners, Enter-to-next
+// and Save always see the full text. Boxes with data-live-input or data-autocase are left as they were.
+(function () {
+    var PAUSE_MS = 250;
+    // Keys that only edit the text keep waiting; any other key (Enter, Tab, Esc, Up/Down, F-keys, Ctrl+…) sends first.
+    var EDIT_KEYS = { Backspace: 1, Delete: 1, ArrowLeft: 1, ArrowRight: 1, Home: 1, End: 1, Shift: 1, CapsLock: 1, Dead: 1, Process: 1, Unidentified: 1 };
+    var TEXT_TYPES = { text: 1, search: 1, number: 1, tel: 1, email: 1, url: 1, password: 1 };
+    var pending = new Map(); // box -> timer
+
+    function isCalmBox(el) {
+        if (!el || el.hasAttribute('data-live-input') || el.hasAttribute('data-autocase')) return false;
+        if (el instanceof HTMLTextAreaElement) return true;
+        return el instanceof HTMLInputElement && !!TEXT_TYPES[(el.type || 'text').toLowerCase()];
+    }
+
+    function send(el) {
+        clearTimeout(pending.get(el));
+        pending.delete(el);
+        var replay = new Event('input', { bubbles: true });
+        replay.hpmReplay = true;
+        el.dispatchEvent(replay);
+    }
+
+    function sendAll() {
+        Array.from(pending.keys()).forEach(send);
+    }
+
+    window.addEventListener('input', function (e) {
+        var el = e.target;
+        if (e.hpmReplay || e.isComposing || !isCalmBox(el)) return;
+        e.stopImmediatePropagation();
+        clearTimeout(pending.get(el));
+        pending.set(el, setTimeout(function () { send(el); }, PAUSE_MS));
+    }, true);
+
+    // Bangla/IME typing: send once the composed text is final.
+    window.addEventListener('compositionend', function (e) {
+        if (pending.has(e.target)) send(e.target);
+    }, true);
+
+    window.addEventListener('keydown', function (e) {
+        if (!pending.has(e.target)) return;
+        var typing = (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) || EDIT_KEYS[e.key];
+        if (!typing) send(e.target);
+    }, true);
+
+    // Leaving the box or clicking anything (Save, a suggestion, another tab) sends what was typed first.
+    // The browser fires "change" before "blur", so send on "change" too, ahead of the page's own change handler.
+    window.addEventListener('change', function (e) {
+        if (pending.has(e.target)) send(e.target);
+    }, true);
+    window.addEventListener('blur', function (e) {
+        if (pending.has(e.target)) send(e.target);
+    }, true);
+    window.addEventListener('pointerdown', sendAll, true);
+    window.addEventListener('submit', sendAll, true);
 })();

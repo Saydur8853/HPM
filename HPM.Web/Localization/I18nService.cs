@@ -20,6 +20,17 @@ namespace HPM.Web.Localization
 
         public event Action? OnLanguageChanged;
 
+        /// <summary>Cookie that carries the chosen language to server-rendered (static) pages such as sign-in.</summary>
+        public const string LanguageCookie = "hpm_language";
+
+        /// <summary>Sets the language for a static page from the request's language cookie, without JavaScript.</summary>
+        public void UseLanguage(string? languageCode)
+        {
+            if (languageCode == BanglaCode || languageCode == EnglishCode)
+                _currentLanguage = languageCode;
+            _isInitialized = true;
+        }
+
         public async Task InitializeAsync(IJSRuntime js)
         {
             if (_isInitialized) return;
@@ -31,6 +42,7 @@ namespace HPM.Web.Localization
                     _currentLanguage = storedLang;
                 }
                 _isInitialized = true;
+                await RememberLanguageAsync(js);
             }
             catch
             {
@@ -61,6 +73,7 @@ namespace HPM.Web.Localization
                     {
                         // Ignore JS interop errors if offline or during teardown
                     }
+                    await RememberLanguageAsync(js);
                 }
                 if (OnLanguageChanged != null)
                 {
@@ -76,6 +89,19 @@ namespace HPM.Web.Localization
                         }
                     }
                 }
+            }
+        }
+
+        // Keep the language cookie in step, so the sign-in page opens in the same language.
+        private async Task RememberLanguageAsync(IJSRuntime js)
+        {
+            try
+            {
+                await js.InvokeVoidAsync("hpmRememberLanguage", _currentLanguage);
+            }
+            catch
+            {
+                // An older cached app.js may not have the helper yet; the page script syncs the cookie on load.
             }
         }
 

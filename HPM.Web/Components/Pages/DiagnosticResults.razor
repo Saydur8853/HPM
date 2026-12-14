@@ -1284,7 +1284,7 @@
                                         <div class="delta-hosp-banner">
                                             @if (!string.IsNullOrWhiteSpace(Branding.LogoData))
                                             {
-                                                <img src="@Branding.LogoData" alt="Logo" class="delta-hosp-logo" />
+                                                <img src="@Branding.LogoUrl" alt="Logo" class="delta-hosp-logo" />
                                             }
                                             <div class="delta-hosp-info">
                                                 <h1 class="delta-hosp-name">@Branding.HospitalName</h1>
@@ -1952,8 +1952,10 @@
             await JS.InvokeVoidAsync("hpmLabScanner.register", scannerDotNetRef);
         }
         hotkeyRef = DotNetObjectReference.Create(this);
-        try { hotkeyToken = await JS.InvokeAsync<int>("hpm.attachPageHotkeys", hotkeyRef, new[] { "Escape" }); }
+        // int?: a browser with an older cached app.js returns nothing here, which used to crash the whole page.
+        try { hotkeyToken = await JS.InvokeAsync<int?>("hpm.attachPageHotkeys", hotkeyRef, new[] { "Escape" }) ?? 0; }
         catch (JSDisconnectedException) { }
+        catch (JSException ex) { Logger.LogDebug(ex, "Could not attach the Lab Results hotkeys."); }
     }
 
     [JSInvokable]
@@ -2133,7 +2135,13 @@
         if (!IsPathologyMode) return false;
         try
         {
-            var arrived = await LabGateway.BillsWithMachineResultsAsync(recentOrderDtos.Select(x => x.ID).ToArray(), ct);
+            // Every open tab polls, so skip the database when this tab is hidden and only check
+            // bills whose results are not published yet; published bills keep the badge they had.
+            if (!await IsPageVisibleAsync()) return false;
+            var openBillIds = recentOrderDtos.Where(x => x.OverallStatus != "Verified").Select(x => x.ID).ToArray();
+            HashSet<long> arrived = openBillIds.Length == 0 ? [] : await LabGateway.BillsWithMachineResultsAsync(openBillIds, ct);
+            var openBills = openBillIds.ToHashSet();
+            arrived.UnionWith(billsWithMachineResults.Where(id => !openBills.Contains(id) && recentOrderDtos.Any(x => x.ID == id)));
             if (ct.IsCancellationRequested || !IsPathologyMode || arrived.SetEquals(billsWithMachineResults)) return false;
             billsWithMachineResults = arrived;
             return true;
@@ -2143,6 +2151,13 @@
             Logger.LogDebug(ex, "Could not refresh the pathology machine result indicators.");
             return false;
         }
+    }
+
+    // A browser with an older cached app.js has no hpm.isPageVisible; treat that as visible.
+    private async Task<bool> IsPageVisibleAsync()
+    {
+        try { return await JS.InvokeAsync<bool>("hpm.isPageVisible"); }
+        catch (JSException) { return true; }
     }
 
     private void HandleLocationChanged(object? sender, LocationChangedEventArgs e) => _ = InvokeAsync(SyncRouteModeAsync);

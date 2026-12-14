@@ -498,10 +498,51 @@ public sealed class HospitalSetupService(
     {
         if (!string.IsNullOrWhiteSpace(LogoData))
         {
-            return LogoData;
+            return $"/favicon.ico?v={ContentVersion(ref _logoVersion, LogoData)}";
         }
 
         return BuildAvatarSvgDataUri(GetAvatarInitials());
+    }
+
+    // Logos are stored as base64 data URIs (up to ~2.7 MB of text). Pages show them through these
+    // URLs instead, so the browser downloads each logo once and caches it, rather than receiving the
+    // text again in every page, menu and print header. "v" changes whenever the logo changes.
+    public string LogoUrl => string.IsNullOrWhiteSpace(LogoData)
+        ? "" : $"/branding/logo?v={ContentVersion(ref _logoVersion, LogoData)}";
+
+    public string DeveloperLogoUrl => string.IsNullOrWhiteSpace(DeveloperLogoData)
+        ? "" : $"/branding/developer-logo?v={ContentVersion(ref _developerLogoVersion, DeveloperLogoData)}";
+
+    /// <summary>The decoded logo image for the /branding endpoints, or null when none is set.</summary>
+    public (byte[] Bytes, string ContentType)? GetLogoImage(bool developer) =>
+        DecodeDataUri(developer ? DeveloperLogoData : LogoData);
+
+    private sealed record DataVersion(string Data, string Version);
+    private DataVersion? _logoVersion;
+    private DataVersion? _developerLogoVersion;
+
+    // Hashes the logo text once per change; the record is swapped as a whole, so concurrent readers stay consistent.
+    private static string ContentVersion(ref DataVersion? cache, string data)
+    {
+        var current = cache;
+        if (current is not null && ReferenceEquals(current.Data, data)) return current.Version;
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(data));
+        var version = Convert.ToHexString(hash, 0, 6).ToLowerInvariant();
+        cache = new DataVersion(data, version);
+        return version;
+    }
+
+    private static (byte[] Bytes, string ContentType)? DecodeDataUri(string? dataUri)
+    {
+        if (string.IsNullOrWhiteSpace(dataUri) || !dataUri.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return null;
+        var commaIdx = dataUri.IndexOf(',');
+        if (commaIdx <= 5) return null;
+        var header = dataUri[..commaIdx];
+        if (!header.EndsWith(";base64", StringComparison.OrdinalIgnoreCase)) return null;
+        var semiIdx = header.IndexOf(';');
+        var mime = semiIdx > 5 ? header[5..semiIdx] : "image/png";
+        try { return (Convert.FromBase64String(dataUri[(commaIdx + 1)..]), mime); }
+        catch (FormatException) { return null; }
     }
 
     public static string BuildAvatarSvgDataUri(string initials)
