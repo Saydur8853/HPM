@@ -1590,6 +1590,11 @@
                     </div>
                 </div>
 
+                @if (!string.IsNullOrWhiteSpace(technologistError))
+                {
+                    <div role="alert" style="padding:8px 10px; border:1px solid #fecaca; border-radius:8px; background:#fef2f2; color:#b91c1c; font-size:12px; font-weight:600;">@technologistError</div>
+                }
+
                 <small style="color:#64748b; line-height:1.4;">
                     @I18n.T("Only the names saved here appear in the Technologist list. Removing a name never changes reports already saved with it.", "শুধু এখানে সেভ করা নামগুলোই টেকনোলজিস্ট লিস্টে আসবে। কোনো নাম মুছলেও আগে সেভ করা রিপোর্ট বদলাবে না।")
                 </small>
@@ -4649,38 +4654,70 @@
 
     private string TechnologistsFilePath => Path.Combine(HostEnv.ContentRootPath, "App_Data", "lab-technologists.json");
 
+    // One list is shared by every open results page, so every change re-reads the file under this lock
+    // and applies only that change: one user's add or delete never wipes out another user's.
+    private static readonly SemaphoreSlim technologistFileLock = new(1, 1);
+    private string technologistError = "";
+
+    private static List<string> NormalizeTechnologists(IEnumerable<string?> names) => names
+        .Where(x => !string.IsNullOrWhiteSpace(x))
+        .Select(x => x!.Trim().Length > 100 ? x.Trim()[..100] : x.Trim())
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
+    /// <summary>The saved list; empty when there is no file yet, null when the file exists but cannot be read.</summary>
+    private async Task<List<string>?> ReadTechnologistFileAsync()
+    {
+        if (!File.Exists(TechnologistsFilePath)) return [];
+        try { return NormalizeTechnologists(JsonSerializer.Deserialize<List<string?>>(await File.ReadAllTextAsync(TechnologistsFilePath)) ?? []); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
     private async Task LoadTechnologistPresetsAsync()
     {
+        await technologistFileLock.WaitAsync();
+        try { managedTechnologists = await ReadTechnologistFileAsync() ?? managedTechnologists; }
+        finally { technologistFileLock.Release(); }
+    }
+
+    /// <summary>Applies one change to the latest saved list. Never overwrites a file it could not read.</summary>
+    private async Task<bool> UpdateTechnologistFileAsync(Action<List<string>> change)
+    {
+        await technologistFileLock.WaitAsync();
         try
         {
-            if (File.Exists(TechnologistsFilePath))
+            var latest = await ReadTechnologistFileAsync();
+            if (latest is null)
             {
-                var json = await File.ReadAllTextAsync(TechnologistsFilePath);
-                managedTechnologists = (JsonSerializer.Deserialize<List<string>>(json) ?? [])
-                    .Where(x => !string.IsNullOrWhiteSpace(x))
-                    .Select(x => x.Trim().Length > 100 ? x.Trim()[..100] : x.Trim())
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
+                technologistError = I18n.T("The saved technologist list could not be read, so nothing was changed. Try again.",
+                    "সেভ করা টেকনোলজিস্ট লিস্ট পড়া যায়নি, তাই কিছু বদলানো হয়নি। আবার চেষ্টা করুন।");
+                return false;
             }
+            change(latest);
+            var updated = NormalizeTechnologists(latest);
+            Directory.CreateDirectory(Path.GetDirectoryName(TechnologistsFilePath)!);
+            var temp = TechnologistsFilePath + ".tmp";
+            await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(updated, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(temp, TechnologistsFilePath, overwrite: true);
+            managedTechnologists = updated;
+            technologistError = "";
+            return true;
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            managedTechnologists = [];
+            technologistError = I18n.T("The technologist list could not be saved. Try again.", "টেকনোলজিস্ট লিস্ট সেভ করা যায়নি। আবার চেষ্টা করুন।");
+            return false;
         }
+        finally { technologistFileLock.Release(); }
     }
 
-    private async Task PersistTechnologistPresetsAsync()
-    {
-        var dir = Path.GetDirectoryName(TechnologistsFilePath);
-        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-        await File.WriteAllTextAsync(TechnologistsFilePath, JsonSerializer.Serialize(managedTechnologists, new JsonSerializerOptions { WriteIndented = true }));
-    }
-
-    private void OpenTechnologistModal()
+    private async Task OpenTechnologistModal()
     {
         ResetTechnologistForm();
+        technologistError = "";
         showTechnologistModal = true;
+        await LoadTechnologistPresetsAsync(); // show names other users added since this page opened
     }
 
     private void CloseTechnologistModal()
@@ -4712,24 +4749,32 @@
         var name = technologistFormName.Trim();
         if (name.Length == 0) return;
         if (name.Length > 100) name = name[..100];
+        var editing = editingTechnologistName;
 
-        if (!string.IsNullOrWhiteSpace(editingTechnologistName))
+        var saved = await UpdateTechnologistFileAsync(list =>
         {
-            managedTechnologists.RemoveAll(x => string.Equals(x, editingTechnologistName, StringComparison.OrdinalIgnoreCase));
-            if (string.Equals(checkedByTechnologist, editingTechnologistName, StringComparison.OrdinalIgnoreCase)) checkedByTechnologist = name;
-        }
-        if (!managedTechnologists.Contains(name, StringComparer.OrdinalIgnoreCase)) managedTechnologists.Add(name);
-        managedTechnologists = managedTechnologists.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
-        checkedByTechnologist = name;
-        await PersistTechnologistPresetsAsync();
+            if (!string.IsNullOrWhiteSpace(editing)) list.RemoveAll(x => string.Equals(x, editing, StringComparison.OrdinalIgnoreCase));
+            if (!list.Contains(name, StringComparer.OrdinalIgnoreCase)) list.Add(name);
+        });
+        if (!saved) return;
+
+        var savedName = managedTechnologists.First(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrWhiteSpace(editing))
+            checkedByTechnologist = savedName; // a newly added name is picked for this test
+        else if (string.Equals(checkedByTechnologist, editing, StringComparison.OrdinalIgnoreCase))
+            checkedByTechnologist = savedName; // renaming the picked name keeps it picked; renaming another one leaves this test alone
         ResetTechnologistForm();
     }
 
     private async Task DeleteTechnologistAsync(string name)
     {
-        managedTechnologists.RemoveAll(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase));
-        if (string.Equals(checkedByTechnologist, name, StringComparison.OrdinalIgnoreCase)) checkedByTechnologist = "";
-        await PersistTechnologistPresetsAsync();
+        if (!await JS.InvokeAsync<bool>("hpm.confirm", I18n.IsBangla
+                ? $"\"{name}\" নামটা লিস্ট থেকে মুছবেন? আগে সেভ করা রিপোর্ট বদলাবে না।"
+                : $"Remove \"{name}\" from the list? Reports already saved with it will not change."))
+            return;
+        // The test open now keeps its name (still shown in the list for this report); nothing saved changes.
+        await UpdateTechnologistFileAsync(list => list.RemoveAll(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase)));
+        if (string.Equals(editingTechnologistName, name, StringComparison.OrdinalIgnoreCase)) ResetTechnologistForm();
     }
 
     private string AnalyzerNotesFilePath => Path.Combine(HostEnv.ContentRootPath, "App_Data", "analyzer-method-notes.json");
