@@ -1,41 +1,39 @@
 using HPM.Web.Services;
+using Microsoft.EntityFrameworkCore;
 
 namespace HPM.Web.Tests;
 
 public sealed class LabTechnologistDirectoryTests
 {
     [Fact]
-    public void Old_name_only_file_still_reads()
+    public void Old_file_names_are_read_from_strings_or_objects()
     {
-        var list = LabTechnologistDirectory.Parse("[\"Saddam hosain\", \"  \", \"Rahim\"]");
-        Assert.Equal(["Rahim", "Saddam hosain"], list.Select(x => x.Name));
-        Assert.All(list, x => Assert.Null(x.Designation));
+        Assert.Equal(["Saddam hosain", "Rahim"], LabTechnologistDirectory.ParseLegacyNames("[\"Saddam hosain\", \"  \", \"Rahim\", \"rahim\"]"));
+        Assert.Equal(["Karim"], LabTechnologistDirectory.ParseLegacyNames("[{\"Name\":\" Karim \",\"Designation\":\"MT\"}]"));
     }
 
     [Fact]
-    public void Details_round_trip_and_duplicate_names_keep_the_last()
+    public async Task Old_file_is_copied_once_into_an_empty_table()
     {
-        var list = LabTechnologistDirectory.Parse("""
-            [{"Name":"Rahim","Designation":"Old"},
-             {"Name":"rahim","Designation":" Senior Technologist ","Department":"Pathology","Others":"Reg 12","Signature":"AAAA"}]
-            """);
-        var t = Assert.Single(list);
-        Assert.Equal("Senior Technologist", t.Designation);
-        Assert.Equal("Pathology", t.Department);
-        Assert.Equal("Reg 12", t.Others);
-        Assert.Equal("data:image/png;base64,AAAA", t.SignatureDataUrl);
-    }
-
-    [Fact]
-    public async Task Write_then_read_keeps_every_field()
-    {
-        var path = Path.Combine(Path.GetTempPath(), $"tech-{Guid.NewGuid():N}.json");
+        var root = Path.Combine(Path.GetTempPath(), $"tech-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(root, "App_Data"));
         try
         {
-            await LabTechnologistDirectory.WriteAsync(path, [new LabTechnologist { Name = "Saddam", Designation = "MT", Department = "Lab", Others = "x", Signature = "QUJD" }]);
-            var t = Assert.Single((await LabTechnologistDirectory.ReadAsync(path))!);
-            Assert.Equal(("Saddam", "MT", "Lab", "x", "QUJD"), (t.Name, t.Designation, t.Department, t.Others, t.Signature));
+            await File.WriteAllTextAsync(LabTechnologistDirectory.LegacyFilePath(root), "[\"Saddam hosain\",\"Rahim\"]");
+            var factory = new LabSpecimenWorkflowTests.Factory();
+            await using (var db = factory.CreateDbContext()) await LabTechnologistDirectory.ImportLegacyFileAsync(db, root);
+            await using (var db = factory.CreateDbContext()) await LabTechnologistDirectory.ImportLegacyFileAsync(db, root); // second start: no duplicates
+            await using var check = factory.CreateDbContext();
+            var names = await check.LabTechnologists.OrderBy(x => x.Name).Select(x => x.Name).ToListAsync();
+            Assert.Equal(["Rahim", "Saddam hosain"], names);
         }
-        finally { File.Delete(path); }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void Signature_becomes_a_data_url()
+    {
+        Assert.Null(LabTechnologistDirectory.SignatureDataUrl(new() { Name = "X" }));
+        Assert.Equal("data:image/png;base64,AQID", LabTechnologistDirectory.SignatureDataUrl(new() { Name = "X", Signature = [1, 2, 3] }));
     }
 }

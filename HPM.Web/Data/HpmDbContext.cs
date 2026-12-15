@@ -124,6 +124,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<CanteenDebtorLedger> CanteenDebtorLedgers => Set<CanteenDebtorLedger>();
     public DbSet<PathologyGroupHead> PathologyGroupHeads => Set<PathologyGroupHead>();
     public DbSet<LabConsultant> LabConsultants => Set<LabConsultant>();
+    public DbSet<LabTechnologist> LabTechnologists => Set<LabTechnologist>();
     public DbSet<StoreProductCategory> StoreProductCategories => Set<StoreProductCategory>();
     public DbSet<SupplierStore> StoreSuppliers => Set<SupplierStore>();
     public DbSet<StoreProduct> StoreProducts => Set<StoreProduct>();

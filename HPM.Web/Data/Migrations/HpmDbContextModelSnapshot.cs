@@ -3949,6 +3949,46 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Lab_Consultent");
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.LabTechnologist", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<string>("Department")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Designation")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<bool>("Is_Active")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Others")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<byte[]>("Signature")
+                        .HasColumnType("varbinary(max)");
+
+                    b.Property<int?>("UserId")
+                        .HasColumnType("int")
+                        .HasColumnName("User_ID");
+
+                    b.HasKey("ID");
+
+                    b.ToTable("Lab_Technologist");
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.LabSampleCollection", b =>
                 {
                     b.Property<long>("ID")

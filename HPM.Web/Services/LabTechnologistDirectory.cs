@@ -1,80 +1,60 @@
 using System.Text.Json;
+using HPM.Web.Data;
+using HPM.Web.Data.Entities;
+using Microsoft.EntityFrameworkCore;
 
 namespace HPM.Web.Services;
 
-/// <summary>One technologist in Manage Technologists: the name saved with results, and what the report prints under it.</summary>
-public sealed class LabTechnologist
-{
-    public string Name { get; set; } = "";
-    public string? Designation { get; set; }
-    public string? Department { get; set; }
-    public string? Others { get; set; }
-    /// <summary>Scanned signature image, base64 (PNG/JPG).</summary>
-    public string? Signature { get; set; }
-
-    public string? SignatureDataUrl => string.IsNullOrWhiteSpace(Signature) ? null : $"data:image/png;base64,{Signature}";
-}
-
 /// <summary>
-/// The technologist list in App_Data/lab-technologists.json. Older files hold only names (a string array);
-/// those are read as technologists with no other details.
+/// Manage Technologists: the Lab_Technologist table. Older installs kept only names in
+/// App_Data/lab-technologists.json; those are copied into the table once, when it is still empty.
 /// </summary>
 public static class LabTechnologistDirectory
 {
     public const string DefaultDesignation = "Medical Technologist (Lab)";
     public const int MaxSignatureBytes = 512 * 1024;
 
-    public static string FilePath(string contentRoot) => Path.Combine(contentRoot, "App_Data", "lab-technologists.json");
+    public static string LegacyFilePath(string contentRoot) => Path.Combine(contentRoot, "App_Data", "lab-technologists.json");
 
-    private static string? Clip(string? value, int max)
+    public static string? SignatureDataUrl(LabTechnologist? t) =>
+        t?.Signature is { Length: > 0 } bytes ? $"data:image/png;base64,{Convert.ToBase64String(bytes)}" : null;
+
+    public static string? Clip(string? value, int max)
     {
         var text = value?.Trim();
         if (string.IsNullOrEmpty(text)) return null;
         return text.Length > max ? text[..max] : text;
     }
 
-    public static List<LabTechnologist> Normalize(IEnumerable<LabTechnologist?> items) => items
-        .Where(x => x != null && !string.IsNullOrWhiteSpace(x.Name))
-        .Select(x => new LabTechnologist
-        {
-            Name = Clip(x!.Name, 100)!,
-            Designation = Clip(x.Designation, 100),
-            Department = Clip(x.Department, 100),
-            Others = Clip(x.Others, 200),
-            Signature = string.IsNullOrWhiteSpace(x.Signature) ? null : x.Signature.Trim()
-        })
-        .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
-        .Select(g => g.Last())
-        .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
-        .ToList();
-
-    /// <summary>The saved list; empty when there is no file yet, null when the file exists but cannot be read.</summary>
-    public static async Task<List<LabTechnologist>?> ReadAsync(string path)
-    {
-        if (!File.Exists(path)) return [];
-        try { return Parse(await File.ReadAllTextAsync(path)); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { return null; }
-    }
-
-    public static List<LabTechnologist> Parse(string json)
+    /// <summary>Names in the old file: a string array, or objects with a Name.</summary>
+    public static List<string> ParseLegacyNames(string json)
     {
         using var doc = JsonDocument.Parse(json);
-        if (doc.RootElement.ValueKind != JsonValueKind.Array) throw new JsonException("The technologist list is not an array.");
-        var items = new List<LabTechnologist?>();
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return [];
+        var names = new List<string>();
         foreach (var element in doc.RootElement.EnumerateArray())
         {
-            if (element.ValueKind == JsonValueKind.String) items.Add(new LabTechnologist { Name = element.GetString() ?? "" });
-            else if (element.ValueKind == JsonValueKind.Object) items.Add(element.Deserialize<LabTechnologist>());
+            var name = element.ValueKind switch
+            {
+                JsonValueKind.String => element.GetString(),
+                JsonValueKind.Object when element.TryGetProperty("Name", out var n) && n.ValueKind == JsonValueKind.String => n.GetString(),
+                _ => null
+            };
+            if (Clip(name, 100) is { } clean && !names.Contains(clean, StringComparer.OrdinalIgnoreCase)) names.Add(clean);
         }
-        return Normalize(items);
+        return names;
     }
 
-    public static async Task WriteAsync(string path, List<LabTechnologist> items)
+    /// <summary>Copies the old file's names into an empty table. Safe to call on every start.</summary>
+    public static async Task ImportLegacyFileAsync(HpmDbContext db, string contentRoot, CancellationToken ct = default)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temp = path + ".tmp";
-        await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(items.Select(x => new { x.Name, x.Designation, x.Department, x.Others, x.Signature }),
-            new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(temp, path, overwrite: true);
+        var path = LegacyFilePath(contentRoot);
+        if (!File.Exists(path) || await db.LabTechnologists.AnyAsync(ct)) return;
+        List<string> names;
+        try { names = ParseLegacyNames(await File.ReadAllTextAsync(path, ct)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return; }
+        if (names.Count == 0) return;
+        db.LabTechnologists.AddRange(names.Select(x => new LabTechnologist { Name = x, Is_Active = true }));
+        await db.SaveChangesAsync(ct);
     }
 }

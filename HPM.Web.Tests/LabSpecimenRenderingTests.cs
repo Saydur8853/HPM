@@ -99,6 +99,42 @@ public sealed class LabSpecimenRenderingTests
     }
 
     [Fact]
+    public async Task Machine_copy_with_sections_prints_entered_values_of_every_test()
+    {
+        var services = new ServiceCollection(); services.AddLogging(); services.AddMemoryCache();
+        services.AddSingleton<IDbContextFactory<HpmDbContext>>(await LabSpecimenWorkflowTests.SeedAsync());
+        services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
+        services.AddSingleton<IBarcodeQrService, BarcodeQrService>();
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
+        var html = await renderer.Dispatcher.InvokeAsync(async () => (await renderer.RenderComponentAsync<LabMachineCopy>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(LabMachineCopy.Bill)] = new CashMemoDInvestigation { ID = 5201, PatientName = "Fixture" },
+                [nameof(LabMachineCopy.TestName)] = "CBC",
+                [nameof(LabMachineCopy.Results)] = new List<LabTestResult>(),
+                [nameof(LabMachineCopy.Comment)] = "Fixture comment",
+                [nameof(LabMachineCopy.Sections)] = new List<LabMachineCopy.MachineCopySection>
+                {
+                    new("CBC", [
+                        new() { ParameterName = "Haemoglobin", MachineValue = "15.5", ResultValue = "14.2", Unit = "g/dL", Flag = "Low" },
+                        new() { ParameterName = "Empty parameter" }]),
+                    new("Blood Group", [new() { ParameterName = "ABO", ResultValue = "B" }]),
+                    new("Untouched test", [new() { ParameterName = "Nothing typed" }])
+                }
+            }))).ToHtmlString());
+        Assert.Contains("Machine copy", html);
+        Assert.Contains(">14.2<", html);
+        Assert.DoesNotContain("15.5", html);
+        Assert.Contains(">B<", html);
+        Assert.Contains(">CBC<", html);
+        Assert.Contains(">Blood Group<", html);
+        Assert.DoesNotContain("Untouched test", html);
+        Assert.DoesNotContain("Empty parameter", html);
+        Assert.Contains("Fixture comment", html);
+    }
+
+    [Fact]
     public async Task Collection_queue_defaults_to_all_and_renders_bill_date_once_per_tube()
     {
         var factory = await LabSpecimenWorkflowTests.SeedAsync();
@@ -154,7 +190,7 @@ public sealed class LabSpecimenRenderingTests
         var services = new ServiceCollection(); services.AddLogging(); services.AddMemoryCache();
         services.AddSingleton<IDbContextFactory<HpmDbContext>>(factory);
         services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
-        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton<LabSpecimenService>(); services.AddSingleton<LabReportReleaseService>(); services.AddSingleton<IWebHostEnvironment, RenderingEnvironment>();
+        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton<LabSpecimenService>(); services.AddSingleton<LabReportReleaseService>();
         services.AddSingleton(new LabSpecimenPreferences(Path.Combine(AppContext.BaseDirectory, "specimen-preview", "fixture-container-defaults.json")));
         services.AddSingleton<AuthenticationStateProvider, Auth>(); services.AddSingleton<IJSRuntime, NoJs>();
         services.AddSingleton<NavigationManager, Nav>(); services.AddSingleton<IComponentActivator, FixtureActivator>();

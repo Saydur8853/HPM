@@ -234,6 +234,9 @@ await using (var scope = app.Services.CreateAsyncScope())
         await db.Database.MigrateAsync();
         // Desktop-era tables no migration creates (needed on a brand-new database; no-op on an existing one).
         await LegacySchema.EnsureAsync(db);
+        // Technologist names kept in the old App_Data file move into Lab_Technologist once.
+        try { await LabTechnologistDirectory.ImportLegacyFileAsync(db, app.Environment.ContentRootPath); }
+        catch (Exception ex) { Log.Warning(ex, "Could not copy the old technologist list into the database."); }
         var starter = scope.ServiceProvider.GetRequiredService<DiagnosticStarterCatalogService>();
         await starter.ImportAsync(onlyIfEmpty: true);
         // Restore missing layouts from this hospital's own backup.
