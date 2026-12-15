@@ -244,7 +244,7 @@ await using (var scope = app.Services.CreateAsyncScope())
             await HrmDemoDataSeeder.SeedAsync(db);
 
         var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<int>>>();
-        foreach (var requiredRole in new[] { RoleNames.Administrator, RoleNames.Authorizer, RoleNames.AppOwner, RoleNames.HospitalOwner, RoleNames.StoreKeeper })
+        foreach (var requiredRole in RoleNames.All) // creates roles added in later versions (e.g. Biochemist) on existing sites
         {
             if (!await roleManager.RoleExistsAsync(requiredRole))
             {
