@@ -19,6 +19,10 @@ public sealed class AppUser : IdentityUser<int>
     /// <summary>Lab Technician / Biochemist signatory (Lab Consultant) used for "Verified & Signed"; null = cannot verify.</summary>
     public int? LabConsultantID { get; set; }
 
+    /// <summary>Pathology departments this Lab Technician / Biochemist works in, "A|B"; null = every department.</summary>
+    [StringLength(500)]
+    public string? LabDepartments { get; set; }
+
     public static bool IsGenericRoleTitle(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return true;

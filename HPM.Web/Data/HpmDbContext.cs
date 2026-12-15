@@ -358,6 +358,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         user.HasIndex(x => x.DoctorProfileID).IsUnique().HasFilter("[Doctor_Profile_ID] IS NOT NULL");
         user.HasOne<DoctorsProfile>().WithOne().HasForeignKey<AppUser>(x => x.DoctorProfileID).OnDelete(DeleteBehavior.Restrict);
         user.Property(x => x.LabConsultantID).HasColumnName("Lab_Consultant_ID");
+        user.Property(x => x.LabDepartments).HasColumnName("Lab_Departments");
     }
 
     private static void ConfigureHospitalProfile(ModelBuilder b)
