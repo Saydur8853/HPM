@@ -613,7 +613,7 @@
                             </table>
                         </div>
 
-                        @if (IsPathologyMode)
+                        @if (IsPathologyMode && (!multiSheet || secRows.Count(IsClinicalCommentRow) > 1))
                         {
                             var comments = secRows.Where(IsClinicalCommentRow).ToList();
                             <div class="results-clinical-comment">
@@ -630,6 +630,8 @@
                                               @bind:get="@(comment?.ResultValue ?? string.Empty)"
                                               @bind:set="value => { ActivateSection(secTestId); SetClinicalComment(comment, value ?? string.Empty); }" @bind:event="oninput"></textarea>
                                 }
+                                @if (!multiSheet)
+                                {
                                 <div class="results-sheet-method-note">
                                 @if (isActiveSection)
                                 {
@@ -647,9 +649,28 @@
                                     </div>
                                 }
                                 </div>
+                                }
                             </div>
                         }
                         </div>
+                        }
+                        @if (multiSheet)
+                        {
+                            var commentOwnerId = DepartmentCommentOwner(sheetIds);
+                            var ownerRows = SectionView(commentOwnerId).Results;
+                            var departmentComment = ownerRows.FirstOrDefault(IsClinicalCommentRow)?.ResultValue ?? string.Empty;
+                            <!-- One comment and one method note for the whole department page -->
+                            <div class="results-clinical-comment results-sheet-common">
+                                <label for="clinical-comment-department">@I18n.T("Clinical Comment", "ক্লিনিক্যাল মন্তব্য") — @QueueDepartmentName(activeTestId)</label>
+                                <textarea id="clinical-comment-department" rows="2" maxlength="4000"
+                                          placeholder="@I18n.T("Enter a clinical comment for this report", "এই রিপোর্টের ক্লিনিক্যাল মন্তব্য লিখুন")"
+                                          disabled="@(loadingMachineDraft || isAutoSaving || !CanEditCommentFor(ownerRows))"
+                                          @bind:get="departmentComment"
+                                          @bind:set="value => SetDepartmentComment(commentOwnerId, value ?? string.Empty)" @bind:event="oninput"></textarea>
+                                <div class="results-sheet-method-note">
+                                    @MethodNotePicker
+                                </div>
+                            </div>
                         }
 
                         <!-- Unified Compact Method Note & Signatories Card -->
@@ -3639,6 +3660,41 @@
         row.ResultValue = value;
     }
 
+    // Department sheet: one comment for the page. It is stored on one test of the department (the first that
+    // already has one, else the first test), so the printed department report shows it once.
+    private int DepartmentCommentOwner(List<int> sheetIds)
+    {
+        var candidates = sheetIds.Where(id => SectionView(id).Results.Count(IsClinicalCommentRow) <= 1).ToList();
+        if (candidates.Count == 0) return sheetIds[0];
+        return candidates.FirstOrDefault(id => SectionView(id).Results.Any(r => IsClinicalCommentRow(r) && !string.IsNullOrWhiteSpace(r.ResultValue)), candidates[0]);
+    }
+
+    private void SetDepartmentComment(int ownerId, string value)
+    {
+        var rows = SectionView(ownerId).Results; // the active test's live list, or the kept list of another test
+        if (!CanEditCommentFor(rows) || loadingMachineDraft || isAutoSaving || selectedMemo == null) return;
+        var row = rows.FirstOrDefault(IsClinicalCommentRow);
+        if (row == null)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return;
+            row = new LabTestResult { MemoID = selectedMemo.ID, ServiceID = ownerId, ParameterName = LabReportRules.ClinicalCommentName, Flag = "Normal" };
+            rows.Add(row);
+        }
+        row.ResultValue = value;
+    }
+
+    /// <summary>Department sheet: the method note chosen once applies to every test on the page.</summary>
+    private void SyncSheetMethodNote()
+    {
+        if (!IsPathologyMode) return;
+        foreach (var id in SheetTestIds.Where(id => id != activeTestId))
+        {
+            if (!sheetSections.TryGetValue(id, out var s)) continue;
+            s.MethodNote = analyzerMethodNote;
+            s.NotePresetId = selectedNotePresetId;
+        }
+    }
+
     private void SetAllNormal()
     {
         var svcLower = ServiceName(activeTestId).ToLowerInvariant();
@@ -5424,10 +5480,12 @@
         if (string.IsNullOrWhiteSpace(selectedNotePresetId))
         {
             analyzerMethodNote = "";
+            SyncSheetMethodNote();
             return;
         }
         var match = analyzerNotePresets.FirstOrDefault(x => x.Id == selectedNotePresetId);
         if (match != null) analyzerMethodNote = match.NoteText;
+        SyncSheetMethodNote();
     }
 
     private bool methodNoteMenuOpen;
@@ -5445,6 +5503,7 @@
         selectedNotePresetId = p?.Id ?? "";
         analyzerMethodNote = p?.NoteText ?? "";
         methodNoteMenuOpen = false;
+        SyncSheetMethodNote();
     }
 
     private void OnMethodNoteKeyDown(KeyboardEventArgs e)
@@ -5477,6 +5536,7 @@
         selectedNotePresetId = p.Id;
         analyzerMethodNote = p.NoteText;
         showAnalyzerNoteModal = false;
+        SyncSheetMethodNote();
     }
 
     private async Task SaveAnalyzerNotePresetAsync()
@@ -5497,6 +5557,7 @@
             analyzerNotePresets.Add(created);
             selectedNotePresetId = created.Id;
             analyzerMethodNote = created.NoteText;
+            SyncSheetMethodNote();
         }
         await PersistAnalyzerNotePresetsAsync();
         ResetAnalyzerNoteForm();
