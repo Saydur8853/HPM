@@ -1523,7 +1523,7 @@ window.hpm = {
         const labelWidth = Math.min(75, Math.max(30, Number(source.dataset.labelWidth) || 50));
         const labelHeight = Math.min(60, Math.max(25, Number(source.dataset.labelHeight) || 32));
         const isTubeLabel = isTubeLabelBatch || isUniqueTubeLabel || elementId === 'sample-sticker-print' || elementId === 'tube-label-print' || elementId === 'imaging-tag-print' || (source && (source.classList.contains('specimen-tube-label') || source.classList.contains('tube-labels-container') || source.classList.contains('sample-sticker-label') || source.classList.contains('imaging-study-tag')));
-        const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || elementId === 'ticket-thermal-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt, .thermal-sheet'))));
+        const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || elementId === 'ticket-thermal-print' || elementId === 'canteen-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt, .thermal-sheet, .canteen-token-sheet'))));
         const isA5 = !isTubeLabel && ((source && (source.classList.contains('a5-memo-sheet') || source.classList.contains('print-a5-sheet'))) || (elementId === 'diagnostic-print' && source && !source.classList.contains('print-a4-sheet')));
         const isLabReport = elementId === 'lab-report-print' || elementId === 'lab-machine-copy-print';
         const fitsA5Bill = isA5 && elementId === 'diagnostic-print';
