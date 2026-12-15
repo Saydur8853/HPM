@@ -89,7 +89,7 @@ public sealed class LabSpecimenRenderingTests
                 }
             }))).ToHtmlString());
         Assert.Contains("Machine copy", html);
-        Assert.Contains("2612090001", html);
+        Assert.DoesNotContain(">Sample ID<", html); // header no longer lists Sample ID (shorter header, 15 Dec 2026)
         Assert.Contains(">155<", html);
         Assert.Contains(">g/L<", html);
         Assert.DoesNotContain("14.2", html);
@@ -167,7 +167,8 @@ public sealed class LabSpecimenRenderingTests
         Assert.Contains("delta-hosp-banner", html); Assert.Contains("delta-barcodes-strip", html);
         Assert.Contains("delta-patient-box", html); Assert.Contains("delta-signatures-row", html);
         Assert.True(html.IndexOf("Bill No", StringComparison.Ordinal) < html.IndexOf("Patient Name", StringComparison.Ordinal));
-        Assert.Contains("Bill On", html); Assert.Contains("Collected On", html); Assert.Contains("Received On", html); Assert.Contains("Report Delivery", html); Assert.Contains("Specimen", html);
+        Assert.Contains("Bill On", html); Assert.Contains("Collected On", html); Assert.Contains("Report Delivery", html); Assert.Contains("Specimen", html);
+        Assert.DoesNotContain(">Received On<", html); Assert.DoesNotContain(">Investigation<", html); Assert.DoesNotContain(">Sample ID<", html);
         Assert.Contains("Reference Value", html); Assert.DoesNotContain("order 11 / occurrence", html);
         Assert.Contains("P000125", html); Assert.Contains("5201", html); Assert.Contains("PENDING", html);
         Assert.Matches("</table>\\s*<div class=\"delta-report-comment\">\\s*<strong>Comment</strong>\\s*<strong class=\"delta-remark-text\">", html);
