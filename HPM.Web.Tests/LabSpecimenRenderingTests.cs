@@ -59,8 +59,8 @@ public sealed class LabSpecimenRenderingTests
         Assert.Contains("Machine Values", html);
         Assert.Contains("value=\"25\"", html);
         Assert.Contains("Print Machine Copy", html);
-        Assert.Contains("<label for=\"clinical-comment-0\">", html);
-        Assert.Contains("<textarea id=\"clinical-comment-0\"", html);
+        Assert.Matches("<label for=\"clinical-comment-\\d+-0\">", html);
+        Assert.Matches("<textarea id=\"clinical-comment-\\d+-0\"", html);
         Assert.Contains("<dt>Bill On</dt><dd>12/12/2026 10:30 PM</dd>", html);
         Assert.Contains("<dt>Collected On</dt><dd>13/12/2026 02:56 AM</dd>", html);
         Assert.Contains("<dt>Received On</dt><dd>13/12/2026 03:15 AM</dd>", html);
