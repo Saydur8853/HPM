@@ -157,6 +157,15 @@ window.hpm = {
             return { target: value.target, message: value.message };
         } catch (_) { return null; }
     },
+    // Result entry department sheet: bring one test's section to the top and put the cursor in its first empty result box.
+    scrollToSection: function (id) {
+        const section = document.getElementById(id);
+        if (!section) return;
+        section.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
+        const inputs = [...section.querySelectorAll('input[type="text"]:not([disabled]):not([readonly])')];
+        const target = inputs.find(x => !x.value) || inputs[0];
+        if (target) target.focus({ preventScroll: true });
+    },
     revealDependency: function (id) {
         const reveal = () => {
             const element = document.getElementById(id);
