@@ -19,13 +19,15 @@ public static class ModuleAccess
     public static readonly string[] DiagnosticBilling = [RoleNames.Administrator, RoleNames.Cashier, RoleNames.Reception];
     public static readonly string[] DiagnosticWorklist = [RoleNames.Administrator, RoleNames.LabTechnician, RoleNames.Biochemist];
     public static readonly string[] DiagnosticResults = [RoleNames.Administrator, RoleNames.LabTechnician, RoleNames.Biochemist, RoleNames.Doctor];
+    /// <summary>Imaging and special (ECG, Echo…) worklists and results: not Biochemist, who works on pathology only.</summary>
+    public static readonly string[] DiagnosticImagingResults = [RoleNames.Administrator, RoleNames.LabTechnician, RoleNames.Doctor];
     public static readonly string[] DoctorQueue = [RoleNames.Administrator, RoleNames.Doctor, RoleNames.Nurse];
     public static readonly string[] PharmacyPos = [RoleNames.Administrator, RoleNames.PharmacyOperator, RoleNames.Cashier];
     public static readonly string[] PharmacyPurchases = [RoleNames.Administrator, RoleNames.PharmacyOperator];
     public static readonly string[] PharmacyReturns = [RoleNames.Administrator, RoleNames.PharmacyOperator, RoleNames.Cashier];
     public static readonly string[] PharmacyPrescriptions = [RoleNames.Administrator, RoleNames.Doctor, RoleNames.PharmacyOperator];
     public static readonly string[] PharmacyStock = [RoleNames.Administrator, RoleNames.PharmacyOperator];
-    public static readonly string[] BloodBank = [RoleNames.Administrator, RoleNames.BloodBankOperator, RoleNames.LabTechnician, RoleNames.Biochemist, RoleNames.Doctor, RoleNames.Nurse, RoleNames.IPDOperator];
+    public static readonly string[] BloodBank = [RoleNames.Administrator, RoleNames.BloodBankOperator, RoleNames.LabTechnician, RoleNames.Doctor, RoleNames.Nurse, RoleNames.IPDOperator];
     public static readonly string[] Canteen = [RoleNames.Administrator, RoleNames.CanteenOperator];
     public static readonly string[] CanteenDues = [RoleNames.Administrator, RoleNames.CanteenOperator, RoleNames.Accountant];
     /// <summary>Runs the hospital store: receive, issue, approve requisitions, stock control, setup.</summary>
@@ -33,7 +35,7 @@ public static class ModuleAccess
     /// <summary>Department staff who may raise store requisitions.</summary>
     public static readonly string[] StoreRequest =
     [
-        RoleNames.Administrator, RoleNames.StoreKeeper, RoleNames.Nurse, RoleNames.LabTechnician, RoleNames.Biochemist, RoleNames.OTOperator,
+        RoleNames.Administrator, RoleNames.StoreKeeper, RoleNames.Nurse, RoleNames.LabTechnician, RoleNames.OTOperator,
         RoleNames.IPDOperator, RoleNames.EmergencyOperator, RoleNames.Reception, RoleNames.PharmacyOperator
     ];
     /// <summary>Financial / MIS reports and the reports hub.</summary>
@@ -51,7 +53,7 @@ public static class ModuleAccess
     public static readonly string[] PatientDocuments =
     [
         RoleNames.Administrator, RoleNames.Reception, RoleNames.Cashier, RoleNames.Doctor,
-        RoleNames.LabTechnician, RoleNames.Biochemist, RoleNames.Nurse, RoleNames.EmergencyOperator, RoleNames.OTOperator
+        RoleNames.LabTechnician, RoleNames.Nurse, RoleNames.EmergencyOperator, RoleNames.OTOperator
     ];
 
     public static readonly string[] OpdGroup = Union(PatientRegistration, Appointments, OpdTickets, EmergencyServices, OtCashMemos);
