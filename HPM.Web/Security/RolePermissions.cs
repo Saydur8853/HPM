@@ -56,6 +56,7 @@ public static class PagePermissionCatalog
         ["DiagnosticSampleCollection"] = "Sample Collection",
         ["DiagnosticWorklist"] = "Lab Worklist",
         ["DiagnosticResults"] = "Pathology, Imaging & Special Results",
+        ["DiagnosticTestMasters"] = "Investigations Setup",
         ["DiagnosticImagingWorklist"] = "Imaging & Special Worklist",
         ["DiagnosticOrders"] = "Doctor's Test Orders",
         ["DoctorDesk"] = "Doctor Desk",
