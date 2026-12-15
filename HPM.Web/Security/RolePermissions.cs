@@ -24,7 +24,7 @@ public static class PagePermissionCatalog
     public static readonly IReadOnlyList<string> EditableRoles =
     [
         RoleNames.Reception, RoleNames.Cashier, RoleNames.Authorizer, RoleNames.Doctor, RoleNames.Nurse,
-        RoleNames.LabTechnician, RoleNames.IPDOperator, RoleNames.EmergencyOperator, RoleNames.OTOperator,
+        RoleNames.LabTechnician, RoleNames.Biochemist, RoleNames.IPDOperator, RoleNames.EmergencyOperator, RoleNames.OTOperator,
         RoleNames.BloodBankOperator, RoleNames.PharmacyOperator, RoleNames.StoreKeeper, RoleNames.CanteenOperator,
         RoleNames.Accountant, RoleNames.HROfficer
     ];
@@ -56,6 +56,7 @@ public static class PagePermissionCatalog
         ["DiagnosticSampleCollection"] = "Sample Collection",
         ["DiagnosticWorklist"] = "Lab Worklist",
         ["DiagnosticResults"] = "Pathology, Imaging & Special Results",
+        ["DiagnosticTestMasters"] = "Investigations Setup",
         ["DiagnosticImagingWorklist"] = "Imaging & Special Worklist",
         ["DiagnosticOrders"] = "Doctor's Test Orders",
         ["DoctorDesk"] = "Doctor Desk",

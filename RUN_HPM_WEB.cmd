@@ -43,6 +43,8 @@ if errorlevel 1 (
     if not defined ConnectionStrings__HpmDatabase if exist "%LOCALAPPDATA%\HPM-Web\development-connection.txt" set /p "ConnectionStrings__HpmDatabase=" < "%LOCALAPPDATA%\HPM-Web\development-connection.txt"
     if defined ConnectionStrings__HpmDatabase (
         echo Using the development database connection.
+        echo %ConnectionStrings__HpmDatabase% | findstr /I "HpmWebDev" >nul 2>&1
+        if not errorlevel 1 sqllocaldb start HpmWebDev >nul 2>&1
         goto sqlready
     )
     echo WARNING: Named SQL service not found. HPM will use its configured connection.
@@ -73,7 +75,7 @@ echo ======================================================================
 echo.
 
 set "ASPNETCORE_ENVIRONMENT=Development"
-set "ConnectionStrings__HpmDatabase=Server=localhost\SQLEXPRESS;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True;Encrypt=False;Connect Timeout=30"
+if not defined ConnectionStrings__HpmDatabase set "ConnectionStrings__HpmDatabase=Server=localhost\SQLEXPRESS;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True;Encrypt=False;Connect Timeout=30"
 if not exist ".aspnet-keys" mkdir ".aspnet-keys"
 set "DataProtection__KeyPath=%CD%\.aspnet-keys"
 set "DOTNET_WATCH_SUPPRESS_LAUNCH_BROWSER=1"

@@ -177,8 +177,14 @@ public sealed class LabReportReleaseService(IDbContextFactory<HpmDbContext> fact
                 if (!administrator && !await db.Users.AnyAsync(x => x.Id == user && x.DoctorProfileID == doctor, ct))
                     throw new InvalidOperationException("Only your linked doctor profile can verify this report.");
             }
-            else if (!administrator || !await db.LabConsultants.AnyAsync(x => x.ID == -doctor && x.Is_Active, ct))
-                throw new InvalidOperationException("Select an authorized verifying doctor or active lab consultant.");
+            else
+            {
+                if (!await db.LabConsultants.AnyAsync(x => x.ID == -doctor && x.Is_Active, ct))
+                    throw new InvalidOperationException("Select an authorized verifying doctor or active lab consultant.");
+                // A Lab Technician / Biochemist signs only as the Lab Consultant linked to their own account.
+                if (!administrator && !await db.Users.AnyAsync(x => x.Id == user && x.LabConsultantID == -doctor, ct))
+                    throw new InvalidOperationException("Only your linked signatory profile can verify this report.");
+            }
             await ValidateAsync(db, memo, serviceIds, requireVerified: false, ct);
             var now = DateTime.Now;
             var rows = await db.LabTestResults.Where(x => x.MemoID == memo && serviceIds.Contains(x.ServiceID)).ToListAsync(ct);

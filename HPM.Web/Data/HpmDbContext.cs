@@ -38,6 +38,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<CashMemoSubOT> OTCashMemoItems => Set<CashMemoSubOT>();
     public DbSet<DoctorsProfile> Doctors => Set<DoctorsProfile>();
     public DbSet<Department> Departments => Set<Department>();
+    public DbSet<DoctorCategory> DoctorCategories => Set<DoctorCategory>();
     public DbSet<TicketType> TicketTypes => Set<TicketType>();
     public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
     public DbSet<Service> Services => Set<Service>();
@@ -124,6 +125,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<CanteenDebtorLedger> CanteenDebtorLedgers => Set<CanteenDebtorLedger>();
     public DbSet<PathologyGroupHead> PathologyGroupHeads => Set<PathologyGroupHead>();
     public DbSet<LabConsultant> LabConsultants => Set<LabConsultant>();
+    public DbSet<LabTechnologist> LabTechnologists => Set<LabTechnologist>();
     public DbSet<StoreProductCategory> StoreProductCategories => Set<StoreProductCategory>();
     public DbSet<SupplierStore> StoreSuppliers => Set<SupplierStore>();
     public DbSet<StoreProduct> StoreProducts => Set<StoreProduct>();
@@ -357,6 +359,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         user.Property(x => x.DoctorProfileID).HasColumnName("Doctor_Profile_ID");
         user.HasIndex(x => x.DoctorProfileID).IsUnique().HasFilter("[Doctor_Profile_ID] IS NOT NULL");
         user.HasOne<DoctorsProfile>().WithOne().HasForeignKey<AppUser>(x => x.DoctorProfileID).OnDelete(DeleteBehavior.Restrict);
+        user.Property(x => x.LabConsultantID).HasColumnName("Lab_Consultant_ID");
     }
 
     private static void ConfigureHospitalProfile(ModelBuilder b)
@@ -735,6 +738,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         e.Property(x => x.Total).HasColumnType("numeric(18,2)");
         e.Property(x => x.Discount).HasColumnType("numeric(18,2)");
         e.Property(x => x.DiscountBy).HasColumnName("Discount_By").HasMaxLength(50);
+        e.Property(x => x.BillDiscountPercent).HasColumnName("Bill_Discount_Percent").HasColumnType("numeric(5,2)");
         e.Property(x => x.Paid).HasColumnType("numeric(18,2)");
         e.Property(x => x.RegNo).HasColumnName("Reg_No").HasMaxLength(50);
         e.Property(x => x.TransDate).HasColumnName("Trans_Date").HasColumnType("datetime");
@@ -875,7 +879,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         doctor.Property(x => x.Name).HasMaxLength(100);
         doctor.Property(x => x.Title).HasMaxLength(50);
         doctor.Property(x => x.Degree).HasMaxLength(150);
-        doctor.Property(x => x.Attachment).HasMaxLength(10).HasDefaultValue("Temporary");
+        doctor.Property(x => x.Attachment).HasMaxLength(50).HasDefaultValue("Temporary");
         doctor.Property(x => x.POSerial).HasColumnName("PO_Serial");
         doctor.Property(x => x.AreaCode).HasColumnName("Area_Code");
         doctor.Property(x => x.Balance).HasColumnType("numeric(18,0)");
@@ -894,6 +898,13 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         doctor.Property(x => x.ConsultationFee).HasColumnName("Consultation_Fee").HasColumnType("numeric(18,2)");
         doctor.Property(x => x.OpdConsultationFee).HasColumnName("OPD_Consultation_Fee").HasColumnType("numeric(18,2)");
         doctor.Property(x => x.PhotoData).HasColumnName("Photo_Data").HasColumnType("nvarchar(max)");
+
+        var doctorCategory = b.Entity<DoctorCategory>();
+        doctorCategory.ToTable("Doctor_Category");
+        doctorCategory.HasKey(x => x.ID);
+        doctorCategory.Property(x => x.Name).HasMaxLength(50).IsRequired();
+        doctorCategory.Property(x => x.SortOrder).HasColumnName("Sort_Order");
+        doctorCategory.Property(x => x.IsActive).HasColumnName("Is_Active");
 
         var department = b.Entity<Department>();
         department.ToTable("Department");

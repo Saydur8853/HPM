@@ -59,8 +59,8 @@ public sealed class LabSpecimenRenderingTests
         Assert.Contains("Machine Values", html);
         Assert.Contains("value=\"25\"", html);
         Assert.Contains("Print Machine Copy", html);
-        Assert.Contains("<label for=\"clinical-comment-0\">", html);
-        Assert.Contains("<textarea id=\"clinical-comment-0\"", html);
+        Assert.Matches("<label for=\"clinical-comment-\\d+-0\">", html);
+        Assert.Matches("<textarea id=\"clinical-comment-\\d+-0\"", html);
         Assert.Contains("<dt>Bill On</dt><dd>12/12/2026 10:30 PM</dd>", html);
         Assert.Contains("<dt>Collected On</dt><dd>13/12/2026 02:56 AM</dd>", html);
         Assert.Contains("<dt>Received On</dt><dd>13/12/2026 03:15 AM</dd>", html);
@@ -89,13 +89,49 @@ public sealed class LabSpecimenRenderingTests
                 }
             }))).ToHtmlString());
         Assert.Contains("Machine copy", html);
-        Assert.Contains("2612090001", html);
+        Assert.DoesNotContain(">Sample ID<", html); // header no longer lists Sample ID (shorter header, 15 Dec 2026)
         Assert.Contains(">155<", html);
         Assert.Contains(">g/L<", html);
         Assert.DoesNotContain("14.2", html);
         Assert.DoesNotContain("15.5", html);
         Assert.DoesNotContain("Manual-only parameter", html);
         Assert.DoesNotContain("signature", html, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Machine_copy_with_sections_prints_entered_values_of_every_test()
+    {
+        var services = new ServiceCollection(); services.AddLogging(); services.AddMemoryCache();
+        services.AddSingleton<IDbContextFactory<HpmDbContext>>(await LabSpecimenWorkflowTests.SeedAsync());
+        services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
+        services.AddSingleton<IBarcodeQrService, BarcodeQrService>();
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
+        var html = await renderer.Dispatcher.InvokeAsync(async () => (await renderer.RenderComponentAsync<LabMachineCopy>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(LabMachineCopy.Bill)] = new CashMemoDInvestigation { ID = 5201, PatientName = "Fixture" },
+                [nameof(LabMachineCopy.TestName)] = "CBC",
+                [nameof(LabMachineCopy.Results)] = new List<LabTestResult>(),
+                [nameof(LabMachineCopy.Comment)] = "Fixture comment",
+                [nameof(LabMachineCopy.Sections)] = new List<LabMachineCopy.MachineCopySection>
+                {
+                    new("CBC", [
+                        new() { ParameterName = "Haemoglobin", MachineValue = "15.5", ResultValue = "14.2", Unit = "g/dL", Flag = "Low" },
+                        new() { ParameterName = "Empty parameter" }]),
+                    new("Blood Group", [new() { ParameterName = "ABO", ResultValue = "B" }]),
+                    new("Untouched test", [new() { ParameterName = "Nothing typed" }])
+                }
+            }))).ToHtmlString());
+        Assert.Contains("Machine copy", html);
+        Assert.Contains(">14.2<", html);
+        Assert.DoesNotContain("15.5", html);
+        Assert.Contains(">B<", html);
+        Assert.Contains(">CBC<", html);
+        Assert.Contains(">Blood Group<", html);
+        Assert.DoesNotContain("Untouched test", html);
+        Assert.DoesNotContain("Empty parameter", html);
+        Assert.Contains("Fixture comment", html);
     }
 
     [Fact]
@@ -167,7 +203,8 @@ public sealed class LabSpecimenRenderingTests
         Assert.Contains("delta-hosp-banner", html); Assert.Contains("delta-barcodes-strip", html);
         Assert.Contains("delta-patient-box", html); Assert.Contains("delta-signatures-row", html);
         Assert.True(html.IndexOf("Bill No", StringComparison.Ordinal) < html.IndexOf("Patient Name", StringComparison.Ordinal));
-        Assert.Contains("Bill On", html); Assert.Contains("Collected On", html); Assert.Contains("Received On", html); Assert.Contains("Report Delivery", html); Assert.Contains("Specimen", html);
+        Assert.Contains("Bill On", html); Assert.Contains("Collected On", html); Assert.Contains("Report Delivery", html); Assert.Contains("Specimen", html);
+        Assert.DoesNotContain(">Received On<", html); Assert.DoesNotContain(">Investigation<", html); Assert.DoesNotContain(">Sample ID<", html);
         Assert.Contains("Reference Value", html); Assert.DoesNotContain("order 11 / occurrence", html);
         Assert.Contains("P000125", html); Assert.Contains("5201", html); Assert.Contains("PENDING", html);
         Assert.Matches("</table>\\s*<div class=\"delta-report-comment\">\\s*<strong>Comment</strong>\\s*<strong class=\"delta-remark-text\">", html);

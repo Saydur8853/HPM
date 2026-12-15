@@ -2,7 +2,7 @@
 @page "/diagnostic/results"
 @page "/diagnostic/imaging-results"
 @page "/diagnostic/special-results"
-@attribute [Authorize(Roles = RoleNames.Administrator + "," + RoleNames.LabTechnician + "," + RoleNames.Doctor)]
+@attribute [Authorize(Roles = RoleNames.Administrator + "," + RoleNames.LabTechnician + "," + RoleNames.Biochemist + "," + RoleNames.Doctor)]
 @using System.Security.Claims
 @using System.Text.Json
 @using System.Text.RegularExpressions
@@ -178,6 +178,10 @@
                             {
                                 <span> &bull; @selectedMemo.Contact</span>
                             }
+                            @if (IsPathologyMode)
+                            {
+                                <span> &bull; @(string.IsNullOrWhiteSpace(currentSampleType) ? "Blood" : currentSampleType) &bull; @I18n.T("Received") @GetSampleReceiveTime() &bull; @DoctorFormatted(selectedMemo.DoctorID)</span>
+                            }
                         </span>
                     </div>
                     <div style="display:flex; align-items:center; gap:8px;">
@@ -238,6 +242,8 @@
                         </div>
                     }
 
+                    @if (!IsPathologyMode)
+                    {
                     <!-- Compact Metadata Strip (Specimen, Timestamps & Referring Doctor in 1 clean bar) -->
                     <div class="results-sample-summary" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:7px 12px; font-size:11.5px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px 16px; color:#475569;">
                         @if (!IsImagingMode && !IsSpecialMode)
@@ -256,6 +262,7 @@
                             <span>@I18n.T("Ref. By"): <strong style="color:#1e293b;">@DoctorFormatted(selectedMemo.DoctorID)</strong></span>
                         </div>
                     </div>
+                    }
 
                     @if (pendingUncollectedTests.Count > 0 && !IsImagingMode && !IsSpecialMode)
                     {
@@ -266,9 +273,51 @@
                     }
 
                     <!-- Unified Test Tabs + Quick Actions Bar -->
+                        // Pathology: one tab per department; the chips below list only that department's tests.
+                        var tabGroups = DepartmentScopedOrderItems.GroupBy(x => QueueDepartmentName(x.TestID), StringComparer.OrdinalIgnoreCase).ToList();
+                        var groupTabsByDepartment = IsPathologyMode && tabGroups.Count > 1;
+                        var activeTabDepartment = activeTestId > 0 && tabGroups.Any(g => g.Any(t => t.TestID == activeTestId))
+                            ? QueueDepartmentName(activeTestId)
+                            : tabGroups.FirstOrDefault()?.Key ?? "";
+                        var visibleTabTests = groupTabsByDepartment
+                            ? tabGroups.First(g => string.Equals(g.Key, activeTabDepartment, StringComparison.OrdinalIgnoreCase)).ToList()
+                            : DepartmentScopedOrderItems;
+                        @if (groupTabsByDepartment)
+                        {
+                            <div class="results-dept-tabs" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding-top:2px;">
+                                @foreach (var group in tabGroups)
+                                {
+                                    var departmentName = group.Key;
+                                    var isActiveDepartment = string.Equals(departmentName, activeTabDepartment, StringComparison.OrdinalIgnoreCase);
+                                    var departmentVerified = group.Count(t => IsTestVerified(t.TestID));
+                                    var departmentDone = departmentVerified == group.Count();
+                                    <button type="button"
+                                            class="btn tickets-btn @(isActiveDepartment ? "btn-primary" : "btn-secondary")"
+                                            style="font-size:12.5px; padding:5px 14px; border-radius:8px; font-weight:800; display:inline-flex; align-items:center; gap:7px;"
+                                            title="@string.Join(", ", group.Select(t => ServiceName(t.TestID)))"
+                                            @onclick="() => OpenDepartmentTabAsync(departmentName)">
+                                        @(departmentDone ? "✓ " : "")@departmentName
+                                        <span style="font-size:10.5px; font-weight:700; padding:1px 7px; border-radius:999px; background:@(isActiveDepartment ? "rgba(255,255,255,.25)" : "#e2e8f0"); color:@(isActiveDepartment ? "#fff" : "#334155");">@departmentVerified/@group.Count()</span>
+                                    </button>
+                                }
+                            </div>
+                        }
                     <div class="results-test-toolbar" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding-top:2px;">
                         <div class="results-test-tabs" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                            @foreach (var test in DepartmentScopedOrderItems)
+                            @if (IsPathologyMode && SheetTestIds.Count > 1)
+                            {
+                                // Department sheet: one button per test of the open department; it jumps to that test's part of the page.
+                                @foreach (var jumpId in SheetTestIds)
+                                {
+                                    var jumpTestId = jumpId;
+                                    var jumpVerified = IsTestVerified(jumpTestId);
+                                    var jumpHasValues = SectionView(jumpTestId).Results.Any(r => !IsGroupHeaderRow(r) && !IsClinicalCommentRow(r) && !string.IsNullOrWhiteSpace(r.ResultValue));
+                                    <button type="button" class="results-jump-btn @(activeTestId == jumpTestId ? "is-active" : "")" @onclick="() => JumpToSectionAsync(jumpTestId)">
+                                        @(jumpVerified ? "✓ " : jumpHasValues ? "• " : "")@ServiceName(jumpTestId)
+                                    </button>
+                                }
+                            }
+                            @foreach (var test in IsPathologyMode && SheetTestIds.Count > 1 ? [] : visibleTabTests)
                             {
                                 var sName = ServiceName(test.TestID);
                                 var hasResults = allResults.Any(x => x.ServiceID == test.TestID && !string.IsNullOrWhiteSpace(x.ResultValue));
@@ -337,7 +386,35 @@
                             </div>
                         }
 
-                        @if (IsPathologyMode && (machineDraft.Notice != null || machineDraft.Runs.Count > 0 || (machineDraft.ExtraParameters?.Count ?? 0) > 0))
+                        var sheetIds = SheetTestIds;
+                        var multiSheet = sheetIds.Count > 1;
+                        // Pathology: no row numbers; the machine column only when a machine value is on the page.
+                        var showRowNo = !IsPathologyMode;
+                        var showMachineCol = ShowMachineColumn && sheetIds.Any(id => SectionView(id).Results.Any(r => r.MachineValue != null));
+                        @foreach (var sheetTestId in sheetIds)
+                        {
+                        var secTestId = sheetTestId;
+                        var sec = SectionView(secTestId);
+                        var secRows = sec.Results;
+                        var secVerified = sec.IsVerified;
+                        var isActiveSection = secTestId == activeTestId;
+                        var secEntryRows = secRows.Count(r => !IsGroupHeaderRow(r) && !IsClinicalCommentRow(r));
+                        var secMachinePending = !isActiveSection && (sec.MachineDraft.Runs.Count > 0 || sec.MachineDraft.Notice != null || (sec.MachineDraft.ExtraParameters?.Count ?? 0) > 0);
+                        <div id="sheet-sec-@secTestId" class="results-sheet-section @(multiSheet ? "is-multi" : "") @(multiSheet && isActiveSection ? "is-active" : "") @(multiSheet && secTestId == sheetIds[0] ? "is-first" : "") @(multiSheet && secTestId == sheetIds[^1] ? "is-last" : "")" @onfocusin="() => ActivateSection(secTestId)">
+                        @if (multiSheet && (secEntryRows != 1 || secMachinePending))
+                        {
+                            var secHasValues = secRows.Any(r => !IsGroupHeaderRow(r) && !string.IsNullOrWhiteSpace(r.ResultValue));
+                            <div class="results-sheet-head" @onclick="() => ActivateSection(secTestId)">
+                                <span class="results-sheet-title">@ServiceName(secTestId)</span>
+                                @if (secVerified) { <span class="results-sheet-pill is-done">&#10003; @I18n.T("Published")</span> }
+                                else if (secHasValues) { <span class="results-sheet-pill is-entered">@I18n.T("Entered")</span> }
+                                @if (secMachinePending)
+                                {
+                                    <span class="results-sheet-pill is-machine">@I18n.T("Machine result to review: click here", "মেশিনের ফল দেখতে হবে: এখানে ক্লিক করুন")</span>
+                                }
+                            </div>
+                        }
+                        @if (isActiveSection && IsPathologyMode && (machineDraft.Notice != null || machineDraft.Runs.Count > 0 || (machineDraft.ExtraParameters?.Count ?? 0) > 0))
                         {
                             <div class="results-machine-review">
                                 @if (machineDraft.Notice != null) { <div class="results-machine-notice" role="status">@machineDraft.Notice</div> }
@@ -397,13 +474,25 @@
                             </div>
                         }
                         <!-- Clean Parameter / Section Table -->
-                        <div id="publish-parameters" tabindex="-1" class="results-param-table-wrap">
-                            <table class="data-table">
+                        <div id="@(isActiveSection ? "publish-parameters" : $"sheet-params-{secTestId}")" tabindex="-1" class="results-param-table-wrap">
+                            <table class="data-table @(IsPathologyMode ? "results-entry-table" : "") @(showMachineCol ? "has-machine" : "")">
+                                @if (IsPathologyMode)
+                                {
+                                    <colgroup>
+                                        <col />
+                                        @if (showMachineCol) { <col style="width:14%;" /> }
+                                        <col style="width:22%;" />
+                                        <col style="width:13%;" />
+                                        <col style="width:27%;" />
+                                    </colgroup>
+                                }
+                                @if (!multiSheet || secTestId == sheetIds[0])
+                                {
                                 <thead>
                                     <tr>
-                                        <th style="width: 34px; text-align:center;">#</th>
+                                        @if (showRowNo) { <th style="width: 34px; text-align:center;">#</th> }
                                         <th>@I18n.T(IsImagingMode ? "Section" : "Parameter")</th>
-                                        @if (ShowMachineColumn) { <th class="results-machine-column">@MachineColumnTitle</th> }
+                                        @if (showMachineCol) { <th class="results-machine-column">@MachineColumnTitleFor(secRows)</th> }
                                         <th style="width:@(IsImagingMode ? "430px" : "195px");">@I18n.T(IsImagingMode ? "Findings" : "Result") <span style="color:#dc2626;">*</span></th>
                                         @if (!IsImagingMode)
                                         {
@@ -413,22 +502,23 @@
                                         @if (ShowParameterTools) { <th style="width:68px; text-align:center;">@I18n.T("Order")</th> }
                                     </tr>
                                 </thead>
+                                }
                                 <tbody>
                                     @{
                                         var resultNumber = 0;
-                                        var activeDiffCheck = IsPathologyMode && activeTestId > 0
-                                            ? LabReportRules.EvaluateDifferentialCount(ServiceName(activeTestId), currentTestResults)
+                                        var activeDiffCheck = IsPathologyMode && secTestId > 0
+                                            ? LabReportRules.EvaluateDifferentialCount(ServiceName(secTestId), secRows)
                                             : null;
                                         var diffNeedsFix = activeDiffCheck is { Applies: true, IsHundred: false };
                                     }
-                                    @for (var i = 0; i < currentTestResults.Count; i++)
+                                    @for (var i = 0; i < secRows.Count; i++)
                                     {
                                         var idx = i;
-                                        var row = currentTestResults[idx];
+                                        var row = secRows[idx];
                                         if (IsPathologyMode && IsClinicalCommentRow(row)) continue;
                                         var isHeaderRow = IsGroupHeaderRow(row);
                                         <tr class="@(isHeaderRow ? "results-row-header" : "")">
-                                            <td style="text-align:center; color:#64748b; font-size:11px;">@(++resultNumber)</td>
+                                            @if (showRowNo) { <td style="text-align:center; color:#64748b; font-size:11px;">@(++resultNumber)</td> }
                                             <td>
                                                 @if (ShowParameterTools)
                                                 {
@@ -437,19 +527,20 @@
                                                 else
                                                 {
                                                     <span class="results-parameter-label">@row.ParameterName</span>
+                                                    @if (multiSheet && secEntryRows == 1 && secVerified) { <span class="results-sheet-pill is-done" title="@I18n.T("Published")">&#10003;</span> }
                                                     @if (!isHeaderRow && row.ID > 0 && row.ParameterID == null && row.MachineSourceResultId != null)
                                                     {
                                                         <span class="results-extra-badge">@I18n.T("Report only", "শুধু এই রিপোর্ট")</span>
-                                                        @if (!isVerified)
+                                                        @if (!secVerified)
                                                         {
                                                             <button type="button" class="results-extra-remove" disabled="@loadingMachineDraft"
                                                                     title="@I18n.T("Remove from this report", "এই রিপোর্ট থেকে সরান")"
-                                                                    @onclick="() => RemoveExtraMachineParameterAsync(row)">✕</button>
+                                                                    @onclick="() => { ActivateSection(secTestId); return RemoveExtraMachineParameterAsync(row); }">✕</button>
                                                         }
                                                     }
                                                 }
                                             </td>
-                                            @if (ShowMachineColumn)
+                                            @if (showMachineCol)
                                             {
                                                 <td class="results-machine-value">
                                                     @if (!isHeaderRow && row.MachineValue != null)
@@ -478,14 +569,14 @@
                                                                 @if (activeDiffCheck.SplitNeutrophil is { } sn && activeDiffCheck.SplitLymphocyte is { } sl && activeDiffCheck.NeutrophilRow != null && activeDiffCheck.LymphocyteRow != null)
                                                                 {
                                                                     <button type="button" class="results-diff-suggest-btn is-split"
-                                                                            @onclick="() => ApplySplitDifferentialSuggestion(activeDiffCheck)">
+                                                                            @onclick="() => { ActivateSection(secTestId); ApplySplitDifferentialSuggestion(activeDiffCheck); }">
                                                                         @I18n.T("Accept 100% Split"): N @FormatDiffNumber(sn)%, L @FormatDiffNumber(sl)%
                                                                     </button>
                                                                 }
                                                             }
                                                         </div>
                                                     }
-                                                    else
+                                                    else if (!IsPathologyMode) // pathology: the heading's own style says it is a group
                                                     {
                                                         @I18n.T("Group Heading")
                                                     }
@@ -507,24 +598,28 @@
                                                     else
                                                     {
                                                         <input type="text"
-                                                               class="classic-input bold-number @(isDiffRowMismatch ? "results-diff-mismatch-input" : "")"
+                                                               class="classic-input bold-number @(isDiffRowMismatch ? "results-diff-mismatch-input" : "") @(IsPathologyMode && !isDiffRowMismatch && row.Flag is "High" or "Low" ? "results-abnormal-input" : "")"
                                                                value="@row.ResultValue"
-                                                               @oninput="(e) => OnResultValueInput(row, e.Value?.ToString())"
+                                                               @oninput="(e) => { ActivateSection(secTestId); OnResultValueInput(row, e.Value?.ToString()); }"
                                                                style="height:28px !important; padding:2px 8px !important;@(!isDiffRowMismatch && row.IsEditedFromMachine ? " border-color:#d97706 !important; background:#fffbeb !important;" : "")"
                                                                title="@(isDiffRowMismatch ? $"Differential Leucocyte Count is now {FormatDiffNumber(activeDiffCheck!.Total)}% — must equal 100%." : row.IsEditedFromMachine ? I18n.T("Edited — the report prints this value. The machine value is kept.") : null)"
-                                                               placeholder="@I18n.T("Enter result")" />
+                                                               placeholder="@(IsPathologyMode ? "" : I18n.T("Enter result"))" />
+                                                        @if (IsPathologyMode && row.Flag is "High" or "Low")
+                                                        {
+                                                            <span class="results-flag-mark" title="@row.Flag">@(row.Flag == "High" ? "H" : "L")</span>
+                                                        }
                                                         @if (row.IsEditedFromMachine || rowSuggestedVal.HasValue)
                                                         {
                                                             <div class="results-machine-original" style="display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:3px; font-size:10.5px; color:#92400e;">
                                                                 @if (row.IsEditedFromMachine)
                                                                 {
-                                                                    <button type="button" class="tickets-icon-action" style="height:20px; padding:0 6px; font-size:10.5px;" @onclick="() => RestoreMachineValue(row)" title="@I18n.T("Restore the machine value")">@I18n.T("Restore")</button>
+                                                                    <button type="button" class="tickets-icon-action" style="height:20px; padding:0 6px; font-size:10.5px;" @onclick="() => { ActivateSection(secTestId); RestoreMachineValue(row); }" title="@I18n.T("Restore the machine value")">@I18n.T("Restore")</button>
                                                                 }
                                                                 @if (rowSuggestedVal is { } sv)
                                                                 {
                                                                     <button type="button" class="results-diff-suggest-btn"
                                                                             title="@I18n.T("Click to accept suggested value so Differential Count equals 100%")"
-                                                                            @onclick="() => ApplyDifferentialSuggestion(row, sv)">
+                                                                            @onclick="() => { ActivateSection(secTestId); ApplyDifferentialSuggestion(row, sv); }">
                                                                         @I18n.T("Suggested"): <strong>@FormatDiffNumber(sv)%</strong> (@FormatSignedDelta(activeDiffCheck!.Delta)) · @I18n.T("Accept")
                                                                     </button>
                                                                 }
@@ -549,7 +644,7 @@
                                             <td style="text-align:center;">
                                                 <div style="display:inline-flex; align-items:center; gap:2px;">
                                                     <button type="button" class="tickets-icon-action" @onclick="() => MoveParameterUp(idx)" disabled="@(idx == 0)" title="@I18n.T("Move Up")">↑</button>
-                                                    <button type="button" class="tickets-icon-action" @onclick="() => MoveParameterDown(idx)" disabled="@(idx == currentTestResults.Count - 1)" title="@I18n.T("Move Down")">↓</button>
+                                                    <button type="button" class="tickets-icon-action" @onclick="() => MoveParameterDown(idx)" disabled="@(idx == secRows.Count - 1)" title="@I18n.T("Move Down")">↓</button>
                                                     <button type="button" class="tickets-icon-action danger" @onclick="() => RemoveParameter(idx)" title="@I18n.T("Remove")">✕</button>
                                                 </div>
                                             </td>
@@ -560,156 +655,83 @@
                             </table>
                         </div>
 
-                        @if (IsPathologyMode)
+                        @if (IsPathologyMode && (!multiSheet || secRows.Count(IsClinicalCommentRow) > 1))
                         {
-                            var comments = currentTestResults.Where(IsClinicalCommentRow).ToList();
+                            var comments = secRows.Where(IsClinicalCommentRow).ToList();
                             <div class="results-clinical-comment">
                                 @for (var i = 0; i < Math.Max(1, comments.Count); i++)
                                 {
                                     var comment = comments.ElementAtOrDefault(i);
-                                    var fieldId = $"clinical-comment-{i}";
+                                    var fieldId = $"clinical-comment-{secTestId}-{i}";
                                     <label for="@fieldId">
                                         @(comments.Count > 1 ? comment!.ParameterName.Trim() : I18n.T("Clinical Comment", "ক্লিনিক্যাল মন্তব্য"))
                                     </label>
                                     <textarea id="@fieldId" rows="2" maxlength="4000"
                                               placeholder="@I18n.T("Enter a clinical comment for this test", "এই পরীক্ষার ক্লিনিক্যাল মন্তব্য লিখুন")"
-                                              disabled="@(loadingMachineDraft || isAutoSaving || !CanEditClinicalComment)"
+                                              disabled="@(loadingMachineDraft || isAutoSaving || !CanEditCommentFor(secRows))"
                                               @bind:get="@(comment?.ResultValue ?? string.Empty)"
-                                              @bind:set="value => SetClinicalComment(comment, value ?? string.Empty)" @bind:event="oninput"></textarea>
+                                              @bind:set="value => { ActivateSection(secTestId); SetClinicalComment(comment, value ?? string.Empty); }" @bind:event="oninput"></textarea>
+                                }
+                                @if (!multiSheet)
+                                {
+                                <div class="results-sheet-method-note">
+                                @if (isActiveSection)
+                                {
+                                    @MethodNotePicker
+                                }
+                                else
+                                {
+                                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:nowrap; cursor:pointer;" @onclick="() => ActivateSection(secTestId)">
+                                        <span style="font-size:11.5px; font-weight:600; color:#475569; white-space:nowrap; width:92px; flex-shrink:0;">@I18n.T("Method Note"):</span>
+                                        <button type="button" class="method-note-trigger" style="flex:1 1 auto;">
+                                            @if (!string.IsNullOrWhiteSpace(sec.MethodNote)) { <span class="method-note-line">@sec.MethodNote</span> }
+                                            else { <span class="method-note-line method-note-placeholder">@I18n.T("Select a method note…", "মেথড নোট বেছে নিন…")</span> }
+                                            <span class="method-note-caret" aria-hidden="true">▾</span>
+                                        </button>
+                                    </div>
+                                }
+                                </div>
                                 }
                             </div>
                         }
+                        </div>
+                        }
+                        @if (multiSheet)
+                        {
+                            var commentOwnerId = DepartmentCommentOwner(sheetIds);
+                            var ownerRows = SectionView(commentOwnerId).Results;
+                            var departmentComment = ownerRows.FirstOrDefault(IsClinicalCommentRow)?.ResultValue ?? string.Empty;
+                            <!-- One comment and one method note for the whole department page -->
+                            <div class="results-clinical-comment results-sheet-common">
+                                <div class="results-sheet-common-comment">
+                                <label for="clinical-comment-department">@I18n.T("Comment", "মন্তব্য")</label>
+                                <textarea id="clinical-comment-department" rows="2" maxlength="4000"
+                                          placeholder="@I18n.T($"Shown once on the {QueueDepartmentName(activeTestId)} report", $"{QueueDepartmentName(activeTestId)} রিপোর্টে একবার দেখাবে")"
+                                          disabled="@(loadingMachineDraft || isAutoSaving || !CanEditCommentFor(ownerRows))"
+                                          @bind:get="departmentComment"
+                                          @bind:set="value => SetDepartmentComment(commentOwnerId, value ?? string.Empty)" @bind:event="oninput"></textarea>
+                                </div>
+                                <div class="results-sheet-common-note">
+                                    <span class="results-sheet-common-label">@I18n.T("Method note", "মেথড নোট")</span>
+                                    @MethodNotePicker
+                                </div>
+                            </div>
+                        }
 
+                        @if (!IsPathologyMode)
+                        {
                         <!-- Unified Compact Method Note & Signatories Card -->
                         <div class="results-signoff-panel" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; display:flex; flex-direction:column; gap:8px;">
-                            @if (!IsImagingMode)
+                            @if (!IsImagingMode && !IsPathologyMode)
                             {
                                 <div class="results-optional-note results-optional-note-always-open">
                                 <div class="results-method-note-title">@I18n.T("Method note")</div>
-                                <div style="display:flex; align-items:center; gap:8px; flex-wrap:nowrap;">
-                                    <span style="font-size:11.5px; font-weight:600; color:#475569; white-space:nowrap; width:92px; flex-shrink:0;">@I18n.T("Method Note"):</span>
-                                    @{ var currentNotePreset = CurrentNotePreset; }
-                                    <div class="method-note-picker" @onkeydown="OnMethodNoteKeyDown">
-                                        <button type="button" class="method-note-trigger" @onclick="() => methodNoteMenuOpen = !methodNoteMenuOpen"
-                                                aria-haspopup="listbox" aria-expanded="@(methodNoteMenuOpen ? "true" : "false")"
-                                                title="@(currentNotePreset != null ? $"{currentNotePreset.Title} : {currentNotePreset.NoteText}" : analyzerMethodNote)">
-                                            @if (currentNotePreset != null)
-                                            {
-                                                <span class="method-note-line"><strong>@currentNotePreset.Title</strong> : @currentNotePreset.NoteText</span>
-                                            }
-                                            else if (!string.IsNullOrWhiteSpace(analyzerMethodNote))
-                                            {
-                                                <span class="method-note-line">@analyzerMethodNote</span>
-                                            }
-                                            else
-                                            {
-                                                <span class="method-note-line method-note-placeholder">@I18n.T("Select a method note…", "মেথড নোট বেছে নিন…")</span>
-                                            }
-                                            <span class="method-note-caret" aria-hidden="true">▾</span>
-                                        </button>
-                                        @if (methodNoteMenuOpen)
-                                        {
-                                            <div class="method-note-dismiss" @onclick="() => methodNoteMenuOpen = false"></div>
-                                            <div class="method-note-menu" role="listbox" aria-label="@I18n.T("Method note")">
-                                                <button type="button" role="option" aria-selected="@(currentNotePreset == null && string.IsNullOrWhiteSpace(analyzerMethodNote) ? "true" : "false")"
-                                                        class="method-note-option method-note-none" @onclick="() => ChooseMethodNote(null)">
-                                                    @I18n.T("No method note", "কোনো মেথড নোট নয়")
-                                                </button>
-                                                @foreach (var p in analyzerNotePresets)
-                                                {
-                                                    var isOn = currentNotePreset?.Id == p.Id;
-                                                    <button type="button" role="option" aria-selected="@(isOn ? "true" : "false")"
-                                                            class="method-note-option @(isOn ? "on" : "")" @onclick="() => ChooseMethodNote(p)">
-                                                        <strong>@p.Title</strong> : @p.NoteText
-                                                    </button>
-                                                }
-                                            </div>
-                                        }
-                                    </div>
-                                    <button type="button" class="btn btn-secondary tickets-btn" style="height:28px; padding:0 10px; font-size:11px; white-space:nowrap; flex-shrink:0;" @onclick="OpenAnalyzerNoteModal">
-                                        @I18n.T("Notes")
-                                    </button>
-                                </div>
+                                @MethodNotePicker
                                 </div>
                             }
-
-                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px 14px; flex-wrap:wrap;">
-                                <div style="display:flex; align-items:center; gap:8px; flex:0 1 340px; min-width:250px; flex-wrap:nowrap;">
-                                    <span style="font-size:11.5px; font-weight:600; color:#475569; white-space:nowrap; width:92px; flex-shrink:0;">@I18n.T(IsImagingMode ? "Radiographer" : "Technologist"):</span>
-                                    <select class="classic-input results-technologist-select"
-                                            aria-label="@I18n.T(IsImagingMode ? "Select radiographer" : "Select technologist")"
-                                            @bind="checkedByTechnologist">
-                                        <option value="">@I18n.T(IsImagingMode ? "Select Radiographer" : "Select Technologist")</option>
-                                        @foreach (var name in TechnologistOptions)
-                                        {
-                                            <option value="@name">@name</option>
-                                        }
-                                    </select>
-                                    <button type="button" class="btn btn-secondary tickets-btn"
-                                            style="height:28px; padding:0 10px; font-size:11px; white-space:nowrap; flex-shrink:0;"
-                                            @onclick="OpenTechnologistModal">
-                                        @I18n.T("Manage")
-                                    </button>
-                                </div>
-
-                                <div style="display:flex; align-items:center; gap:8px; flex:1 1 320px; min-width:0; flex-wrap:nowrap;">
-                                    @if (IsImagingMode)
-                                    {
-                                        <span style="font-size:11.5px; font-weight:600; color:#475569; white-space:nowrap; flex-shrink:0; display:inline-flex; align-items:center; gap:5px;"><RadiologyIcon Size="15" /> @I18n.T("Radiologist"):</span>
-                                    }
-                                    else
-                                    {
-                                        <span style="font-size:11.5px; font-weight:600; color:#475569; white-space:nowrap; flex-shrink:0;">@I18n.T("Pathologist"):</span>
-                                    }
-                                    <InputSelect id="publish-verifier" class="classic-input tickets-select" style="width:auto !important; flex:1 1 auto; min-width:130px; height:28px !important; font-size:11.5px;" @bind-Value="selectedDoctorId">
-                                        <option value="0">@I18n.T(IsImagingMode ? "Select Radiologist" : "Select Pathologist")</option>
-                                        @if (labConsultants.Count > 0)
-                                        {
-                                            <optgroup label="@I18n.T("Saved Consultants")">
-                                                @foreach (var lc in labConsultants)
-                                                {
-                                                    <option value="@(-lc.ID)">@lc.Name @(string.IsNullOrWhiteSpace(lc.Degree) ? "" : $"({lc.Degree})")</option>
-                                                }
-                                            </optgroup>
-                                        }
-                                        @if (doctors.Count > 0)
-                                        {
-                                            <optgroup label="@I18n.T("Hospital Doctors")">
-                                                @foreach (var d in doctors)
-                                                {
-                                                    <option value="@d.ID">@d.Title @d.Name @(string.IsNullOrWhiteSpace(d.Degree) ? "" : $"({d.Degree})")</option>
-                                                }
-                                            </optgroup>
-                                        }
-                                    </InputSelect>
-                                    <button type="button" class="btn btn-secondary tickets-btn" style="height:28px; padding:0 10px; font-size:11px; white-space:nowrap; flex-shrink:0;" @onclick="OpenConsultantModal">
-                                        @I18n.T("Manage")
-                                    </button>
-                                </div>
-
-                                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; flex-shrink:0;">
-                                    @if (canVerify)
-                                    {
-                                        <label style="display:inline-flex !important; flex-direction:row !important; align-items:center !important; gap:6px; margin:0; font-size:11.5px; font-weight:700; color:#047857; cursor:pointer; width:auto !important; white-space:nowrap;">
-                                            <InputCheckbox @bind-Value="isVerified" style="width:15px !important; height:15px !important; min-height:0 !important; margin:0 !important; padding:0 !important; accent-color:#047857; cursor:pointer;" />
-                                            <span>@I18n.T("Verified & Signed")</span>
-                                        </label>
-                                    }
-                                    @if (isVerified && isAdministrator)
-                                    {
-                                        <button type="button" class="btn btn-secondary tickets-btn" style="height:26px; font-size:10.5px; padding:0 8px;" @onclick="UnlockReportAsync">
-                                            @I18n.T("Unlock")
-                                        </button>
-                                    }
-                                    @if (canVerify && orderItems.Count > 1 && (IsImagingMode || IsSpecialMode))
-                                    {
-                                        <button type="button" class="btn btn-secondary tickets-btn" style="height:26px; font-size:10.5px; padding:0 8px; color:#047857; border-color:#a7f3d0;" @onclick="VerifyAllTestsAsync">
-                                            @I18n.T("Verify All")
-                                        </button>
-                                    }
-                                </div>
-                            </div>
+                            @SignoffRow
                         </div>
+                        }
                     }
                 }
                 else
@@ -730,6 +752,10 @@
             @if (selectedMemo != null && activeTestId > 0 && showResultEntryModal)
             {
                 <div class="results-form-footer" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    @if (IsPathologyMode)
+                    {
+                        <div class="results-footer-signoff">@SignoffRow</div>
+                    }
                     <div class="results-autosave-state" role="status">
                         @if (isAutoSaving)
                         {
@@ -747,7 +773,7 @@
                         {
                             <span style="color:#047857;font-weight:700;">&#10003; @I18n.T("Published")</span>
                         }
-                        else
+                        else if (!IsPathologyMode)
                         {
                             <span>@I18n.T("Draft")</span>
                         }
@@ -761,9 +787,9 @@
                         }
                     </div>
                     <div style="display:flex; align-items:center; gap:6px;">
-                        @if (ShowMachineColumn && ActiveTestHasAnalyzerValues)
+                        @if (IsPathologyMode)
                         {
-                            <button class="btn btn-secondary tickets-btn" type="button" @onclick="PrintMachineCopyAsync">@I18n.T("Print Machine Copy")</button>
+                            <button class="btn btn-secondary tickets-btn" type="button" @onclick="PrintMachineCopyAsync" disabled="@(isAutoSaving || loadingMachineDraft)" title="@I18n.T("Print the values on this page (draft or saved) as an unsigned machine copy", "এই পাতার মান (ড্রাফট বা সেভ করা) সই ছাড়া মেশিন কপি হিসেবে প্রিন্ট")">@I18n.T("Print Machine Copy")</button>
                         }
                         <button class="btn btn-secondary tickets-btn" type="button" @onclick="CloseResultEntryAsync" disabled="@isAutoSaving">
                             @I18n.T("Close")
@@ -772,7 +798,7 @@
                             @I18n.T("Save Draft")
                         </button>
                         <button class="btn btn-primary tickets-btn" type="button" @onclick="PublishAsync" disabled="@(isAutoSaving || loadingMachineDraft)">
-                            @I18n.T("Publish")
+                            @(IsPathologyMode && SheetTestIds.Count > 1 ? $"{I18n.T("Publish")} {QueueDepartmentName(activeTestId)}" : I18n.T("Publish"))
                         </button>
                     </div>
                 </div>
@@ -1119,13 +1145,15 @@
     </div>
 }
 
-@if (showResultEntryModal && selectedMemo != null && ShowMachineColumn && ActiveTestHasAnalyzerValues)
+@if (showResultEntryModal && selectedMemo != null && IsPathologyMode && activeTestId > 0)
 {
     <div hidden>
         <LabMachineCopy
             Bill="selectedMemo"
             TestName="@ServiceName(activeTestId)"
             Results="currentTestResults"
+            Sections="MachineCopySections"
+            Comment="@MachineCopyComment"
             Training="machineCopyTraining"
             DepartmentTitle="@GetReportCategoryTitleForTest(activeTestId)"
             HospitalAddress="@GetFormattedHospitalAddress()"
@@ -1326,13 +1354,9 @@
                                     {
                                         <div class="delta-cell delta-summary-date"><span class="delta-lbl">Collected On</span><span class="delta-sep">:</span><span class="delta-val">@GetSampleCollectionTime()</span></div>
                                         <div class="delta-cell"><span class="delta-lbl">Contact</span><span class="delta-sep">:</span><span class="delta-val">@(string.IsNullOrWhiteSpace(selectedMemo.Contact) ? "—" : selectedMemo.Contact)</span></div>
-                                        <div class="delta-cell"><span class="delta-lbl">Sample ID</span><span class="delta-sep">:</span><span class="delta-val">@GetPreviewSampleId(grp.TestIds)</span></div>
-                                        <div class="delta-cell delta-summary-date"><span class="delta-lbl">Received On</span><span class="delta-sep">:</span><span class="delta-val">@GetSampleReceiveTime()</span></div>
-                                        <div class="delta-cell delta-summary-span2"><span class="delta-lbl">Referred By</span><span class="delta-sep">:</span><span class="delta-val">@DoctorFormatted(selectedMemo.DoctorID)</span></div>
+                                        <div class="delta-cell delta-summary-specimen"><span class="delta-lbl">Specimen</span><span class="delta-sep">:</span><strong class="delta-val">@GetPreviewSpecimenType(grp.TestIds)</strong></div>
                                         <div class="delta-cell delta-summary-date"><span class="delta-lbl">Report Delivery</span><span class="delta-sep">:</span><span class="delta-val">@GetReportDeliveryTime(grp.TestIds)</span></div>
-                                        <div class="delta-summary-rule" aria-hidden="true"></div>
-                                        <div class="delta-cell delta-summary-span2"><span class="delta-lbl">Investigation</span><span class="delta-sep">:</span><strong class="delta-val">@string.Join(", ", grp.TestIds.Select(ServiceName))</strong></div>
-                                        <div class="delta-cell delta-summary-date delta-summary-specimen"><span class="delta-lbl">Specimen</span><span class="delta-sep">:</span><strong class="delta-val">@GetPreviewSpecimenType(grp.TestIds)</strong></div>
+                                        <div class="delta-cell delta-summary-wide"><span class="delta-lbl">Referred By</span><span class="delta-sep">:</span><span class="delta-val">@DoctorFormatted(selectedMemo.DoctorID)</span></div>
                                     }
                                     else
                                     {
@@ -1582,27 +1606,73 @@
     </div>
 }
 
+@if (publishToast != null)
+{
+    <div class="publish-toast @(publishToastOk ? "is-ok" : "is-warn")" role="status" aria-live="polite">
+        <span class="publish-toast-icon" aria-hidden="true">@(publishToastOk ? "✓" : "!")</span>
+        <span>@publishToast</span>
+    </div>
+}
+
 @if (showTechnologistModal)
 {
     <div class="tickets-modal-backdrop" @onclick="CloseTechnologistModal">
-        <div class="tickets-modal" style="max-width:560px; width:95%;" @onclick:stopPropagation="true">
+        <div class="tickets-modal" style="max-width:760px; width:95%;" @onclick:stopPropagation="true">
             <div class="tickets-modal-head">
-                <h3>@I18n.T("Manage Technologists")</h3>
-                <button type="button" class="tickets-modal-close" @onclick="CloseTechnologistModal">&times;</button>
+                <h3 style="display:inline-flex; align-items:center; gap:7px; margin:0;">
+                    <span style="color:#0f172a; display:inline-flex;"><PathologistIcon Size="18" /></span>
+                    <span>@I18n.T("Manage Technologists")</span>
+                </h3>
+                <button type="button" class="tickets-modal-close" @onclick="CloseTechnologistModal">✕</button>
             </div>
             <div class="tickets-modal-body" style="display:flex; flex-direction:column; gap:12px;">
-                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px; display:flex; flex-direction:column; gap:8px;">
-                    <div style="font-size:12px; font-weight:700; color:#334155;">
-                        @(string.IsNullOrWhiteSpace(editingTechnologistName) ? I18n.T("Add New Technologist") : I18n.T("Edit Technologist"))
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px; display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px;">
+                    <div style="grid-column:span 2; font-size:12px; font-weight:700; color:#334155;">@(editingTechnologistId > 0 ? I18n.T("Edit Technologist") : I18n.T("Add New Technologist"))</div>
+                    <div>
+                        <label style="font-size:11px; font-weight:600; color:#475569;">@I18n.T("Technologist Name") *</label>
+                        <input type="text" class="classic-input" maxlength="100" @bind="technologistFormName" placeholder="Md. Saddam Hossain" />
                     </div>
-                    <input type="text" class="classic-input" maxlength="100" @bind="technologistFormName"
-                           placeholder="@I18n.T("Technologist name")" />
-                    <div style="display:flex; gap:8px; justify-content:flex-end;">
-                        @if (!string.IsNullOrWhiteSpace(editingTechnologistName))
+                    <div>
+                        <label style="font-size:11px; font-weight:600; color:#475569;">@I18n.T("Designation / Title")</label>
+                        <input type="text" class="classic-input" maxlength="100" @bind="technologistFormDesignation" placeholder="@LabTechnologistDirectory.DefaultDesignation" />
+                    </div>
+                    <div>
+                        <label style="font-size:11px; font-weight:600; color:#475569;">@I18n.T("Department")</label>
+                        <input type="text" class="classic-input" maxlength="100" @bind="technologistFormDepartment" placeholder="Department of Pathology" />
+                    </div>
+                    <div>
+                        <label style="font-size:11px; font-weight:600; color:#475569;">@I18n.T("Others")</label>
+                        <input type="text" class="classic-input" maxlength="200" @bind="technologistFormOthers" placeholder="B.Sc in Medical Technology (Lab)" />
+                    </div>
+                    <div style="grid-column:span 2;">
+                        <label style="font-size:11px; font-weight:600; color:#475569;">@I18n.T("Login User (auto-selects this name when that user signs in)", "লগইন ইউজার (এই ইউজার লগইন থাকলে নামটা নিজে থেকে বাছা থাকবে)")</label>
+                        <select class="classic-input" @bind="technologistFormUserId">
+                            <option value="0">@I18n.T("Not linked", "যুক্ত নয়")</option>
+                            @foreach (var u in technologistUserOptions)
+                            {
+                                <option value="@u.Id">@u.Name</option>
+                            }
+                        </select>
+                    </div>
+                    <div style="grid-column:span 2; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; background:#ffffff; border:1px dashed #cbd5e1; border-radius:6px; padding:6px 10px;">
+                        <div style="display:flex; flex-direction:column; gap:3px;">
+                            <label style="font-size:11px; font-weight:600; color:#475569;">@I18n.T("Scan Signature Image (PNG/JPG)")</label>
+                            <InputFile OnChange="OnTechnologistSignatureSelected" accept="image/*" style="font-size:11px;" />
+                        </div>
+                        @if (technologistFormSignature is { Length: > 0 })
+                        {
+                            <div style="display:flex; align-items:center; gap:8px;">
+                                <img src="@($"data:image/png;base64,{Convert.ToBase64String(technologistFormSignature)}")" alt="Signature Preview" style="max-height:38px; max-width:130px; object-fit:contain; border:1px solid #e2e8f0; border-radius:4px; padding:2px; background:#fff;" />
+                                <button type="button" class="tickets-icon-action danger" @onclick="() => technologistFormSignature = null" title="@I18n.T("Remove Signature")">✕</button>
+                            </div>
+                        }
+                    </div>
+                    <div style="grid-column:span 2; display:flex; gap:8px; justify-content:flex-end;">
+                        @if (editingTechnologistId > 0)
                         {
                             <button type="button" class="btn btn-secondary tickets-btn" @onclick="ResetTechnologistForm">@I18n.T("Cancel Edit")</button>
                         }
-                        <button type="button" class="btn btn-primary tickets-btn" @onclick="SaveTechnologistAsync">@I18n.T("Save Technologist")</button>
+                        <button type="button" class="btn btn-primary tickets-btn" @onclick="SaveTechnologistAsync">💾 @I18n.T("Save Technologist")</button>
                     </div>
                 </div>
 
@@ -1611,25 +1681,38 @@
                     <div role="alert" style="padding:8px 10px; border:1px solid #fecaca; border-radius:8px; background:#fef2f2; color:#b91c1c; font-size:12px; font-weight:600;">@technologistError</div>
                 }
 
-                <small style="color:#64748b; line-height:1.4;">
-                    @I18n.T("Only the names saved here appear in the Technologist list. Removing a name never changes reports already saved with it.", "শুধু এখানে সেভ করা নামগুলোই টেকনোলজিস্ট লিস্টে আসবে। কোনো নাম মুছলেও আগে সেভ করা রিপোর্ট বদলাবে না।")
-                </small>
-                <div style="max-height:240px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:8px;">
+                <div style="max-height:230px; overflow-y:auto; border:1px solid #e2e8f0; border-radius:8px;">
                     <table class="data-table" style="margin:0;">
-                        <thead><tr><th>@I18n.T("Technologist")</th><th style="width:130px; text-align:center;">@I18n.T("Action")</th></tr></thead>
+                        <thead>
+                            <tr>
+                                <th>@I18n.T("Name")</th>
+                                <th>@I18n.T("Designation")</th>
+                                <th>@I18n.T("Department")</th>
+                                <th>@I18n.T("Others")</th>
+                                <th>@I18n.T("User")</th>
+                                <th style="width:60px; text-align:center;">@I18n.T("Sign")</th>
+                                <th style="width:110px; text-align:center;">@I18n.T("Action")</th>
+                            </tr>
+                        </thead>
                         <tbody>
-                            @if (managedTechnologists.Count == 0)
+                            @if (technologistRecords.Count == 0)
                             {
-                                <tr><td colspan="2" style="text-align:center; color:#94a3b8; font-size:11.5px;">@I18n.T("No saved technologists yet.")</td></tr>
+                                <tr><td colspan="7" style="text-align:center; color:#94a3b8; font-size:11.5px;">@I18n.T("No saved technologists yet.")</td></tr>
                             }
-                            @foreach (var name in managedTechnologists)
+                            @foreach (var tech in technologistRecords)
                             {
+                                var t = tech;
                                 <tr>
-                                    <td style="font-weight:700; font-size:11.5px;">@name</td>
+                                    <td style="font-weight:700; font-size:11.5px;">@t.Name</td>
+                                    <td style="font-size:11.5px; color:#475569;">@(t.Designation ?? "—")</td>
+                                    <td style="font-size:11.5px; color:#475569;">@(t.Department ?? "—")</td>
+                                    <td style="font-size:11.5px; color:#475569;">@(t.Others ?? "—")</td>
+                                    <td style="font-size:11.5px; color:#475569;">@TechnologistUserName(t.UserId)</td>
+                                    <td style="text-align:center; font-size:11px;">@(t.Signature is { Length: > 0 } ? "✓" : "—")</td>
                                     <td style="text-align:center; white-space:nowrap;">
-                                        <button type="button" class="tickets-icon-action" @onclick="() => UseTechnologist(name)" title="@I18n.T("Select")">&#10003;</button>
-                                        <button type="button" class="tickets-icon-action" @onclick="() => EditTechnologist(name)" title="@I18n.T("Edit")">&#9998;</button>
-                                        <button type="button" class="tickets-icon-action danger" @onclick="() => DeleteTechnologistAsync(name)" title="@I18n.T("Delete")">&times;</button>
+                                        <button type="button" class="tickets-icon-action" @onclick="() => UseTechnologist(t.Name)" title="@I18n.T("Select")">✓</button>
+                                        <button type="button" class="tickets-icon-action" @onclick="() => EditTechnologist(t)" title="@I18n.T("Edit")">✎</button>
+                                        <button type="button" class="tickets-icon-action danger" @onclick="() => DeleteTechnologistAsync(t)" title="@I18n.T("Delete")">✕</button>
                                     </td>
                                 </tr>
                             }
@@ -1808,8 +1891,13 @@
     private string defaultTechnologist = "";
     private List<string> managedTechnologists = [];
     private bool showTechnologistModal;
-    private string editingTechnologistName = "";
+    private int editingTechnologistId;
+    private int technologistFormUserId;
     private string technologistFormName = "";
+    private string technologistFormDesignation = "";
+    private string technologistFormDepartment = "";
+    private string technologistFormOthers = "";
+    private byte[]? technologistFormSignature;
 
     private List<Service> services = [];
     private Dictionary<int, ServiceCategory> categories = [];
@@ -1848,7 +1936,18 @@
     private bool isVerified;
     private bool canVerify;
     private bool isAdministrator;
+    // Biochemist works on pathology only: imaging and special result screens send them back to pathology.
+    private bool pathologyOnly;
+    private bool LeaveNonPathologyMode()
+    {
+        if (!pathologyOnly || IsPathologyMode) return false;
+        Navigation.NavigateTo("/diagnostic/pathology-results", forceLoad: true, replace: true); // full reload: this page instance is reused across modes
+        return true;
+    }
     private int? currentDoctorProfileId;
+    // Who signs when this user ticks "Verified & Signed": a Doctor's linked profile (positive id) or a
+    // Lab Technician / Biochemist's linked Lab Consultant (negative id, as the Pathologist list stores it).
+    private int? currentSignerId;
 
     private List<CashMemoSubDInvestigation> DepartmentScopedOrderItems =>
         ShowDepartmentRail && !string.IsNullOrWhiteSpace(EffectiveRailDepartment)
@@ -1898,13 +1997,21 @@
         Navigation.LocationChanged += HandleLocationChanged;
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
         isAdministrator = principal.IsInRole(RoleNames.Administrator) || principal.IsInRole(RoleNames.HospitalOwner);
-        var isPureLabTech = principal.IsInRole(RoleNames.LabTechnician) && !isAdministrator;
+        var isPureLabTech = (principal.IsInRole(RoleNames.LabTechnician) || principal.IsInRole(RoleNames.Biochemist)) && !isAdministrator;
+        pathologyOnly = principal.IsInRole(RoleNames.Biochemist) && !isAdministrator
+            && !principal.IsInRole(RoleNames.LabTechnician) && !principal.IsInRole(RoleNames.Doctor);
+        if (LeaveNonPathologyMode()) return;
         currentUserDisplayName = AppUser.GetEffectiveName(principal, IsImagingMode ? "Medical Radiographer" : "Lab Technician");
         if (int.TryParse(principal.FindFirstValue(AppUserClaimsPrincipalFactory.DoctorProfileIdClaim), out var mappedDoctorId)) currentDoctorProfileId = mappedDoctorId;
-        canVerify = isAdministrator || (principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue);
+        var linkedLabSigner = int.TryParse(principal.FindFirstValue(AppUserClaimsPrincipalFactory.LabConsultantIdClaim), out var labSignerId) && labSignerId > 0 ? labSignerId : (int?)null;
+        currentSignerId = principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue ? currentDoctorProfileId
+            : (principal.IsInRole(RoleNames.LabTechnician) || principal.IsInRole(RoleNames.Biochemist)) && linkedLabSigner.HasValue ? -linkedLabSigner.Value
+            : null;
+        canVerify = isAdministrator || currentSignerId.HasValue;
         await using var db = await DbFactory.CreateDbContextAsync();
         if (int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var uid))
         {
+            currentUserId = uid;
             var currentUser = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == uid);
             if (currentUser is not null) currentUserDisplayName = currentUser.GetEffectiveName();
         }
@@ -2124,20 +2231,20 @@
         try
         {
             while (await timer.WaitForNextTickAsync(ct))
-                await InvokeAsync(async () => { if (await RefreshMachineArrivalsAsync(ct)) StateHasChanged(); });
+                await InvokeAsync(async () => { if (await RefreshMachineArrivalsAsync(ct, onlyIfVisible: true)) StateHasChanged(); });
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (ObjectDisposedException) when (ct.IsCancellationRequested) { }
     }
 
-    private async Task<bool> RefreshMachineArrivalsAsync(CancellationToken ct)
+    private async Task<bool> RefreshMachineArrivalsAsync(CancellationToken ct, bool onlyIfVisible = false)
     {
         if (!IsPathologyMode) return false;
         try
         {
             // Every open tab polls, so skip the database when this tab is hidden and only check
             // bills whose results are not published yet; published bills keep the badge they had.
-            if (!await IsPageVisibleAsync()) return false;
+            if (onlyIfVisible && !await IsPageVisibleAsync()) return false; // background poll only; the first load always runs
             var openBillIds = recentOrderDtos.Where(x => x.OverallStatus != "Verified").Select(x => x.ID).ToArray();
             HashSet<long> arrived = openBillIds.Length == 0 ? [] : await LabGateway.BillsWithMachineResultsAsync(openBillIds, ct);
             var openBills = openBillIds.ToHashSet();
@@ -2164,6 +2271,7 @@
 
     private async Task SyncRouteModeAsync()
     {
+        if (LeaveNonPathologyMode()) return;
         if (!initialized || loadedModeKey == CurrentRouteModeKey) return;
         Reset();
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
@@ -2776,15 +2884,382 @@
         scanModalNotice = null;
         if (HasUnsavedChanges && selectedMemo != null && activeTestId > 0)
         {
-            await SwitchActiveTest(activeTestId);
+            ClearSheet(); // discard the unsaved edits of every test on the sheet
+            loadingSheet = true;
+            try { await SwitchActiveTest(activeTestId); }
+            finally { loadingSheet = false; }
         }
+        ClearSheet();
         showResultEntryModal = false;
         pendingTaskWorkspace = false;
+    }
+
+    // Technologist / pathologist / Verified & Signed: in the footer bar on pathology, in the sign-off card elsewhere.
+    private RenderFragment SignoffRow => @<text>
+
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px 14px; flex-wrap:wrap;">
+                                <div style="display:flex; align-items:center; gap:8px; flex:0 1 340px; min-width:250px; flex-wrap:nowrap;">
+                                    <span style="font-size:11.5px; font-weight:600; color:#475569; white-space:nowrap; width:92px; flex-shrink:0;">@I18n.T(IsImagingMode ? "Radiographer" : "Technologist"):</span>
+                                    @{ var noTechnologist = string.IsNullOrWhiteSpace(checkedByTechnologist); }
+                                    <div class="signoff-picker is-technologist" @onkeydown="OnSignoffMenuKeyDown">
+                                        <button type="button" class="signoff-trigger" @onclick='() => ToggleSignoffMenu("tech")'
+                                                aria-label="@I18n.T(IsImagingMode ? "Select radiographer" : "Select technologist")"
+                                                aria-haspopup="listbox" aria-expanded="@(signoffMenu == "tech" ? "true" : "false")">
+                                            <span class="signoff-value @(noTechnologist ? "is-placeholder" : "")">@(noTechnologist ? I18n.T(IsImagingMode ? "Select Radiographer" : "Select Technologist") : checkedByTechnologist)</span>
+                                            <span class="signoff-caret" aria-hidden="true">▾</span>
+                                        </button>
+                                        @if (signoffMenu == "tech")
+                                        {
+                                            <div class="method-note-dismiss" @onclick="() => signoffMenu = null"></div>
+                                            <div class="signoff-menu" role="listbox" aria-label="@I18n.T(IsImagingMode ? "Radiographer" : "Technologist")">
+                                                <button type="button" role="option" aria-selected="@(noTechnologist ? "true" : "false")" class="signoff-option is-none" @onclick='() => PickTechnologist("")'>
+                                                    @I18n.T("None", "কেউ নয়")
+                                                </button>
+                                                @foreach (var name in TechnologistOptions)
+                                                {
+                                                    var techName = name;
+                                                    var isOn = string.Equals(techName, checkedByTechnologist, StringComparison.OrdinalIgnoreCase);
+                                                    <button type="button" role="option" aria-selected="@(isOn ? "true" : "false")" class="signoff-option @(isOn ? "on" : "")" @onclick="() => PickTechnologist(techName)">
+                                                        <span>@techName</span>@if (isOn) { <span class="signoff-check" aria-hidden="true">✓</span> }
+                                                    </button>
+                                                }
+                                                @if (!TechnologistOptions.Any())
+                                                {
+                                                    <div class="signoff-empty">@I18n.T("No names yet: add them with Manage.", "এখনো কোনো নাম নেই: Manage দিয়ে যোগ করুন।")</div>
+                                                }
+                                            </div>
+                                        }
+                                    </div>
+                                    <button type="button" class="btn btn-secondary tickets-btn"
+                                            style="height:28px; padding:0 10px; font-size:11px; white-space:nowrap; flex-shrink:0;"
+                                            @onclick="OpenTechnologistModal">
+                                        @I18n.T("Manage")
+                                    </button>
+                                </div>
+
+                                <div style="display:flex; align-items:center; gap:8px; flex:1 1 320px; min-width:0; flex-wrap:nowrap;">
+                                    @if (IsImagingMode)
+                                    {
+                                        <span style="font-size:11.5px; font-weight:600; color:#475569; white-space:nowrap; flex-shrink:0; display:inline-flex; align-items:center; gap:5px;"><RadiologyIcon Size="15" /> @I18n.T("Radiologist"):</span>
+                                    }
+                                    else
+                                    {
+                                        <span style="font-size:11.5px; font-weight:600; color:#475569; white-space:nowrap; flex-shrink:0;">@I18n.T(IsPathologyMode ? "Dr./Consultant" : "Pathologist"):</span>
+                                    }
+                                    @{ var signerName = SelectedSignerLabel; }
+                                    <div class="signoff-picker is-signer" @onkeydown="OnSignoffMenuKeyDown">
+                                        <button type="button" id="publish-verifier" class="signoff-trigger" @onclick='() => ToggleSignoffMenu("doc")'
+                                                aria-haspopup="listbox" aria-expanded="@(signoffMenu == "doc" ? "true" : "false")">
+                                            <span class="signoff-value @(signerName == null ? "is-placeholder" : "")">@(signerName ?? I18n.T(IsImagingMode ? "Select Radiologist" : IsPathologyMode ? "Select Dr./Consultant" : "Select Pathologist"))</span>
+                                            <span class="signoff-caret" aria-hidden="true">▾</span>
+                                        </button>
+                                        @if (signoffMenu == "doc")
+                                        {
+                                            <div class="method-note-dismiss" @onclick="() => signoffMenu = null"></div>
+                                            <div class="signoff-menu" role="listbox" aria-label="@I18n.T(IsImagingMode ? "Radiologist" : IsPathologyMode ? "Dr./Consultant" : "Pathologist")">
+                                                <button type="button" role="option" aria-selected="@(selectedDoctorId == 0 ? "true" : "false")" class="signoff-option is-none" @onclick="() => PickSigner(0)">
+                                                    @I18n.T(IsPathologyMode ? "None (not signed)" : "None", IsPathologyMode ? "কেউ নয় (সই হবে না)" : "কেউ নয়")
+                                                </button>
+                                                @if (labConsultants.Count > 0)
+                                                {
+                                                    <div class="signoff-group">@I18n.T("Saved Consultants")</div>
+                                                    @foreach (var lc in labConsultants)
+                                                    {
+                                                        var signerId = -lc.ID;
+                                                        var isOn = selectedDoctorId == signerId;
+                                                        <button type="button" role="option" aria-selected="@(isOn ? "true" : "false")" class="signoff-option @(isOn ? "on" : "")" @onclick="() => PickSigner(signerId)">
+                                                            <span>@lc.Name @if (!string.IsNullOrWhiteSpace(lc.Degree)) { <small>@lc.Degree</small> }</span>@if (isOn) { <span class="signoff-check" aria-hidden="true">✓</span> }
+                                                        </button>
+                                                    }
+                                                }
+                                                @if (doctors.Count > 0)
+                                                {
+                                                    <div class="signoff-group">@I18n.T("Hospital Doctors")</div>
+                                                    @foreach (var d in doctors)
+                                                    {
+                                                        var signerId = d.ID;
+                                                        var isOn = selectedDoctorId == signerId;
+                                                        <button type="button" role="option" aria-selected="@(isOn ? "true" : "false")" class="signoff-option @(isOn ? "on" : "")" @onclick="() => PickSigner(signerId)">
+                                                            <span>@d.Title @d.Name @if (!string.IsNullOrWhiteSpace(d.Degree)) { <small>@d.Degree</small> }</span>@if (isOn) { <span class="signoff-check" aria-hidden="true">✓</span> }
+                                                        </button>
+                                                    }
+                                                }
+                                            </div>
+                                        }
+                                    </div>
+                                    <button type="button" class="btn btn-secondary tickets-btn" style="height:28px; padding:0 10px; font-size:11px; white-space:nowrap; flex-shrink:0;" @onclick="OpenConsultantModal">
+                                        @I18n.T("Manage")
+                                    </button>
+                                </div>
+
+                                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; flex-shrink:0;">
+                                    @if (canVerify && !IsPathologyMode)
+                                    {
+                                        <label style="display:inline-flex !important; flex-direction:row !important; align-items:center !important; gap:6px; margin:0; font-size:11.5px; font-weight:700; color:#047857; cursor:pointer; width:auto !important; white-space:nowrap;">
+                                            <InputCheckbox @bind-Value="isVerified" style="width:15px !important; height:15px !important; min-height:0 !important; margin:0 !important; padding:0 !important; accent-color:#047857; cursor:pointer;" />
+                                            <span>@I18n.T("Verified & Signed")</span>
+                                        </label>
+                                    }
+                                    @if (isVerified && isAdministrator)
+                                    {
+                                        <button type="button" class="btn btn-secondary tickets-btn" style="height:26px; font-size:10.5px; padding:0 8px;" @onclick="UnlockReportAsync">
+                                            @I18n.T("Unlock")
+                                        </button>
+                                    }
+                                    @if (canVerify && orderItems.Count > 1 && (IsImagingMode || IsSpecialMode))
+                                    {
+                                        <button type="button" class="btn btn-secondary tickets-btn" style="height:26px; font-size:10.5px; padding:0 8px; color:#047857; border-color:#a7f3d0;" @onclick="VerifyAllTestsAsync">
+                                            @I18n.T("Verify All")
+                                        </button>
+                                    }
+                                </div>
+                            </div>
+    </text>;
+
+    // Method note picker of the active test; on the department sheet it sits in that test's comment card.
+    private RenderFragment MethodNotePicker => @<text>
+                                <div style="display:flex; align-items:center; gap:8px; flex-wrap:nowrap;">
+                                    <span style="font-size:11.5px; font-weight:600; color:#475569; white-space:nowrap; width:92px; flex-shrink:0;">@I18n.T("Method Note"):</span>
+                                    @{ var currentNotePreset = CurrentNotePreset; }
+                                    <div class="method-note-picker" @onkeydown="OnMethodNoteKeyDown">
+                                        <button type="button" class="method-note-trigger" @onclick="() => methodNoteMenuOpen = !methodNoteMenuOpen"
+                                                aria-haspopup="listbox" aria-expanded="@(methodNoteMenuOpen ? "true" : "false")"
+                                                title="@(currentNotePreset != null ? $"{currentNotePreset.Title} : {currentNotePreset.NoteText}" : analyzerMethodNote)">
+                                            @if (currentNotePreset != null)
+                                            {
+                                                <span class="method-note-line"><strong>@currentNotePreset.Title</strong> : @currentNotePreset.NoteText</span>
+                                            }
+                                            else if (!string.IsNullOrWhiteSpace(analyzerMethodNote))
+                                            {
+                                                <span class="method-note-line">@analyzerMethodNote</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="method-note-line method-note-placeholder">@I18n.T("Select a method note…", "মেথড নোট বেছে নিন…")</span>
+                                            }
+                                            <span class="method-note-caret" aria-hidden="true">▾</span>
+                                        </button>
+                                        @if (methodNoteMenuOpen)
+                                        {
+                                            <div class="method-note-dismiss" @onclick="() => methodNoteMenuOpen = false"></div>
+                                            <div class="method-note-menu" role="listbox" aria-label="@I18n.T("Method note")">
+                                                <button type="button" role="option" aria-selected="@(currentNotePreset == null && string.IsNullOrWhiteSpace(analyzerMethodNote) ? "true" : "false")"
+                                                        class="method-note-option method-note-none" @onclick="() => ChooseMethodNote(null)">
+                                                    @I18n.T("No method note", "কোনো মেথড নোট নয়")
+                                                </button>
+                                                @foreach (var p in analyzerNotePresets)
+                                                {
+                                                    var isOn = currentNotePreset?.Id == p.Id;
+                                                    <button type="button" role="option" aria-selected="@(isOn ? "true" : "false")"
+                                                            class="method-note-option @(isOn ? "on" : "")" @onclick="() => ChooseMethodNote(p)">
+                                                        <strong>@p.Title</strong> : @p.NoteText
+                                                    </button>
+                                                }
+                                            </div>
+                                        }
+                                    </div>
+                                    <button type="button" class="btn btn-secondary tickets-btn" style="height:28px; padding:0 10px; font-size:11px; white-space:nowrap; flex-shrink:0;" @onclick="OpenAnalyzerNoteModal">
+                                        @I18n.T("Manage")
+                                    </button>
+                                </div>
+    </text>;
+
+    // ---- Department sheet (pathology): every test of the open department is entered on one page, like its printed report.
+    // Each test keeps its own editor state; typing or clicking in a test's section makes it the active test (an in-memory
+    // swap), so all the single-test logic (machine values, save, verify) keeps working unchanged.
+    private sealed class TestSection
+    {
+        public int TestId;
+        public List<LabTestResult> Results = [];
+        public bool IsVerified;
+        public int SelectedDoctorId;
+        public LabSampleCollection? Sample;
+        public string SampleType = "Blood";
+        public string Technologist = "";
+        public string MethodNote = "";
+        public string NotePresetId = "";
+        public HashSet<string> ManualExtraNames = new(StringComparer.OrdinalIgnoreCase);
+        public List<LabTestResult> InitialTemplateBackup = [];
+        public string DraftSnapshot = "";
+        public LabGatewayService.MachineDraftOutcome MachineDraft = new([]);
+        public long? SelectedMachineRun;
+        public bool ConfirmedMachineFinalStatus;
+    }
+
+    private readonly Dictionary<int, TestSection> sheetSections = new();
+    private long sheetMemoId;
+    private bool loadingSheet;
+
+    private TestSection CaptureActiveSection() => new()
+    {
+        TestId = activeTestId,
+        Results = currentTestResults,
+        IsVerified = isVerified,
+        SelectedDoctorId = selectedDoctorId,
+        Sample = currentSample,
+        SampleType = currentSampleType,
+        Technologist = checkedByTechnologist,
+        MethodNote = analyzerMethodNote,
+        NotePresetId = selectedNotePresetId,
+        ManualExtraNames = manualExtraNames,
+        InitialTemplateBackup = initialTemplateBackup,
+        DraftSnapshot = draftSnapshot,
+        MachineDraft = machineDraft,
+        SelectedMachineRun = selectedMachineRun,
+        ConfirmedMachineFinalStatus = confirmedMachineFinalStatus
+    };
+
+    private void StashActiveSection()
+    {
+        if (activeTestId > 0 && selectedMemo != null && sheetMemoId == selectedMemo.ID && sheetSections.ContainsKey(activeTestId))
+            sheetSections[activeTestId] = CaptureActiveSection();
+    }
+
+    // Department sheet: scroll to one test's part of the page and start typing there.
+    private async Task JumpToSectionAsync(int testId)
+    {
+        ActivateSection(testId);
+        await InvokeAsync(StateHasChanged);
+        await JS.InvokeVoidAsync("hpm.scrollToSection", $"sheet-sec-{testId}");
+    }
+
+    /// <summary>Makes another test of the sheet the active one without touching the database.</summary>
+    private void ActivateSection(int testId)
+    {
+        if (testId == activeTestId || !sheetSections.TryGetValue(testId, out var s)) return;
+        StashActiveSection();
+        activeTestId = s.TestId;
+        currentTestResults = s.Results;
+        isVerified = s.IsVerified;
+        selectedDoctorId = s.SelectedDoctorId;
+        currentSample = s.Sample;
+        currentSampleType = s.SampleType;
+        checkedByTechnologist = s.Technologist;
+        analyzerMethodNote = s.MethodNote;
+        selectedNotePresetId = s.NotePresetId;
+        manualExtraNames = s.ManualExtraNames;
+        initialTemplateBackup = s.InitialTemplateBackup;
+        draftSnapshot = s.DraftSnapshot;
+        machineDraft = s.MachineDraft;
+        selectedMachineRun = s.SelectedMachineRun;
+        confirmedMachineFinalStatus = s.ConfirmedMachineFinalStatus;
+        methodNoteMenuOpen = false;
+    }
+
+    private void ClearSheet()
+    {
+        sheetSections.Clear();
+        sheetMemoId = 0;
+    }
+
+    /// <summary>The live state for the active test, the kept state for the others.</summary>
+    private TestSection SectionView(int testId) =>
+        testId != activeTestId && sheetSections.TryGetValue(testId, out var s) ? s : CaptureActiveSection();
+
+    /// <summary>Tests shown on the page: the open department's tests (pathology), else just the active test.</summary>
+    private List<int> SheetTestIds
+    {
+        get
+        {
+            if (!IsPathologyMode || activeTestId <= 0 || selectedMemo == null || sheetMemoId != selectedMemo.ID) return activeTestId > 0 ? [activeTestId] : [];
+            var department = QueueDepartmentName(activeTestId);
+            var ids = DepartmentScopedOrderItems.Select(x => x.TestID).Distinct()
+                .Where(id => string.Equals(QueueDepartmentName(id), department, StringComparison.OrdinalIgnoreCase)
+                             && (id == activeTestId || sheetSections.ContainsKey(id)))
+                .ToList();
+            return ids.Count > 0 ? ids : [activeTestId];
+        }
+    }
+
+    /// <summary>After a test is (re)loaded, keep its fresh state and load the rest of its department once.</summary>
+    private async Task LoadSheetAroundAsync(int testId)
+    {
+        if (selectedMemo == null) return;
+        if (sheetMemoId != selectedMemo.ID) { sheetSections.Clear(); sheetMemoId = selectedMemo.ID; }
+        sheetSections[testId] = CaptureActiveSection();
+        var department = QueueDepartmentName(testId);
+        var missing = orderItems.Select(x => x.TestID).Distinct()
+            .Where(id => id != testId && !sheetSections.ContainsKey(id)
+                         && string.Equals(QueueDepartmentName(id), department, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (missing.Count == 0) return;
+        loadingSheet = true;
+        try
+        {
+            foreach (var id in missing)
+            {
+                await SwitchActiveTest(id);
+                sheetSections[id] = CaptureActiveSection();
+            }
+        }
+        finally { loadingSheet = false; }
+        ActivateSection(testId);
+    }
+
+    private string BuildSnapshot(TestSection s) => JsonSerializer.Serialize(new
+    {
+        MemoId = selectedMemo?.ID,
+        TestId = s.TestId,
+        SampleType = s.SampleType,
+        MethodNote = s.MethodNote,
+        Technologist = s.Technologist,
+        DoctorId = s.SelectedDoctorId,
+        Verified = s.IsVerified,
+        Rows = s.Results.Select(x => new
+        {
+            x.ParameterName,
+            x.ResultValue,
+            x.Unit,
+            x.ReferenceRange,
+            x.Flag,
+            x.Interpretation
+        })
+    });
+
+    private bool IsSectionDirty(TestSection s) => !string.IsNullOrEmpty(s.DraftSnapshot) && BuildSnapshot(s) != s.DraftSnapshot;
+
+    private IEnumerable<TestSection> OtherSheetSections => SheetTestIds.Where(id => id != activeTestId)
+        .Select(id => sheetSections.GetValueOrDefault(id)).OfType<TestSection>();
+
+    private string MachineColumnTitleFor(List<LabTestResult> rows) => rows.Any(r => r.MachineSourceResult != null)
+        && rows.Where(r => r.MachineSourceResult != null).All(r => r.MachineSourceResult!.DeviceID == "BC760")
+        ? "BC-760 values" : I18n.T("Machine Values");
+
+    private bool CanEditCommentFor(List<LabTestResult> rows) => isAdministrator || !rows.Any(x => x.IsVerified
+        && (!canVerify || x.ReportedBy != currentSignerId));
+
+    // A department tab opens that department's first unpublished test (or its first test when all are done).
+    // With no unsaved edits in that department it is read again from the database, so machine results
+    // that arrived while the page was open show up (the sheet otherwise keeps what it loaded first).
+    private async Task OpenDepartmentTabAsync(string department)
+    {
+        if (loadingMachineDraft) return;
+        var tests = DepartmentScopedOrderItems
+            .Where(x => string.Equals(QueueDepartmentName(x.TestID), department, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.TestID).Distinct().ToList();
+        if (tests.Count == 0) return;
+        var target = tests.Contains(activeTestId) ? activeTestId : tests.FirstOrDefault(id => !IsTestVerified(id), tests[0]);
+        StashActiveSection();
+        var hasEdits = tests.Any(id => sheetSections.TryGetValue(id, out var s) && IsSectionDirty(s))
+                       || (tests.Contains(activeTestId) && ActiveTestHasUnsavedChanges);
+        if (hasEdits || selectedMemo == null || sheetMemoId != selectedMemo.ID)
+        {
+            if (target != activeTestId) await OpenTestAsync(target);
+            return;
+        }
+        foreach (var id in tests) sheetSections.Remove(id);
+        await SwitchActiveTest(target);
+        showResultEntryModal = true;
     }
 
     private async Task OpenTestAsync(int testId)
     {
         if (loadingMachineDraft) return;
+        if (showResultEntryModal && testId != activeTestId && selectedMemo != null && sheetMemoId == selectedMemo.ID && sheetSections.ContainsKey(testId))
+        {
+            ActivateSection(testId); // already on the page (department sheet): keep its unsaved edits
+            return;
+        }
         if (testId == activeTestId)
         {
             if (!showResultEntryModal && IsPathologyMode) await SwitchActiveTest(testId);
@@ -2998,6 +3473,7 @@
 
     private async Task SwitchActiveTest(int testId, long? selectedRun = null, bool confirmMissingStatus = false)
     {
+        StashActiveSection(); // keep unsaved edits of the test being left (department sheet)
         activeTestId = testId;
         machineDraft = new([]);
         selectedMachineRun = null;
@@ -3023,7 +3499,7 @@
         currentTestResults = allResults.Where(r => r.ServiceID == testId).ToList();
         isVerified = currentTestResults.Count > 0 && currentTestResults.All(x => x.IsVerified);
         selectedDoctorId = currentTestResults.Where(x => x.ReportedBy.HasValue).Select(x => x.ReportedBy!.Value).FirstOrDefault();
-        if (!isAdministrator && currentDoctorProfileId.HasValue) selectedDoctorId = currentDoctorProfileId.Value;
+        if (!isAdministrator && currentSignerId.HasValue) selectedDoctorId = currentSignerId.Value;
 
         await using var db = await DbFactory.CreateDbContextAsync();
         currentSample = await db.LabSampleCollections.AsNoTracking().FirstOrDefaultAsync(x => x.MemoID == (selectedMemo != null ? selectedMemo.ID : 0) && x.ServiceID == testId);
@@ -3058,7 +3534,7 @@
         if (templates.Count == 0 && !IsImagingMode && LabCatalog != null && await LabCatalog.RestoreMissingAsync(db, testId) > 0)
             templates = await db.LabTestParameters.AsNoTracking().Where(x => x.ServiceID == testId).OrderBy(x => x.SortOrder).ToListAsync();
 
-        manualExtraNames.Clear();
+        manualExtraNames = new(StringComparer.OrdinalIgnoreCase); // each sheet section keeps its own set
         if (currentTestResults.Count == 0)
         {
             if (templates.Count > 0)
@@ -3133,6 +3609,7 @@
             ResultValue = x.ResultValue
         }).ToList();
         draftSnapshot = BuildDraftSnapshot();
+        if (IsPathologyMode && !openingPreview && !loadingSheet) await LoadSheetAroundAsync(testId);
     }
 
     private async Task UseMachineRunAsync()
@@ -3207,8 +3684,33 @@
         }
     }
 
-    private Task PrintMachineCopyAsync() => !IsPathologyMode || selectedMemo == null || !ActiveTestHasAnalyzerValues ? Task.CompletedTask
-        : JS.InvokeVoidAsync("hpm.printElement", "lab-machine-copy-print", $"Machine copy - B{selectedMemo.ID:D8}").AsTask();
+    // Machine copy: the values on the page now (draft or saved, published or not), every test of the open department, unsigned.
+    private List<LabMachineCopy.MachineCopySection> MachineCopySections => (SheetTestIds.Count > 0 ? SheetTestIds : [activeTestId])
+        .Select(id => new LabMachineCopy.MachineCopySection(ServiceName(id), SectionView(id).Results.Where(r => !IsClinicalCommentRow(r)).ToList()))
+        .ToList();
+
+    private string? MachineCopyComment
+    {
+        get
+        {
+            var ids = SheetTestIds.Count > 0 ? SheetTestIds : [activeTestId];
+            var owner = ids.Count > 1 ? DepartmentCommentOwner(ids) : activeTestId;
+            return SectionView(owner).Results.FirstOrDefault(IsClinicalCommentRow)?.ResultValue;
+        }
+    }
+
+    private async Task PrintMachineCopyAsync()
+    {
+        if (!IsPathologyMode || selectedMemo == null || activeTestId <= 0) return;
+        if (!MachineCopySections.Any(s => s.Rows.Any(r => !IsGroupHeaderRow(r) && (!string.IsNullOrWhiteSpace(r.ResultValue) || r.MachineValue != null))))
+        {
+            Fail(I18n.IsBangla ? "প্রিন্ট করার মতো কোনো ফল এখনো লেখা হয়নি।" : "No results entered yet to print.");
+            publishFailureVisible = true;
+            return;
+        }
+        await InvokeAsync(StateHasChanged);
+        await JS.InvokeVoidAsync("hpm.printElement", "lab-machine-copy-print", $"Machine copy - B{selectedMemo.ID:D8}");
+    }
 
     private string BuildDraftSnapshot() => JsonSerializer.Serialize(new
     {
@@ -3230,11 +3732,31 @@
         })
     });
 
-    private bool HasUnsavedChanges => selectedMemo != null && activeTestId > 0 && !string.IsNullOrEmpty(draftSnapshot) && BuildDraftSnapshot() != draftSnapshot;
+    private bool ActiveTestHasUnsavedChanges => selectedMemo != null && activeTestId > 0 && !string.IsNullOrEmpty(draftSnapshot) && BuildDraftSnapshot() != draftSnapshot;
+    // Any test of the bill kept on the department sheet counts, not only the one with the cursor.
+    private bool HasUnsavedChanges => ActiveTestHasUnsavedChanges
+        || (selectedMemo != null && sheetMemoId == selectedMemo.ID && sheetSections.Values.Any(s => s.TestId != activeTestId && IsSectionDirty(s)));
 
+    // Saves every test with unsaved edits (the whole department sheet), then returns to the test that had the cursor.
     private async Task SaveDraftAsync()
     {
         if (selectedMemo == null || activeTestId <= 0 || isAutoSaving || loadingMachineDraft) return;
+        var focus = activeTestId;
+        var dirty = sheetMemoId == selectedMemo.ID
+            ? sheetSections.Values.Where(s => s.TestId != activeTestId && IsSectionDirty(s)).Select(s => s.TestId).ToList()
+            : [];
+        if (ActiveTestHasUnsavedChanges || dirty.Count == 0) dirty.Insert(0, focus);
+        foreach (var id in dirty)
+        {
+            ActivateSection(id);
+            if (!await SaveDraftActiveAsync()) return; // leave the failing test in front
+        }
+        ActivateSection(focus);
+    }
+
+    private async Task<bool> SaveDraftActiveAsync()
+    {
+        if (selectedMemo == null || activeTestId <= 0 || isAutoSaving || loadingMachineDraft) return false;
         publishFailureVisible = false;
         publishRecoveryUrl = null;
         isAutoSaving = true;
@@ -3254,6 +3776,7 @@
             {
                 publishFailureVisible = true;
             }
+            return saved;
         }
         finally
         {
@@ -3327,7 +3850,7 @@
         && LabReportRules.IsClinicalComment(row.ParameterName, row.Unit, row.ReferenceRange);
 
     private bool CanEditClinicalComment => isAdministrator || !currentTestResults.Any(x => x.IsVerified
-        && (!canVerify || x.ReportedBy != currentDoctorProfileId));
+        && (!canVerify || x.ReportedBy != currentSignerId));
 
     private void SetClinicalComment(LabTestResult? row, string value)
     {
@@ -3347,6 +3870,41 @@
             }
         }
         row.ResultValue = value;
+    }
+
+    // Department sheet: one comment for the page. It is stored on one test of the department (the first that
+    // already has one, else the first test), so the printed department report shows it once.
+    private int DepartmentCommentOwner(List<int> sheetIds)
+    {
+        var candidates = sheetIds.Where(id => SectionView(id).Results.Count(IsClinicalCommentRow) <= 1).ToList();
+        if (candidates.Count == 0) return sheetIds[0];
+        return candidates.FirstOrDefault(id => SectionView(id).Results.Any(r => IsClinicalCommentRow(r) && !string.IsNullOrWhiteSpace(r.ResultValue)), candidates[0]);
+    }
+
+    private void SetDepartmentComment(int ownerId, string value)
+    {
+        var rows = SectionView(ownerId).Results; // the active test's live list, or the kept list of another test
+        if (!CanEditCommentFor(rows) || loadingMachineDraft || isAutoSaving || selectedMemo == null) return;
+        var row = rows.FirstOrDefault(IsClinicalCommentRow);
+        if (row == null)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return;
+            row = new LabTestResult { MemoID = selectedMemo.ID, ServiceID = ownerId, ParameterName = LabReportRules.ClinicalCommentName, Flag = "Normal" };
+            rows.Add(row);
+        }
+        row.ResultValue = value;
+    }
+
+    /// <summary>Department sheet: the method note chosen once applies to every test on the page.</summary>
+    private void SyncSheetMethodNote()
+    {
+        if (!IsPathologyMode) return;
+        foreach (var id in SheetTestIds.Where(id => id != activeTestId))
+        {
+            if (!sheetSections.TryGetValue(id, out var s)) continue;
+            s.MethodNote = analyzerMethodNote;
+            s.NotePresetId = selectedNotePresetId;
+        }
     }
 
     private void SetAllNormal()
@@ -3792,8 +4350,8 @@
         if (selectedMemo == null || activeTestId <= 0) return false;
 
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
-        var canVerifyNow = isAdministrator || (principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue);
-        if (!isAdministrator && currentDoctorProfileId.HasValue) selectedDoctorId = currentDoctorProfileId.Value;
+        var canVerifyNow = isAdministrator || currentSignerId.HasValue;
+        if (!isAdministrator && currentSignerId.HasValue) selectedDoctorId = currentSignerId.Value;
         var verify = !forceDraft && canVerifyNow && isVerified;
         if (verify && selectedDoctorId == 0)
         {
@@ -3850,7 +4408,7 @@
                 {
                     throw new PublishDependencyException("This report is already verified. An authorized Doctor or Administrator must review it in Department reports.", "department");
                 }
-                if (!isAdministrator && existing.Any(x => x.IsVerified && x.ReportedBy != currentDoctorProfileId))
+                if (!isAdministrator && existing.Any(x => x.IsVerified && x.ReportedBy != currentSignerId))
                 {
                     throw new PublishDependencyException("A report verified by another doctor requires an administrator's review.", "department");
                 }
@@ -3969,7 +4527,155 @@
         pendingDiffCheck = null;
     }
 
+    /// <summary>Pathology: publishes every test of the open department together (one report page); otherwise the open test.</summary>
     private async Task PublishAsync()
+    {
+        var sheet = SheetTestIds;
+        if (!IsPathologyMode || sheet.Count <= 1 || selectedMemo == null)
+        {
+            await PublishActiveAsync();
+            return;
+        }
+        publishFailureVisible = false; publishRecoveryUrl = null;
+        if (loadingMachineDraft || isAutoSaving) return;
+        var focus = activeTestId;
+        var targets = sheet.Where(id => { var s = SectionView(id); return !s.IsVerified || IsSectionDirty(s); }).ToList();
+        if (targets.Count == 0) targets = sheet; // all published already: re-sign them like the single-test button does
+        // Tests with nothing typed yet stay pending; the rest of the department is published.
+        bool HasValues(int id) => SectionView(id).Results.Any(r => !IsGroupHeaderRow(r) && !IsClinicalCommentRow(r) && !string.IsNullOrWhiteSpace(r.ResultValue));
+        var skipped = targets.Where(id => !HasValues(id)).ToList();
+        targets = targets.Except(skipped).ToList();
+        if (targets.Count == 0)
+        {
+            Fail(I18n.IsBangla ? "পাবলিশের আগে অন্তত একটি টেস্টের ফল লিখুন।" : "Enter the results of at least one test before publishing.");
+            publishFailureVisible = true;
+            return;
+        }
+
+        // Check every test first so nothing is half published because of the last one.
+        foreach (var id in targets)
+        {
+            var s = SectionView(id);
+            if (s.MachineDraft.Runs.Count > 0)
+            {
+                ActivateSection(id);
+                Fail(I18n.IsBangla ? $"{ServiceName(id)}: পাবলিশের আগে মেশিন রান দেখে বেছে নিন।" : $"{ServiceName(id)}: review and choose the machine run before publishing.");
+                publishFailureVisible = true;
+                return;
+            }
+            var diff = LabReportRules.EvaluateDifferentialCount(ServiceName(id), s.Results);
+            if (diff.Applies && !diff.IsHundred)
+            {
+                ActivateSection(id);
+                pendingDiffCheck = diff;
+                showDiffCountWarningModal = true;
+                return;
+            }
+        }
+
+        // One sign-off for the whole page: the pathologist / technologist chosen on screen.
+        var signer = selectedDoctorId;
+        var technologist = checkedByTechnologist;
+        var published = new List<int>();
+        isAutoSaving = true;
+        try
+        {
+            foreach (var id in targets)
+            {
+                ActivateSection(id);
+                selectedDoctorId = signer;
+                if (!string.IsNullOrWhiteSpace(technologist)) checkedByTechnologist = technologist;
+                var error = await PublishActiveQuietAsync();
+                if (error != null)
+                {
+                    var done = published.Count > 0 ? (I18n.IsBangla ? $" ({published.Count}টি টেস্ট পাবলিশ হয়েছে)" : $" ({published.Count} test(s) were published)") : "";
+                    Fail($"{ServiceName(id)}: {error}{done}");
+                    publishFailureVisible = true;
+                    await InvokeAsync(StateHasChanged);
+                    await JS.InvokeVoidAsync("hpm.revealDependency", "publish-error");
+                    return;
+                }
+                published.Add(id);
+            }
+        }
+        finally { isAutoSaving = false; }
+
+        // Reload the department from the database so the page shows exactly what was stored.
+        ClearSheet();
+        await SwitchActiveTest(focus);
+        lastDraftSavedAt = DateTime.Now;
+        printMode = "all";
+        showResultEntryModal = false;
+        showReportPreview = false;
+        var verifiedHere = sheet.Where(IsTestVerified).ToArray();
+        if (verifiedHere.Length > 0)
+        {
+            machinePreviewServiceIds = verifiedHere;
+            showMachineReportPreview = true;
+            var skippedText = skipped.Count == 0 ? ""
+                : I18n.IsBangla ? $" ফল না থাকায় বাকি: {string.Join(", ", skipped.Select(ServiceName))}।" : $" Not published (no results yet): {string.Join(", ", skipped.Select(ServiceName))}.";
+            Success((I18n.IsBangla ? $"{QueueDepartmentName(focus)}-এর {published.Count}টি টেস্ট প্রকাশিত হয়েছে। এখন Print দিন।" : $"{QueueDepartmentName(focus)}: {published.Count} test(s) published. Ready to print.") + skippedText);
+            ShowPublishToast(true);
+        }
+        else
+            { Success(I18n.IsBangla ? "ফল সংরক্ষিত হয়েছে, কিন্তু Dr./Consultant নির্বাচন না থাকায় verify ও সই হয়নি।" : "Results saved. No Dr./Consultant was chosen, so the reports are not verified or signed."); ShowPublishToast(false); }
+        if (initialized)
+        {
+            try { await using var db = await DbFactory.CreateDbContextAsync(); await LoadRecentOrdersAsync(db); }
+            catch (Exception ex) { Logger.LogWarning(ex, "Could not refresh the pathology orders queue after publishing a department."); }
+        }
+    }
+
+    /// <summary>Saves and signs the active test without opening previews; returns an error, or null when done.</summary>
+    private async Task<string?> PublishActiveQuietAsync()
+    {
+        if (selectedMemo == null || activeTestId <= 0) return "No test is open.";
+        var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        var administrator = principal.IsInRole(RoleNames.Administrator);
+        if (!administrator && currentSignerId.HasValue) selectedDoctorId = currentSignerId.Value;
+        var pickSigner = I18n.IsBangla ? "রিপোর্ট প্রকাশের আগে Pathologist নির্বাচন করুন।" : "Select the pathologist before publishing this report.";
+        if (IsPathologyMode && selectedDoctorId == 0)
+            return await SaveUnsignedActiveAsync() ? null : (string.IsNullOrWhiteSpace(message) ? "Could not save the results." : message);
+        if (ActiveTestHasAnalyzerValues || allResults.Any(x => x.SpecimenID != null))
+        {
+            if (!administrator && !currentSignerId.HasValue) return "An authorized doctor or administrator must publish this report.";
+            if (selectedDoctorId == 0) return pickSigner;
+            var saved = ActiveTestHasAnalyzerValues ? await SaveMachineEditsAsync() : await SaveResultsCoreAsync(showSuccess: false);
+            if (!saved) return string.IsNullOrWhiteSpace(message) ? "Could not save the results." : message;
+            try
+            {
+                var uid = int.Parse(principal.FindFirstValue(ClaimTypes.NameIdentifier)!);
+                await new LabReportReleaseService(DbFactory).VerifyAsync(selectedMemo.ID, [activeTestId], selectedDoctorId, uid, administrator);
+                isVerified = true;
+                draftSnapshot = BuildDraftSnapshot();
+                return null;
+            }
+            catch (InvalidOperationException ex) { return ex.Message; }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "Could not publish test {TestId} on bill {BillId}.", activeTestId, selectedMemo.ID);
+                return "Report could not be published. Your result values were preserved; retry or check the server log.";
+            }
+        }
+        if (canVerify)
+        {
+            if (selectedDoctorId == 0) return pickSigner;
+            isVerified = true;
+        }
+        if (!await SaveResultsCoreAsync(showSuccess: false)) return string.IsNullOrWhiteSpace(message) ? "Could not save the results." : message;
+        return null;
+    }
+
+    /// <summary>Saves the active test's results without verifying or signing them.</summary>
+    private async Task<bool> SaveUnsignedActiveAsync()
+    {
+        isVerified = false;
+        var saved = ActiveTestHasAnalyzerValues ? await SaveMachineEditsAsync(forceDraft: true) : await SaveResultsCoreAsync(showSuccess: false, forceDraft: true);
+        if (saved) draftSnapshot = BuildDraftSnapshot();
+        return saved;
+    }
+
+    private async Task PublishActiveAsync()
     {
         publishFailureVisible = false; publishRecoveryUrl = null;
         if (loadingMachineDraft) return;
@@ -3986,6 +4692,26 @@
             {
                 pendingDiffCheck = diffCheck;
                 showDiffCountWarningModal = true;
+                return;
+            }
+        }
+        if (IsPathologyMode && selectedMemo != null && activeTestId > 0)
+        {
+            // Pathology: no Dr./Consultant chosen means the results are saved unsigned (not verified).
+            if (!isAdministrator && currentSignerId.HasValue) selectedDoctorId = currentSignerId.Value;
+            if (selectedDoctorId == 0)
+            {
+                if (!await SaveUnsignedActiveAsync())
+                {
+                    publishFailureVisible = true;
+                    await InvokeAsync(StateHasChanged);
+                    await JS.InvokeVoidAsync("hpm.revealDependency", "publish-error");
+                    return;
+                }
+                lastDraftSavedAt = DateTime.Now;
+                showResultEntryModal = false;
+                Success(I18n.IsBangla ? "ফল সংরক্ষিত হয়েছে, কিন্তু Dr./Consultant নির্বাচন না থাকায় verify ও সই হয়নি।" : "Results saved. No Dr./Consultant was chosen, so the report is not verified or signed.");
+                ShowPublishToast(false);
                 return;
             }
         }
@@ -4036,7 +4762,31 @@
             showMachineReportPreview = true;
         }
         else showReportPreview = true;
-        Success(I18n.IsBangla ? "রিপোর্ট প্রকাশিত হয়েছে। প্রিন্ট করার আগে A4 প্রিভিউ দেখুন।" : "Report published. Review the A4 preview before printing.");
+        if (canVerify)
+            { Success(I18n.IsBangla ? "রিপোর্ট প্রকাশিত হয়েছে। প্রিন্ট করার আগে A4 প্রিভিউ দেখুন।" : "Report published. Review the A4 preview before printing."); ShowPublishToast(true); }
+        else // saved but not signed: say so, so staff do not think the patient already has it
+            Success(I18n.IsBangla ? "ফল সংরক্ষিত হয়েছে, কিন্তু এখনো verify হয়নি। Pathologist বা স্বাক্ষরকারী verify করলে রিপোর্ট রোগীর কাছে যাবে।" : "Results saved, not yet verified. The report reaches the patient once a pathologist or linked signatory verifies it.");
+    }
+
+    // A short pop-up after Publish (2 seconds): published and signed, or saved without a signature.
+    private string? publishToast;
+    private bool publishToastOk;
+    private int publishToastVersion;
+    private void ShowPublishToast(bool signed)
+    {
+        publishToastOk = signed;
+        publishToast = signed
+            ? I18n.T("Successfully published", "সফলভাবে প্রকাশিত হয়েছে")
+            : I18n.T("Saved: not signed (no Dr./Consultant chosen)", "সংরক্ষিত: সই হয়নি (Dr./Consultant বাছা নেই)");
+        var version = ++publishToastVersion;
+        _ = HidePublishToastAsync(version);
+    }
+    private async Task HidePublishToastAsync(int version)
+    {
+        try { await Task.Delay(2000); } catch { return; }
+        if (version != publishToastVersion) return;
+        publishToast = null;
+        try { await InvokeAsync(StateHasChanged); } catch (ObjectDisposedException) { }
     }
 
     private bool showMachineReportPreview;
@@ -4057,8 +4807,8 @@
     {
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
         var administrator = principal.IsInRole(RoleNames.Administrator);
-        var authorized = administrator || (principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue);
-        if (!administrator && currentDoctorProfileId.HasValue) selectedDoctorId = currentDoctorProfileId.Value;
+        var authorized = administrator || currentSignerId.HasValue;
+        if (!administrator && currentSignerId.HasValue) selectedDoctorId = currentSignerId.Value;
         var target = "publish-error";
         string? error = null;
         if (!authorized) error = "An authorized doctor or administrator must publish this report.";
@@ -4094,6 +4844,7 @@
                 machinePreviewServiceIds = [activeTestId];
                 showMachineReportPreview = true;
                 Success(I18n.IsBangla ? "রিপোর্ট প্রকাশিত হয়েছে। এখন Print দিন।" : "Report published. Ready to print.");
+                ShowPublishToast(true);
                 if (initialized)
                 {
                     try { await LoadRecentOrdersAsync(db); }
@@ -4133,8 +4884,10 @@
     }
 
     /// <summary>The signed-in lab technologist is pre-filled only when their name is in the managed list.</summary>
+    // The technologist linked to the signed-in user account comes first; else a name matching the lab user.
     private string DefaultManagedTechnologist =>
-        managedTechnologists.FirstOrDefault(x => string.Equals(x, defaultTechnologist.Trim(), StringComparison.OrdinalIgnoreCase)) ?? "";
+        technologistRecords.FirstOrDefault(x => currentUserId > 0 && x.UserId == currentUserId)?.Name
+        ?? managedTechnologists.FirstOrDefault(x => string.Equals(x, defaultTechnologist.Trim(), StringComparison.OrdinalIgnoreCase)) ?? "";
 
     private void RestoreMachineValue(LabTestResult row)
     {
@@ -4149,8 +4902,8 @@
     {
         if (selectedMemo == null || activeTestId <= 0) return true;
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
-        var canVerifyNow = isAdministrator || (principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue);
-        if (!isAdministrator && currentDoctorProfileId.HasValue) selectedDoctorId = currentDoctorProfileId.Value;
+        var canVerifyNow = isAdministrator || currentSignerId.HasValue;
+        if (!isAdministrator && currentSignerId.HasValue) selectedDoctorId = currentSignerId.Value;
         var userId = CurrentUserId(principal);
         try
         {
@@ -4169,7 +4922,7 @@
                     Fail(I18n.IsBangla ? "এই রিপোর্ট ইতিমধ্যে সত্যায়িত। ড্রাফট করতে Doctor বা Administrator লাগবে।" : "This report is already verified. A doctor or administrator must move it back to draft.");
                     return false;
                 }
-                if (!isAdministrator && stored.Any(x => x.IsVerified && x.ReportedBy != currentDoctorProfileId))
+                if (!isAdministrator && stored.Any(x => x.IsVerified && x.ReportedBy != currentSignerId))
                 {
                     Fail(I18n.IsBangla ? "অন্য ডাক্তারের সত্যায়িত রিপোর্ট বদলাতে Administrator লাগবে।" : "A report verified by another doctor requires an administrator.");
                     return false;
@@ -4219,7 +4972,7 @@
                         Fail(I18n.IsBangla ? "এই রিপোর্ট ইতিমধ্যে সত্যায়িত। মান বদলাতে Doctor বা Administrator লাগবে।" : "This report is already verified. A doctor or administrator must amend its values.");
                         return false;
                     }
-                    if (!isAdministrator && target.ReportedBy != currentDoctorProfileId)
+                    if (!isAdministrator && target.ReportedBy != currentSignerId)
                     {
                         Fail(I18n.IsBangla ? "অন্য ডাক্তারের সত্যায়িত রিপোর্ট বদলাতে Administrator লাগবে।" : "A report verified by another doctor requires an administrator's amendment.");
                         return false;
@@ -4357,7 +5110,7 @@
     {
         if (selectedMemo == null) return;
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
-        var canVerifyNow = isAdministrator || (principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue);
+        var canVerifyNow = isAdministrator || currentSignerId.HasValue;
         if (!canVerifyNow)
         {
             Fail(I18n.IsBangla ? "শুধুমাত্র অনুমোদিত ডাক্তার বা অ্যাডমিন রিপোর্ট সত্যায়ন করতে পারবেন।" : "Only authorized Doctor or Administrator can verify reports.");
@@ -4827,72 +5580,47 @@
         return "";
     }
 
-    private string TechnologistsFilePath => Path.Combine(HostEnv.ContentRootPath, "App_Data", "lab-technologists.json");
-
-    // One list is shared by every open results page, so every change re-reads the file under this lock
-    // and applies only that change: one user's add or delete never wipes out another user's.
-    private static readonly SemaphoreSlim technologistFileLock = new(1, 1);
+    // Manage Technologists: the Lab_Technologist table (shared by every results page).
+    private List<LabTechnologist> technologistRecords = [];
+    private List<(int Id, string Name)> technologistUserOptions = [];
     private string technologistError = "";
+    private int currentUserId;
 
-    private static List<string> NormalizeTechnologists(IEnumerable<string?> names) => names
-        .Where(x => !string.IsNullOrWhiteSpace(x))
-        .Select(x => x!.Trim().Length > 100 ? x.Trim()[..100] : x.Trim())
-        .Distinct(StringComparer.OrdinalIgnoreCase)
-        .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
-        .ToList();
-
-    /// <summary>The saved list; empty when there is no file yet, null when the file exists but cannot be read.</summary>
-    private async Task<List<string>?> ReadTechnologistFileAsync()
+    private void SetTechnologistRecords(List<LabTechnologist> records)
     {
-        if (!File.Exists(TechnologistsFilePath)) return [];
-        try { return NormalizeTechnologists(JsonSerializer.Deserialize<List<string?>>(await File.ReadAllTextAsync(TechnologistsFilePath)) ?? []); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+        technologistRecords = records;
+        managedTechnologists = records.Select(x => x.Name).ToList();
     }
 
     private async Task LoadTechnologistPresetsAsync()
     {
-        await technologistFileLock.WaitAsync();
-        try { managedTechnologists = await ReadTechnologistFileAsync() ?? managedTechnologists; }
-        finally { technologistFileLock.Release(); }
-    }
-
-    /// <summary>Applies one change to the latest saved list. Never overwrites a file it could not read.</summary>
-    private async Task<bool> UpdateTechnologistFileAsync(Action<List<string>> change)
-    {
-        await technologistFileLock.WaitAsync();
         try
         {
-            var latest = await ReadTechnologistFileAsync();
-            if (latest is null)
-            {
-                technologistError = I18n.T("The saved technologist list could not be read, so nothing was changed. Try again.",
-                    "সেভ করা টেকনোলজিস্ট লিস্ট পড়া যায়নি, তাই কিছু বদলানো হয়নি। আবার চেষ্টা করুন।");
-                return false;
-            }
-            change(latest);
-            var updated = NormalizeTechnologists(latest);
-            Directory.CreateDirectory(Path.GetDirectoryName(TechnologistsFilePath)!);
-            var temp = TechnologistsFilePath + ".tmp";
-            await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(updated, new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(temp, TechnologistsFilePath, overwrite: true);
-            managedTechnologists = updated;
-            technologistError = "";
-            return true;
+            await using var db = await DbFactory.CreateDbContextAsync();
+            SetTechnologistRecords(await db.LabTechnologists.AsNoTracking().Where(x => x.Is_Active).OrderBy(x => x.Name).ToListAsync());
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) { Logger.LogWarning(ex, "Could not load the technologist list."); }
+    }
+
+    private async Task LoadTechnologistUserOptionsAsync()
+    {
+        try
         {
-            technologistError = I18n.T("The technologist list could not be saved. Try again.", "টেকনোলজিস্ট লিস্ট সেভ করা যায়নি। আবার চেষ্টা করুন।");
-            return false;
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var users = await db.Users.AsNoTracking().OrderBy(x => x.UserName).ToListAsync();
+            technologistUserOptions = users.Select(x => (x.Id, $"{x.GetEffectiveName()} ({x.UserName})")).ToList();
         }
-        finally { technologistFileLock.Release(); }
+        catch (Exception ex) { Logger.LogWarning(ex, "Could not load users for the technologist list."); }
     }
 
     private async Task OpenTechnologistModal()
     {
+        signoffMenu = null;
         ResetTechnologistForm();
         technologistError = "";
         showTechnologistModal = true;
         await LoadTechnologistPresetsAsync(); // show names other users added since this page opened
+        await LoadTechnologistUserOptionsAsync();
     }
 
     private void CloseTechnologistModal()
@@ -4903,14 +5631,25 @@
 
     private void ResetTechnologistForm()
     {
-        editingTechnologistName = "";
+        editingTechnologistId = 0;
         technologistFormName = "";
+        technologistFormDesignation = "";
+        technologistFormDepartment = "";
+        technologistFormOthers = "";
+        technologistFormSignature = null;
+        technologistFormUserId = 0;
     }
 
-    private void EditTechnologist(string name)
+    private void EditTechnologist(LabTechnologist t)
     {
-        editingTechnologistName = name;
-        technologistFormName = name;
+        editingTechnologistId = t.ID;
+        technologistFormName = t.Name;
+        technologistFormDesignation = t.Designation ?? "";
+        technologistFormDepartment = t.Department ?? "";
+        technologistFormOthers = t.Others ?? "";
+        technologistFormSignature = t.Signature;
+        technologistFormUserId = t.UserId ?? 0;
+        technologistError = "";
     }
 
     private void UseTechnologist(string name)
@@ -4919,37 +5658,96 @@
         CloseTechnologistModal();
     }
 
-    private async Task SaveTechnologistAsync()
+    private string TechnologistUserName(int? userId) =>
+        userId is int id && technologistUserOptions.FirstOrDefault(x => x.Id == id) is { Name: not null } u ? u.Name : "—";
+
+    private async Task OnTechnologistSignatureSelected(InputFileChangeEventArgs e)
     {
-        var name = technologistFormName.Trim();
-        if (name.Length == 0) return;
-        if (name.Length > 100) name = name[..100];
-        var editing = editingTechnologistName;
-
-        var saved = await UpdateTechnologistFileAsync(list =>
+        var file = e.File;
+        if (file == null) return;
+        if (file.Size > LabTechnologistDirectory.MaxSignatureBytes)
         {
-            if (!string.IsNullOrWhiteSpace(editing)) list.RemoveAll(x => string.Equals(x, editing, StringComparison.OrdinalIgnoreCase));
-            if (!list.Contains(name, StringComparer.OrdinalIgnoreCase)) list.Add(name);
-        });
-        if (!saved) return;
-
-        var savedName = managedTechnologists.First(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase));
-        if (string.IsNullOrWhiteSpace(editing))
-            checkedByTechnologist = savedName; // a newly added name is picked for this test
-        else if (string.Equals(checkedByTechnologist, editing, StringComparison.OrdinalIgnoreCase))
-            checkedByTechnologist = savedName; // renaming the picked name keeps it picked; renaming another one leaves this test alone
-        ResetTechnologistForm();
+            technologistError = I18n.T("The signature image is too large (max 500 KB).", "সইয়ের ছবিটা বড় (সর্বোচ্চ ৫০০ KB)।");
+            return;
+        }
+        await using var stream = file.OpenReadStream(maxAllowedSize: LabTechnologistDirectory.MaxSignatureBytes);
+        using var ms = new MemoryStream();
+        await stream.CopyToAsync(ms);
+        technologistFormSignature = ms.ToArray();
+        technologistError = "";
     }
 
-    private async Task DeleteTechnologistAsync(string name)
+    private async Task SaveTechnologistAsync()
+    {
+        var name = LabTechnologistDirectory.Clip(technologistFormName, 100);
+        if (name == null)
+        {
+            technologistError = I18n.T("Enter the technologist's name.", "টেকনোলজিস্টের নাম লিখুন।");
+            return;
+        }
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            if (await db.LabTechnologists.AnyAsync(x => x.Is_Active && x.ID != editingTechnologistId && x.Name == name))
+            {
+                technologistError = I18n.T("A technologist with this name already exists.", "এই নামে একজন টেকনোলজিস্ট আগে থেকেই আছেন।");
+                return;
+            }
+            int? userId = technologistFormUserId > 0 ? technologistFormUserId : null;
+            if (userId.HasValue && await db.LabTechnologists.AnyAsync(x => x.Is_Active && x.ID != editingTechnologistId && x.UserId == userId))
+            {
+                technologistError = I18n.T("This user is already linked to another technologist.", "এই ইউজার আরেকজন টেকনোলজিস্টের সাথে যুক্ত আছেন।");
+                return;
+            }
+            var entity = editingTechnologistId > 0 ? await db.LabTechnologists.FindAsync(editingTechnologistId) : null;
+            var oldName = entity?.Name;
+            if (entity == null)
+            {
+                entity = new LabTechnologist { Is_Active = true };
+                db.LabTechnologists.Add(entity);
+            }
+            entity.Name = name;
+            entity.Designation = LabTechnologistDirectory.Clip(technologistFormDesignation, 100);
+            entity.Department = LabTechnologistDirectory.Clip(technologistFormDepartment, 100);
+            entity.Others = LabTechnologistDirectory.Clip(technologistFormOthers, 200);
+            entity.Signature = technologistFormSignature is { Length: > 0 } ? technologistFormSignature : null;
+            entity.UserId = userId;
+            await db.SaveChangesAsync();
+
+            await LoadTechnologistPresetsAsync();
+            if (oldName == null)
+                checkedByTechnologist = name; // a newly added name is picked for this test
+            else if (string.Equals(checkedByTechnologist, oldName, StringComparison.OrdinalIgnoreCase))
+                checkedByTechnologist = name; // renaming the picked name keeps it picked; renaming another one leaves this test alone
+            technologistError = "";
+            ResetTechnologistForm();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not save technologist {Name}.", name);
+            technologistError = I18n.T("The technologist could not be saved. Try again.", "টেকনোলজিস্ট সেভ করা যায়নি। আবার চেষ্টা করুন।");
+        }
+    }
+
+    private async Task DeleteTechnologistAsync(LabTechnologist t)
     {
         if (!await JS.InvokeAsync<bool>("hpm.confirm", I18n.IsBangla
-                ? $"\"{name}\" নামটা লিস্ট থেকে মুছবেন? আগে সেভ করা রিপোর্ট বদলাবে না।"
-                : $"Remove \"{name}\" from the list? Reports already saved with it will not change."))
+                ? $"\"{t.Name}\" নামটা লিস্ট থেকে মুছবেন? আগে সেভ করা রিপোর্ট বদলাবে না।"
+                : $"Remove \"{t.Name}\" from the list? Reports already saved with it will not change."))
             return;
-        // The test open now keeps its name (still shown in the list for this report); nothing saved changes.
-        await UpdateTechnologistFileAsync(list => list.RemoveAll(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase)));
-        if (string.Equals(editingTechnologistName, name, StringComparison.OrdinalIgnoreCase)) ResetTechnologistForm();
+        try
+        {
+            // Kept, only hidden: old reports still print this technologist's details and signature.
+            await using var db = await DbFactory.CreateDbContextAsync();
+            if (await db.LabTechnologists.FindAsync(t.ID) is { } entity) { entity.Is_Active = false; entity.UserId = null; await db.SaveChangesAsync(); }
+            await LoadTechnologistPresetsAsync();
+            if (editingTechnologistId == t.ID) ResetTechnologistForm();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not remove technologist {Id}.", t.ID);
+            technologistError = I18n.T("The technologist could not be removed. Try again.", "টেকনোলজিস্ট মোছা যায়নি। আবার চেষ্টা করুন।");
+        }
     }
 
     private string AnalyzerNotesFilePath => Path.Combine(HostEnv.ContentRootPath, "App_Data", "analyzer-method-notes.json");
@@ -4995,10 +5793,12 @@
         if (string.IsNullOrWhiteSpace(selectedNotePresetId))
         {
             analyzerMethodNote = "";
+            SyncSheetMethodNote();
             return;
         }
         var match = analyzerNotePresets.FirstOrDefault(x => x.Id == selectedNotePresetId);
         if (match != null) analyzerMethodNote = match.NoteText;
+        SyncSheetMethodNote();
     }
 
     private bool methodNoteMenuOpen;
@@ -5016,6 +5816,32 @@
         selectedNotePresetId = p?.Id ?? "";
         analyzerMethodNote = p?.NoteText ?? "";
         methodNoteMenuOpen = false;
+        SyncSheetMethodNote();
+    }
+
+    // Sign-off pickers (technologist / Dr.-Consultant): styled lists instead of the browser's own drop-down.
+    private string? signoffMenu;
+    private void ToggleSignoffMenu(string menu)
+    {
+        methodNoteMenuOpen = false;
+        signoffMenu = signoffMenu == menu ? null : menu;
+    }
+    private void PickTechnologist(string name) { checkedByTechnologist = name; signoffMenu = null; }
+    private void PickSigner(int id) { selectedDoctorId = id; signoffMenu = null; }
+    private void OnSignoffMenuKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") signoffMenu = null;
+    }
+    private string? SelectedSignerLabel
+    {
+        get
+        {
+            if (selectedDoctorId < 0 && labConsultants.FirstOrDefault(x => x.ID == -selectedDoctorId) is { } lc)
+                return string.IsNullOrWhiteSpace(lc.Degree) ? lc.Name : $"{lc.Name} ({lc.Degree})";
+            if (selectedDoctorId > 0 && doctors.FirstOrDefault(x => x.ID == selectedDoctorId) is { } d)
+                return $"{d.Title} {d.Name}".Trim() + (string.IsNullOrWhiteSpace(d.Degree) ? "" : $" ({d.Degree})");
+            return null;
+        }
     }
 
     private void OnMethodNoteKeyDown(KeyboardEventArgs e)
@@ -5048,6 +5874,7 @@
         selectedNotePresetId = p.Id;
         analyzerMethodNote = p.NoteText;
         showAnalyzerNoteModal = false;
+        SyncSheetMethodNote();
     }
 
     private async Task SaveAnalyzerNotePresetAsync()
@@ -5068,6 +5895,7 @@
             analyzerNotePresets.Add(created);
             selectedNotePresetId = created.Id;
             analyzerMethodNote = created.NoteText;
+            SyncSheetMethodNote();
         }
         await PersistAnalyzerNotePresetsAsync();
         ResetAnalyzerNoteForm();

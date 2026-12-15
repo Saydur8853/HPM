@@ -13,6 +13,8 @@ public static class RoleNames
     public const string Nurse = "Nurse";
     public const string Doctor = "Doctor";
     public const string LabTechnician = "Lab Technician";
+    /// <summary>Same access as Lab Technician everywhere (separate title for biochemists).</summary>
+    public const string Biochemist = "Biochemist";
     public const string PharmacyOperator = "Pharmacy Operator";
     public const string BloodBankOperator = "Blood Bank Operator";
     public const string Patient = "Patient";
@@ -35,6 +37,7 @@ public static class RoleNames
         Nurse,
         Doctor,
         LabTechnician,
+        Biochemist,
         PharmacyOperator,
         BloodBankOperator,
         Patient,

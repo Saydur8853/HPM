@@ -210,6 +210,34 @@ public sealed class LabSpecimenWorkflowTests
         await using (var db = f.CreateDbContext()) await LabReportReleaseService.ValidateAsync(db, 5201, [41, 42], true);
     }
 
+    [Fact]
+    public async Task Lab_staff_verify_only_as_their_own_linked_signatory()
+    {
+        var f = await SeedAsync(); var s = new LabSpecimenService(f); var release = new LabReportReleaseService(f);
+        var tube = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await s.TransitionAsync(tube, "Collect", 7); await s.TransitionAsync(tube, "Receive", 8);
+        await ImportAsync(f, tube, "ALT", "25");
+        await using (var db = f.CreateDbContext())
+        {
+            db.LabConsultants.Add(new LabConsultant { ID = 31, Name = "Biochemist One", Is_Active = true });
+            db.LabConsultants.Add(new LabConsultant { ID = 32, Name = "Someone Else", Is_Active = true });
+            db.Users.Add(new HPM.Web.Security.AppUser { Id = 70, UserName = "bio", LabConsultantID = 31 });
+            db.Users.Add(new HPM.Web.Security.AppUser { Id = 71, UserName = "tech" });
+            await db.SaveChangesAsync();
+        }
+        // No linked signatory, or someone else's signatory: refused.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => release.VerifyAsync(5201, [41], -31, 71, false));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => release.VerifyAsync(5201, [41], -32, 70, false));
+        await using (var db = f.CreateDbContext()) Assert.False((await db.LabTestResults.SingleAsync(x => x.ServiceID == 41)).IsVerified);
+        // Own linked signatory: verified and signed as that consultant.
+        await release.VerifyAsync(5201, [41], -31, 70, false);
+        await using (var check = f.CreateDbContext())
+        {
+            var row = await check.LabTestResults.SingleAsync(x => x.ServiceID == 41);
+            Assert.True(row.IsVerified); Assert.Equal(-31, row.ReportedBy);
+        }
+    }
+
     [Theory]
     [InlineData("2612080001", true)] [InlineData("100000000001", true)] [InlineData("100000000001\n", false)]
     [InlineData("010000000001", false)] [InlineData("261208001", false)] [InlineData("P000125", false)] [InlineData("SMP-5201-41", false)]

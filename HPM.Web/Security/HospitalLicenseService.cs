@@ -142,6 +142,7 @@ public sealed class HospitalLicenseService(IDbContextFactory<HpmDbContext> dbFac
         RoleNames.Doctor => enabled.Overlaps([LicensedModules.Doctor, LicensedModules.Diagnostics, LicensedModules.Ipd, LicensedModules.Ot, LicensedModules.BloodBank]),
         RoleNames.Nurse => enabled.Overlaps([LicensedModules.Nursing, LicensedModules.Doctor, LicensedModules.BloodBank]),
         RoleNames.LabTechnician => enabled.Overlaps([LicensedModules.Diagnostics, LicensedModules.BloodBank]),
+        RoleNames.Biochemist => enabled.Contains(LicensedModules.Diagnostics),
         RoleNames.PharmacyOperator => enabled.Contains(LicensedModules.Pharmacy),
         RoleNames.BloodBankOperator => enabled.Contains(LicensedModules.BloodBank),
         RoleNames.IPDOperator => enabled.Contains(LicensedModules.Ipd),

@@ -1327,6 +1327,10 @@ namespace HPM.Web.Data.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<decimal?>("BillDiscountPercent")
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("Bill_Discount_Percent");
+
                     b.Property<decimal>("Discount")
                         .HasColumnType("numeric(18,2)");
 
@@ -1795,6 +1799,32 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Central_Cash_Collection", (string)null);
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.DoctorCategory", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit")
+                        .HasColumnName("Is_Active");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int")
+                        .HasColumnName("Sort_Order");
+
+                    b.HasKey("ID");
+
+                    b.ToTable("Doctor_Category");
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.Department", b =>
                 {
                     b.Property<int>("ID")
@@ -2154,8 +2184,8 @@ namespace HPM.Web.Data.Migrations
 
                     b.Property<string>("Attachment")
                         .ValueGeneratedOnAdd()
-                        .HasMaxLength(10)
-                        .HasColumnType("nvarchar(10)")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)")
                         .HasDefaultValue("Temporary");
 
                     b.Property<decimal?>("Balance")
@@ -3943,6 +3973,46 @@ namespace HPM.Web.Data.Migrations
                     b.HasKey("ID");
 
                     b.ToTable("Lab_Consultent");
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.LabTechnologist", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<string>("Department")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Designation")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<bool>("Is_Active")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Others")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<byte[]>("Signature")
+                        .HasColumnType("varbinary(max)");
+
+                    b.Property<int?>("UserId")
+                        .HasColumnType("int")
+                        .HasColumnName("User_ID");
+
+                    b.HasKey("ID");
+
+                    b.ToTable("Lab_Technologist");
                 });
 
             modelBuilder.Entity("HPM.Web.Data.Entities.LabSampleCollection", b =>
@@ -6997,6 +7067,10 @@ namespace HPM.Web.Data.Migrations
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
+
+                    b.Property<int?>("LabConsultantID")
+                        .HasColumnType("int")
+                        .HasColumnName("Lab_Consultant_ID");
 
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("bit");
