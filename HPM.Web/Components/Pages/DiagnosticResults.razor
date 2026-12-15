@@ -3007,7 +3007,6 @@
             sheetSections[activeTestId] = CaptureActiveSection();
     }
 
-    /// <summary>Makes another test of the sheet the active one without touching the database.</summary>
     // Department sheet: scroll to one test's part of the page and start typing there.
     private async Task JumpToSectionAsync(int testId)
     {
@@ -3016,6 +3015,7 @@
         await JS.InvokeVoidAsync("hpm.scrollToSection", $"sheet-sec-{testId}");
     }
 
+    /// <summary>Makes another test of the sheet the active one without touching the database.</summary>
     private void ActivateSection(int testId)
     {
         if (testId == activeTestId || !sheetSections.TryGetValue(testId, out var s)) return;
@@ -3121,13 +3121,27 @@
         && (!canVerify || x.ReportedBy != currentSignerId));
 
     // A department tab opens that department's first unpublished test (or its first test when all are done).
-    private Task OpenDepartmentTabAsync(string department)
+    // With no unsaved edits in that department it is read again from the database, so machine results
+    // that arrived while the page was open show up (the sheet otherwise keeps what it loaded first).
+    private async Task OpenDepartmentTabAsync(string department)
     {
+        if (loadingMachineDraft) return;
         var tests = DepartmentScopedOrderItems
             .Where(x => string.Equals(QueueDepartmentName(x.TestID), department, StringComparison.OrdinalIgnoreCase))
-            .Select(x => x.TestID).ToList();
-        if (tests.Count == 0 || tests.Contains(activeTestId)) return Task.CompletedTask;
-        return OpenTestAsync(tests.FirstOrDefault(id => !IsTestVerified(id), tests[0]));
+            .Select(x => x.TestID).Distinct().ToList();
+        if (tests.Count == 0) return;
+        var target = tests.Contains(activeTestId) ? activeTestId : tests.FirstOrDefault(id => !IsTestVerified(id), tests[0]);
+        StashActiveSection();
+        var hasEdits = tests.Any(id => sheetSections.TryGetValue(id, out var s) && IsSectionDirty(s))
+                       || (tests.Contains(activeTestId) && ActiveTestHasUnsavedChanges);
+        if (hasEdits || selectedMemo == null || sheetMemoId != selectedMemo.ID)
+        {
+            if (target != activeTestId) await OpenTestAsync(target);
+            return;
+        }
+        foreach (var id in tests) sheetSections.Remove(id);
+        await SwitchActiveTest(target);
+        showResultEntryModal = true;
     }
 
     private async Task OpenTestAsync(int testId)
