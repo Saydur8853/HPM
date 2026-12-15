@@ -61,7 +61,7 @@ public partial class BulkUploadWidget
                 new("Name", true, "Doctor's full name (max 100)", "Abdul Karim"),
                 new("Title", false, "Prefix, e.g. Dr., Prof. Dr. (max 50)", "Dr."),
                 new("Degree", false, "Degrees (max 150)", "MBBS, FCPS (Medicine)"),
-                new("Department", false, "Must match an existing clinical department name", "Medicine"),
+                new("Department", false, "Clinical department name; a new name creates that department on import", "Medicine"),
                 new("Contact", false, "Phone (max 50)", "01711000000"),
                 new("Email", false, "Email (max 50)", "doctor@example.com"),
                 new("Room", false, "Chamber/room no. (max 10)", "204"),
@@ -766,6 +766,16 @@ public partial class BulkUploadWidget
     {
         var departments = (await db.Departments.AsNoTracking().ToListAsync())
             .GroupBy(x => x.Name.Trim(), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().ID, StringComparer.OrdinalIgnoreCase);
+        // A department named in the file but missing here is created (on import), so each doctor lands in their own department.
+        var missingDepartments = rows.Select(r => r.Get("Department")).Where(x => x.Length > 0 && !departments.ContainsKey(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (commit && missingDepartments.Count > 0)
+        {
+            var created = missingDepartments.Select(x => new Department { Name = x.Length > 100 ? x[..100] : x, IsActive = true }).ToList();
+            db.Departments.AddRange(created);
+            await db.SaveChangesAsync();
+            foreach (var d in created) departments[d.Name.Trim()] = d.ID;
+        }
         var existing = (await db.Doctors.ToListAsync())
             .Where(x => !string.IsNullOrWhiteSpace(x.Name))
             .GroupBy(x => x.Name!.Trim(), StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
@@ -784,11 +794,7 @@ public partial class BulkUploadWidget
             if (deptName.Length > 0)
             {
                 if (departments.TryGetValue(deptName, out var id)) deptId = id;
-                else
-                {
-                    r.Error(L($"Department '{deptName}' পাওয়া যায়নি", $"Department '{deptName}' not found"));
-                    r.FixableLookups.Add(("Department", deptName, departments.Keys.OrderBy(x => x).ToList()));
-                }
+                else r.Messages.Add(L($"নতুন Department '{deptName}' তৈরি হবে", $"New department '{deptName}' will be created"));
             }
 
             existing.TryGetValue(name, out var doctor);
