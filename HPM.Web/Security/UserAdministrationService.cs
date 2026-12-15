@@ -49,7 +49,7 @@ public sealed class UserAdministrationService(IServiceScopeFactory scopeFactory)
                     var users = services.GetRequiredService<UserManager<AppUser>>();
                     var doctorProfileId = await ValidateDoctorProfileAsync(db, command);
                     var labConsultantId = await ValidateLabConsultantAsync(db, command);
-                    var labDepartments = IsLabStaff(command) ? LabDepartments.Format(command.LabDepartments) : null;
+                    var labDepartments = LabDepartments.Format(command.LabDepartments);
                     var user = new AppUser
                     {
                         UserName = command.UserName.Trim(), Email = command.Email?.Trim(), DisplayName = command.DisplayName.Trim(),
@@ -87,7 +87,7 @@ public sealed class UserAdministrationService(IServiceScopeFactory scopeFactory)
                     var users = services.GetRequiredService<UserManager<AppUser>>();
                     var doctorProfileId = await ValidateDoctorProfileAsync(db, command);
                     var labConsultantId = await ValidateLabConsultantAsync(db, command);
-                    var labDepartments = IsLabStaff(command) ? LabDepartments.Format(command.LabDepartments) : null;
+                    var labDepartments = LabDepartments.Format(command.LabDepartments);
                     var user = await users.FindByIdAsync(command.ID.ToString()) ?? throw new InvalidOperationException("User account was not found.");
                     user.DisplayName = command.DisplayName.Trim();
                     user.Email = command.Email?.Trim();
