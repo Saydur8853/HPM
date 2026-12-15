@@ -240,6 +240,13 @@ await using (var scope = app.Services.CreateAsyncScope())
         // Each schema step runs on its own, so one failure is logged as an error instead of silently skipping the rest.
         try { await db.Database.ExecuteSqlRawAsync(StartupSchema.Sql); }
         catch (Exception ex) { Log.Error(ex, "Startup schema update (patients, store, pharmacy) failed: {Message}", ex.Message); }
+        try
+        {
+            db.Database.SetCommandTimeout(TimeSpan.FromMinutes(5));
+            await db.Database.ExecuteSqlRawAsync(StartupSchema.PerformanceIndexesSql);
+        }
+        catch (Exception ex) { Log.Error(ex, "Startup performance indexes failed: {Message}", ex.Message); }
+        finally { db.Database.SetCommandTimeout(30); }
         try { await AccountingSetup.EnsureAsync(db); }
         catch (Exception ex) { Log.Error(ex, "Startup accounting setup failed: {Message}", ex.Message); }
         // Role Permissions screen: load the administrator's page-access overrides into memory.

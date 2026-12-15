@@ -1882,6 +1882,18 @@
     private string technologistFormName = "";
 
     private List<Service> services = [];
+    // ID lookup over the ~7k services, rebuilt whenever the list is reloaded (names are read many times per render).
+    private List<Service>? serviceIndexSource;
+    private Dictionary<int, Service> serviceIndex = [];
+    private Service? FindService(int id)
+    {
+        if (!ReferenceEquals(serviceIndexSource, services))
+        {
+            serviceIndex = services.GroupBy(x => x.ID).ToDictionary(g => g.Key, g => g.First());
+            serviceIndexSource = services;
+        }
+        return serviceIndex.TryGetValue(id, out var service) ? service : null;
+    }
     private Dictionary<int, ServiceCategory> categories = [];
     private Dictionary<int, string> reportDepartments = [];
     private List<DoctorsProfile> doctors = [];
@@ -2164,23 +2176,6 @@
         else
             queueDateFilter = null;
 
-        await using var db = await DbFactory.CreateDbContextAsync();
-        await LoadRecentOrdersAsync(db);
-    }
-
-    private async Task OnQueueDateRangeChangedAsync(ChangeEventArgs e, bool isFrom)
-    {
-        var value = DateTime.TryParse(e.Value?.ToString(), out var parsed) ? parsed.Date : (DateTime?)null;
-        if (isFrom) queueDateFrom = value;
-        else queueDateTo = value;
-
-        if (queueDateFrom.HasValue && queueDateTo.HasValue && queueDateFrom > queueDateTo)
-        {
-            if (isFrom) queueDateTo = queueDateFrom;
-            else queueDateFrom = queueDateTo;
-        }
-
-        queueDatePreset = "custom";
         await using var db = await DbFactory.CreateDbContextAsync();
         await LoadRecentOrdersAsync(db);
     }
@@ -2684,50 +2679,6 @@
         finally { preferredTestId = null; }
     }
 
-    /// <summary>Publish this test, then open the department's next unfinished test: on this bill first, else the next bill.</summary>
-    private async Task PublishAndNextAsync()
-    {
-        if (selectedMemo is null || activeTestId <= 0 || loadingMachineDraft) return;
-        var memoId = selectedMemo.ID;
-        var publishedTestId = activeTestId;
-        var department = EffectiveRailDepartment;
-        railDepartment = department;
-        var listBefore = RailOrders("pending").Select(o => o.ID).ToList();
-
-        await PublishAsync();
-        if (publishFailureVisible || showDiffCountWarningModal || messageClass != "success") return;
-
-        // Published: skip the A4 preview here (print later from the Published list) and keep working.
-        showReportPreview = false;
-        showMachineReportPreview = false;
-        await using (var db = await DbFactory.CreateDbContextAsync()) await LoadRecentOrdersAsync(db);
-
-        var nextTest = orderItems.Select(x => x.TestID)
-            .FirstOrDefault(tid => tid != publishedTestId
-                                   && string.Equals(QueueDepartmentName(tid), department, StringComparison.OrdinalIgnoreCase)
-                                   && !IsTestVerified(tid));
-        if (nextTest > 0)
-        {
-            await SwitchActiveTest(nextTest);
-            showResultEntryModal = true;
-            Success(I18n.IsBangla ? $"পাবলিশ হয়েছে। একই বিলের পরের টেস্ট: {ServiceName(nextTest)}" : $"Published. Next test on this bill: {ServiceName(nextTest)}");
-            return;
-        }
-
-        var pending = RailOrders("pending").Where(o => o.ID != memoId).ToList();
-        var position = listBefore.IndexOf(memoId);
-        var next = pending.FirstOrDefault(o => listBefore.IndexOf(o.ID) > position) ?? pending.FirstOrDefault();
-        if (next is null)
-        {
-            showResultEntryModal = true;
-            Success(I18n.IsBangla ? $"পাবলিশ হয়েছে। {department} ডিপার্টমেন্টে আর কোনো পেন্ডিং বিল নেই।" : $"Published. No more pending bills in {department}.");
-            return;
-        }
-        await OpenBillForDepartmentAsync(next.ID);
-        if (selectedMemo?.ID == next.ID)
-            Success(I18n.IsBangla ? $"পাবলিশ হয়েছে। পরের বিল খোলা হয়েছে: B{next.ID:D8} — {next.PatientName}" : $"Published. Opened next bill B{next.ID:D8} — {next.PatientName}");
-    }
-
     private IEnumerable<string> QueueDepartmentOptions => reportDepartments.Values
         .Concat(recentOrderDtos.SelectMany(x => x.Departments))
         .Where(x => !string.IsNullOrWhiteSpace(x))
@@ -2738,7 +2689,7 @@
     {
         if (reportDepartments.TryGetValue(serviceId, out var department) && !string.IsNullOrWhiteSpace(department))
             return department;
-        var service = services.FirstOrDefault(x => x.ID == serviceId);
+        var service = FindService(serviceId);
         return service?.CategoryID is int categoryId && categories.TryGetValue(categoryId, out var category)
             ? category.Name
             : I18n.T("Unassigned");
@@ -2806,11 +2757,6 @@
 
         await SwitchActiveTest(testId);
         showResultEntryModal = true;
-    }
-
-    private void SelectSpecimen(string spec)
-    {
-        currentSampleType = spec;
     }
 
     private async Task SwitchPatientMemo(long id)
@@ -4355,20 +4301,6 @@
         public string Target { get; } = target;
     }
 
-    private async Task SaveAndNextTestAsync()
-    {
-        if (!await SaveResultsCoreAsync()) return;
-        var currentIndex = orderItems.FindIndex(x => x.TestID == activeTestId);
-        if (currentIndex >= 0 && currentIndex < orderItems.Count - 1)
-        {
-            await SwitchActiveTest(orderItems[currentIndex + 1].TestID);
-        }
-        else
-        {
-            Success(I18n.IsBangla ? "সকল টেস্টের ফলাফল সংরক্ষণ সম্পন্ন হয়েছে।" : "All ordered tests have been saved.");
-        }
-    }
-
     private async Task VerifyAllTestsAsync()
     {
         if (selectedMemo == null) return;
@@ -4452,33 +4384,6 @@
         {
             Fail($"Unlock failed: {ex.Message}");
         }
-    }
-
-    private async Task CopySummaryAsync()
-    {
-        if (selectedMemo == null) return;
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"--- {Branding.HospitalName} ---");
-        sb.AppendLine($"{(IsSpecialMode ? "SPECIAL INVESTIGATION REPORT" : IsImagingMode ? "RADIOLOGY REPORT" : "DIAGNOSTIC LAB REPORT")}");
-        sb.AppendLine($"Patient: {selectedMemo.PatientName} (PID: {selectedMemo.PatientID ?? "Walk-in"}) | {selectedMemo.Age} / {selectedMemo.Sex}");
-        sb.AppendLine($"Bill No: B{selectedMemo.ID:D8} | Date: {selectedMemo.TransDate:dd/MM/yyyy}");
-        sb.AppendLine($"Test: {ServiceName(activeTestId)}");
-        sb.AppendLine("--------------------------------");
-        foreach (var r in currentTestResults.Where(x => !string.IsNullOrWhiteSpace(x.ParameterName)))
-        {
-            if (IsGroupHeaderRow(r))
-            {
-                sb.AppendLine($"\n[{r.ParameterName}]");
-            }
-            else
-            {
-                sb.AppendLine($"{r.ParameterName}: {r.ResultValue} {r.Unit} (Ref: {r.ReferenceRange})");
-            }
-        }
-        sb.AppendLine("--------------------------------");
-        sb.AppendLine($"Reported by: {GetConsultantDoctorTitleAndName()}");
-        await JS.InvokeVoidAsync("navigator.clipboard.writeText", sb.ToString());
-        Success(I18n.IsBangla ? "রিপোর্ট সামারি ক্লিপবোর্ডে কপি করা হয়েছে।" : "Report summary copied to clipboard.");
     }
 
     private async Task SelectOrder(long id)
@@ -4572,11 +4477,11 @@
         message = "";
     }
 
-    private string ServiceName(int id) => services.FirstOrDefault(x => x.ID == id)?.Name ?? $"Study #{id}";
+    private string ServiceName(int id) => FindService(id)?.Name ?? $"Study #{id}";
     
     private bool IsRouteService(int id)
     {
-        var service = services.FirstOrDefault(x => x.ID == id);
+        var service = FindService(id);
         if (service is null) return false;
         var category = service.CategoryID.HasValue ? categories.GetValueOrDefault(service.CategoryID.Value) : null;
         if (IsSpecialMode) return DiagnosticTestRouting.IsProcedure(service, category);
@@ -4631,12 +4536,6 @@
         return $"{addr}, {city}";
     }
 
-    private string GetReportCategoryTitle()
-    {
-        var targetId = printMode == "all" && orderItems.Count > 0 ? orderItems[0].TestID : activeTestId;
-        return GetReportCategoryTitleForTest(targetId);
-    }
-
     private List<(string CategoryTitle, List<int> TestIds)> GetReportCategoryGroups()
     {
         var ids = GetTestsToDisplay();
@@ -4660,7 +4559,7 @@
 
     private string GetReportCategoryTitleForTest(int targetId)
     {
-        var svc = services.FirstOrDefault(x => x.ID == targetId);
+        var svc = FindService(targetId);
         var cat = svc?.CategoryID != null ? categories.GetValueOrDefault(svc.CategoryID.Value) : null;
 
         if (cat != null && !string.IsNullOrWhiteSpace(cat.Name))
@@ -4704,31 +4603,6 @@
         if (pName.Contains("BIOPSY") || pName.Contains("FNAC") || pName.Contains("HISTOPATHOLOGY") || pName.Contains("CYTOLOGY"))
             return "HISTOPATHOLOGY & CYTOLOGY REPORT";
         return IsSpecialMode ? "SPECIAL INVESTIGATION REPORT" : "LABORATORY INVESTIGATION REPORT";
-    }
-
-    private string GetReportTestsTitle()
-    {
-        if (printMode == "all")
-        {
-            return string.Join(", ", orderItems.Select(x => ServiceName(x.TestID)));
-        }
-        return ServiceName(activeTestId);
-    }
-
-    private string GetExpectedDeliveryDate()
-    {
-        if (selectedMemo == null) return DateTime.Today.ToString("dd/MM/yy");
-        var displayedIds = GetTestsToDisplay();
-        var maxTatHours = services
-            .Where(s => displayedIds.Contains(s.ID) && s.DeliveryHours.HasValue && s.DeliveryHours.Value > 0)
-            .Select(s => s.DeliveryHours!.Value)
-            .DefaultIfEmpty(0)
-            .Max();
-        if (maxTatHours > 0)
-        {
-            return selectedMemo.TransDate.AddHours(maxTatHours).ToString("dd/MM/yy hh:mm tt");
-        }
-        return selectedMemo.TransDate.ToString("dd/MM/yy");
     }
 
     private string GetSampleCollectionTime()
@@ -5008,18 +4882,6 @@
         var dir = Path.GetDirectoryName(AnalyzerNotesFilePath);
         if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
         await File.WriteAllTextAsync(AnalyzerNotesFilePath, JsonSerializer.Serialize(analyzerNotePresets, new JsonSerializerOptions { WriteIndented = true }));
-    }
-
-    private void OnAnalyzerPresetSelected(ChangeEventArgs e)
-    {
-        selectedNotePresetId = e.Value?.ToString() ?? "";
-        if (string.IsNullOrWhiteSpace(selectedNotePresetId))
-        {
-            analyzerMethodNote = "";
-            return;
-        }
-        var match = analyzerNotePresets.FirstOrDefault(x => x.Id == selectedNotePresetId);
-        if (match != null) analyzerMethodNote = match.NoteText;
     }
 
     private bool methodNoteMenuOpen;
