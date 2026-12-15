@@ -2270,9 +2270,48 @@ window.hpmLabScanner = (function () {
         return el instanceof HTMLInputElement && !!TEXT_TYPES[(el.type || 'text').toLowerCase()];
     }
 
+    // The server's reply to a sent text arrives ~200 ms later. If the person kept typing meanwhile,
+    // Blazor would write that older text back into the box and the newest letters would vanish.
+    // While the box has focus, ignore a write that only repeats text we sent earlier but have
+    // typed past. Any other value from the server (cleared box, formatted text) still applies.
+    var NATIVE_VALUE = new Map([
+        [HTMLInputElement.prototype, Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')],
+        [HTMLTextAreaElement.prototype, Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')]
+    ]);
+
+    var ECHO_WINDOW_MS = 2000;
+    function wasJustSent(el, text) {
+        var now = Date.now();
+        return el.__hpmSent.some(function (s) { return s.text === text && now - s.at < ECHO_WINDOW_MS; });
+    }
+
+    function guardStaleEchoes(el) {
+        if (el.__hpmSent) return;
+        var native = NATIVE_VALUE.get(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype);
+        if (!native || !native.get || !native.set) return;
+        el.__hpmSent = [];
+        Object.defineProperty(el, 'value', {
+            configurable: true,
+            get: function () { return native.get.call(el); },
+            set: function (v) {
+                var next = v == null ? '' : String(v);
+                var current = native.get.call(el);
+                if (next !== current && document.activeElement === el && wasJustSent(el, next)) return;
+                native.set.call(el, v);
+            }
+        });
+        el.addEventListener('blur', function () { el.__hpmSent = []; });
+    }
+
     function send(el) {
         clearTimeout(pending.get(el));
         pending.delete(el);
+        guardStaleEchoes(el);
+        if (el.__hpmSent) {
+            var now = Date.now();
+            el.__hpmSent = el.__hpmSent.filter(function (s) { return now - s.at < ECHO_WINDOW_MS; });
+            el.__hpmSent.push({ text: el.value, at: now });
+        }
         var replay = new Event('input', { bubbles: true });
         replay.hpmReplay = true;
         el.dispatchEvent(replay);
