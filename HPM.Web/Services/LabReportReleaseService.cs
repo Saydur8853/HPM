@@ -17,6 +17,46 @@ public static class LabReportRules
             || string.Equals(name.Trim(), "Comment", StringComparison.OrdinalIgnoreCase)
             || string.Equals(name.Trim(), "Comments", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// "H" above / "L" below the reference value, "N" inside it, null when it cannot be told safely
+    /// (text result, no range, or several unlabelled limits such as age bands). For "Male: .. Female: .."
+    /// ranges the part for the patient's sex is used.
+    /// </summary>
+    public static string? HighLowMark(string? value, string? range, string? sex)
+    {
+        if (string.IsNullOrWhiteSpace(value) || string.IsNullOrWhiteSpace(range)) return null;
+        var v = value.Trim().TrimStart('<', '>', '=', ' ');
+        if (!double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)) return null;
+
+        var text = range.Replace('–', '-').Replace('—', '-').Replace('≤', '<').Replace('≥', '>');
+        var male = System.Text.RegularExpressions.Regex.Match(text, @"(?i)\b(?:male|men)\b\s*:?\s*(?<r>.*?)(?=\b(?:female|women)\b|$)", System.Text.RegularExpressions.RegexOptions.Singleline);
+        var female = System.Text.RegularExpressions.Regex.Match(text, @"(?i)\b(?:female|women)\b\s*:?\s*(?<r>.*?)(?=\b(?:male|men)\b|$)", System.Text.RegularExpressions.RegexOptions.Singleline);
+        if (male.Success && female.Success)
+        {
+            var isFemale = (sex ?? "").Trim().StartsWith("F", StringComparison.OrdinalIgnoreCase);
+            var isMale = (sex ?? "").Trim().StartsWith("M", StringComparison.OrdinalIgnoreCase);
+            if (!isFemale && !isMale) return null;
+            text = (isFemale ? female : male).Groups["r"].Value;
+        }
+
+        var limits = System.Text.RegularExpressions.Regex.Matches(text,
+            @"(?<lo>\d+(?:\.\d+)?)\s*(?:-|to)\s*(?<hi>\d+(?:\.\d+)?)|(?<op><=?|>=?|up\s*to)\s*(?<x>\d+(?:\.\d+)?)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (limits.Count != 1) return null;
+        var m = limits[0];
+        static double D(string x) => double.Parse(x, CultureInfo.InvariantCulture);
+        if (m.Groups["lo"].Success)
+        {
+            var lo = D(m.Groups["lo"].Value); var hi = D(m.Groups["hi"].Value);
+            if (lo > hi) return null;
+            return number < lo ? "L" : number > hi ? "H" : "N";
+        }
+        var limit = D(m.Groups["x"].Value);
+        var op = m.Groups["op"].Value.ToLowerInvariant();
+        if (op.StartsWith('<') || op.StartsWith("up")) return number > limit || (op == "<" && number == limit) ? "H" : "N";
+        return number < limit || (op == ">" && number == limit) ? "L" : "N";
+    }
+
     public static DateTime? SampleTime(IEnumerable<LabSpecimen> specimens, IEnumerable<LabSampleCollection> samples, bool received) =>
         specimens.Min(x => received ? x.ReceivedAt : x.CollectedAt)
         ?? samples.Min(x => received ? x.ReceivedAt : x.CollectedAt);

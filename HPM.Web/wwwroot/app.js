@@ -157,6 +157,17 @@ window.hpm = {
             return { target: value.target, message: value.message };
         } catch (_) { return null; }
     },
+    focusSheetParam: function (name) {
+        requestAnimationFrame(() => {
+            const rows = document.querySelectorAll('#publish-parameters tr.sheet-active-row');
+            for (const row of rows) {
+                if (row.getAttribute('data-param') !== name) continue;
+                const input = row.querySelector('input:not([readonly]), textarea');
+                if (input) { input.focus(); input.select && input.select(); row.scrollIntoView({ block: 'nearest' }); }
+                return;
+            }
+        });
+    },
     revealDependency: function (id) {
         const reveal = () => {
             const element = document.getElementById(id);
@@ -738,11 +749,135 @@ window.hpm = {
         return fits.length > 0 && fits.every(Boolean);
     },
 
+    // Lays out the hidden Blazor-rendered department sheets (#id-source) as A4 pages in the host (#id).
+    // A department that fits on one page at a readable size stays on one page; a longer one continues on the
+    // next page with the same header, patient box and column heads. Signatures print on its last page only.
+    _paginateLabA4: function (host) {
+        const source = document.getElementById(host.id + '-source');
+        if (!source) return this._fitLabA4Pages(host);
+        host.replaceChildren(...[...source.children].map(node => node.cloneNode(true)));
+        const minReadable = 0.8;
+        const scaleFor = (sheet, scale) => {
+            const area = sheet.querySelector('.lab-a4-results');
+            const content = area?.querySelector('.lab-a4-results-content');
+            if (!content) return true;
+            content.style.setProperty('--lab-fit-scale', scale);
+            return content.getBoundingClientRect().height <= area.clientHeight - 1
+                && content.scrollWidth * scale <= area.clientWidth + 1;
+        };
+        const bestScale = (sheet, floor) => {
+            if (scaleFor(sheet, 1)) return 1;
+            if (!scaleFor(sheet, floor)) return 0;
+            let low = floor, high = 1;
+            for (let step = 0; step < 10; step++) {
+                const middle = (low + high) / 2;
+                if (scaleFor(sheet, middle)) low = middle; else high = middle;
+            }
+            scaleFor(sheet, low);
+            return low;
+        };
+        const isHeading = item => item.matches?.('.delta-test-separator-row, .delta-group-heading');
+        let allFit = true;
+        for (const section of [...host.querySelectorAll(':scope > .lab-department-sheet')]) {
+            const sheet = section.querySelector('.lab-a4-sheet');
+            const fitMessage = section.querySelector('.lab-a4-fit-message');
+            if (fitMessage) fitMessage.hidden = true;
+            if (!sheet || bestScale(sheet, minReadable) > 0) continue;
+
+            const body = sheet.querySelector('tbody.delta-repeat-content');
+            const content = sheet.querySelector('.lab-a4-results-content');
+            if (!body || !content) { allFit = bestScale(sheet, 0.02) > 0 && allFit; continue; }
+            const items = [...body.children, ...content.querySelectorAll(':scope > .delta-report-comment')];
+            const template = section.cloneNode(true);
+            template.querySelector('tbody.delta-repeat-content')?.replaceChildren();
+            template.querySelectorAll('.lab-a4-results-content > .delta-report-comment').forEach(node => node.remove());
+            // Signatures go on the last page only, so the earlier pages get that space for results.
+            const templateSignatures = template.querySelector('.delta-signatures-row');
+            if (templateSignatures) templateSignatures.style.display = 'none';
+
+            const pages = [];
+            let page = null, count = 0;
+            const newPage = () => {
+                page = template.cloneNode(true);
+                section.before(page);
+                pages.push(page);
+                count = 0;
+            };
+            const place = item => item.matches('tr')
+                ? page.querySelector('tbody.delta-repeat-content').appendChild(item)
+                : page.querySelector('.lab-a4-results-content').appendChild(item);
+            const pageSheet = () => page.querySelector('.lab-a4-sheet');
+            newPage();
+            for (const item of items) {
+                place(item);
+                count++;
+                if (count === 1 || scaleFor(pageSheet(), 1)) continue;
+                // Does not fit: move it, and any heading left alone at the bottom, to a new page.
+                const carried = [item];
+                item.remove();
+                count--;
+                const rows = page.querySelector('tbody.delta-repeat-content');
+                while (count > 1 && rows.lastElementChild && isHeading(rows.lastElementChild)) {
+                    carried.unshift(rows.lastElementChild);
+                    rows.lastElementChild.remove();
+                    count--;
+                }
+                newPage();
+                carried.forEach(node => { place(node); count++; });
+            }
+            section.remove();
+            // Bring the signatures back on the last page; anything they push out moves to one more page.
+            const lastSignatures = page.querySelector('.delta-signatures-row');
+            if (lastSignatures) {
+                lastSignatures.style.display = '';
+                const moved = [];
+                const lastItems = () => [...page.querySelector('tbody.delta-repeat-content').children,
+                    ...page.querySelectorAll('.lab-a4-results-content > .delta-report-comment')];
+                while (!scaleFor(pageSheet(), 1) && lastItems().length > 1) {
+                    const items = lastItems();
+                    const item = items[items.length - 1];
+                    item.remove();
+                    moved.unshift(item);
+                }
+                const rows = page.querySelector('tbody.delta-repeat-content');
+                while (moved.length && rows.children.length > 1 && isHeading(rows.lastElementChild)) {
+                    moved.unshift(rows.lastElementChild);
+                    rows.lastElementChild.remove();
+                }
+                if (moved.length) {
+                    lastSignatures.style.display = 'none';
+                    newPage();
+                    page.querySelector('.delta-signatures-row').style.display = '';
+                    moved.forEach(node => place(node));
+                }
+            }
+            pages.forEach((current, index) => {
+                const last = index === pages.length - 1;
+                const currentSheet = current.querySelector('.lab-a4-sheet');
+                if (!scaleFor(currentSheet, 1)) allFit = bestScale(currentSheet, 0.02) > 0 && allFit;
+                const footer = current.querySelector('.delta-report-footer');
+                if (footer) {
+                    const note = document.createElement('div');
+                    note.className = 'lab-a4-page-no';
+                    note.textContent = last
+                        ? `Page ${index + 1} of ${pages.length}`
+                        : `Page ${index + 1} of ${pages.length} · Continued on next page`;
+                    footer.appendChild(note);
+                }
+                if (index > 0) {
+                    const title = current.querySelector('.delta-report-title');
+                    if (title) title.textContent = title.textContent.replace(/\s*\(CONTINUED\)$/, '') + ' (CONTINUED)';
+                }
+            });
+        }
+        return allFit && host.querySelector('.lab-a4-sheet') !== null;
+    },
+
     fitLabA4Preview: function (elementId) {
         const source = document.getElementById(elementId);
         if (!source) return;
         const refit = () => {
-            if (source.isConnected) this._fitLabA4Pages(source);
+            if (source.isConnected) this._paginateLabA4(source);
         };
         refit();
         document.fonts?.ready.then(refit);
@@ -756,7 +891,7 @@ window.hpm = {
         if (!source) return false;
         await document.fonts?.ready;
         await Promise.allSettled([...source.querySelectorAll('img')].map(image => image.decode()));
-        if (!this._fitLabA4Pages(source)) return false;
+        if (!this._paginateLabA4(source)) return false;
         // Keep the preview's screen rules and viewport breakpoints. Other reports use different print spacing.
         const collectScreenRules = rules => [...rules].map(rule => {
             if (rule.type === CSSRule.PAGE_RULE) return '';
