@@ -24,12 +24,30 @@ if (!string.IsNullOrWhiteSpace(dataProtectionKeyPath))
         .SetApplicationName("AsoftProHPM");
 }
 
-builder.Host.UseSerilog((context, services, logger) => logger
-    .ReadFrom.Configuration(context.Configuration)
-    .ReadFrom.Services(services)
-    .Enrich.FromLogContext()
-    .WriteTo.Console()
-    .WriteTo.File("logs/asoftpro-hpm-.log", rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30));
+// Log files live in logs/ (on the server a host folder is mounted there so they survive redeploys).
+// asoftpro-hpm-*.log keeps everything for 30 days; errors-*.log keeps warnings and errors for 180 days.
+const string fileLogTemplate = "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}";
+builder.Host.UseSerilog((context, services, logger) =>
+{
+    var logDirectory = context.Configuration["Logging:FileDirectory"] is { Length: > 0 } configured ? configured : "logs";
+    logger
+        .MinimumLevel.Information()
+        .MinimumLevel.Override("Microsoft.AspNetCore", Serilog.Events.LogEventLevel.Warning)
+        .MinimumLevel.Override("Microsoft.EntityFrameworkCore", Serilog.Events.LogEventLevel.Warning)
+        .MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", Serilog.Events.LogEventLevel.Information)
+        .ReadFrom.Configuration(context.Configuration)
+        .ReadFrom.Services(services)
+        .Enrich.FromLogContext()
+        .WriteTo.Console()
+        .WriteTo.File(Path.Combine(logDirectory, "asoftpro-hpm-.log"), outputTemplate: fileLogTemplate,
+            rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30,
+            fileSizeLimitBytes: 100L * 1024 * 1024, rollOnFileSizeLimit: true)
+        .WriteTo.File(Path.Combine(logDirectory, "errors-.log"), outputTemplate: fileLogTemplate,
+            restrictedToMinimumLevel: Serilog.Events.LogEventLevel.Warning,
+            rollingInterval: RollingInterval.Day, retainedFileCountLimit: 180,
+            fileSizeLimitBytes: 50L * 1024 * 1024, rollOnFileSizeLimit: true);
+});
+builder.Services.AddScoped<Microsoft.AspNetCore.Components.Server.Circuits.CircuitHandler, ConnectionLogCircuitHandler>();
 
 // Add services to the container.
 builder.Services.AddRazorComponents()
@@ -331,8 +349,9 @@ if (app.Environment.IsDevelopment())
     }).AllowAnonymous();
 }
 
-app.MapPost("/account/login", async (HttpContext http, IAntiforgery antiforgery, SignInManager<AppUser> signInManager, UserManager<AppUser> userManager) =>
+app.MapPost("/account/login", async (HttpContext http, IAntiforgery antiforgery, SignInManager<AppUser> signInManager, UserManager<AppUser> userManager, ILoggerFactory loggerFactory) =>
 {
+    var loginLog = loggerFactory.CreateLogger("HPM.Login");
     await antiforgery.ValidateRequestAsync(http);
     var form = await http.Request.ReadFormAsync();
     var userName = form["UserName"].ToString().Trim();
@@ -343,6 +362,7 @@ app.MapPost("/account/login", async (HttpContext http, IAntiforgery antiforgery,
         return Results.LocalRedirect($"/login?error=1&returnUrl={Uri.EscapeDataString(returnUrl)}");
 
     var user = await userManager.FindByNameAsync(userName);
+    var clientIp = http.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
     if (user is not null && user.IsActive)
     {
@@ -351,8 +371,18 @@ app.MapPost("/account/login", async (HttpContext http, IAntiforgery antiforgery,
 
         var result = await signInManager.PasswordSignInAsync(user, password, rememberMe, lockoutOnFailure: true);
         if (result.Succeeded)
+        {
+            loginLog.LogInformation("Login OK: {UserName} from {ClientIp}", user.UserName, clientIp);
             return Results.LocalRedirect(user.MustChangePassword ? "/account/change-password" :
                 await userManager.IsInRoleAsync(user, RoleNames.AppOwner) ? "/app-owner" : returnUrl);
+        }
+        loginLog.LogWarning("Login failed: {UserName} from {ClientIp} ({Reason})", user.UserName, clientIp,
+            result.IsLockedOut ? "account locked after too many wrong passwords" : result.IsNotAllowed ? "sign-in not allowed" : "wrong password");
+    }
+    else
+    {
+        loginLog.LogWarning("Login failed: {UserName} from {ClientIp} ({Reason})", new string(userName.Where(c => !char.IsControl(c)).Take(64).ToArray()), clientIp,
+            user is null ? "no such user" : "account deactivated");
     }
 
     return Results.LocalRedirect($"/login?error=1&returnUrl={Uri.EscapeDataString(returnUrl)}");
