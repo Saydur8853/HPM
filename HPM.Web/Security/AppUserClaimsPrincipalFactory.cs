@@ -14,6 +14,7 @@ public sealed class AppUserClaimsPrincipalFactory(
 {
     public const string MustChangePasswordClaim = "must_change_password";
     public const string DoctorProfileIdClaim = "doctor_profile_id";
+    public const string LabConsultantIdClaim = "lab_consultant_id";
     public const string PatientContactFingerprintClaim = "patient_contact_fingerprint";
     public const string DisplayNameClaim = "display_name";
 
@@ -26,6 +27,8 @@ public sealed class AppUserClaimsPrincipalFactory(
         identity.AddClaim(new Claim(DisplayNameClaim, user.GetEffectiveName()));
         if (user.DoctorProfileID.HasValue)
             identity.AddClaim(new Claim(DoctorProfileIdClaim, user.DoctorProfileID.Value.ToString()));
+        if (user.LabConsultantID.HasValue)
+            identity.AddClaim(new Claim(LabConsultantIdClaim, user.LabConsultantID.Value.ToString()));
         if (await UserManager.IsInRoleAsync(user, RoleNames.Patient) && !string.IsNullOrWhiteSpace(user.PhoneNumber))
             identity.AddClaim(new Claim(PatientContactFingerprintClaim, ContactFingerprint(user.PhoneNumber)));
         // The hospital owner has every permission an administrator has.

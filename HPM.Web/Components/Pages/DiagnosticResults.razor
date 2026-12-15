@@ -1853,6 +1853,9 @@
         return true;
     }
     private int? currentDoctorProfileId;
+    // Who signs when this user ticks "Verified & Signed": a Doctor's linked profile (positive id) or a
+    // Lab Technician / Biochemist's linked Lab Consultant (negative id, as the Pathologist list stores it).
+    private int? currentSignerId;
 
     private List<CashMemoSubDInvestigation> DepartmentScopedOrderItems =>
         ShowDepartmentRail && !string.IsNullOrWhiteSpace(EffectiveRailDepartment)
@@ -1908,7 +1911,11 @@
         if (LeaveNonPathologyMode()) return;
         currentUserDisplayName = AppUser.GetEffectiveName(principal, IsImagingMode ? "Medical Radiographer" : "Lab Technician");
         if (int.TryParse(principal.FindFirstValue(AppUserClaimsPrincipalFactory.DoctorProfileIdClaim), out var mappedDoctorId)) currentDoctorProfileId = mappedDoctorId;
-        canVerify = isAdministrator || (principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue);
+        var linkedLabSigner = int.TryParse(principal.FindFirstValue(AppUserClaimsPrincipalFactory.LabConsultantIdClaim), out var labSignerId) && labSignerId > 0 ? labSignerId : (int?)null;
+        currentSignerId = principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue ? currentDoctorProfileId
+            : (principal.IsInRole(RoleNames.LabTechnician) || principal.IsInRole(RoleNames.Biochemist)) && linkedLabSigner.HasValue ? -linkedLabSigner.Value
+            : null;
+        canVerify = isAdministrator || currentSignerId.HasValue;
         await using var db = await DbFactory.CreateDbContextAsync();
         if (int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var uid))
         {
@@ -3031,7 +3038,7 @@
         currentTestResults = allResults.Where(r => r.ServiceID == testId).ToList();
         isVerified = currentTestResults.Count > 0 && currentTestResults.All(x => x.IsVerified);
         selectedDoctorId = currentTestResults.Where(x => x.ReportedBy.HasValue).Select(x => x.ReportedBy!.Value).FirstOrDefault();
-        if (!isAdministrator && currentDoctorProfileId.HasValue) selectedDoctorId = currentDoctorProfileId.Value;
+        if (!isAdministrator && currentSignerId.HasValue) selectedDoctorId = currentSignerId.Value;
 
         await using var db = await DbFactory.CreateDbContextAsync();
         currentSample = await db.LabSampleCollections.AsNoTracking().FirstOrDefaultAsync(x => x.MemoID == (selectedMemo != null ? selectedMemo.ID : 0) && x.ServiceID == testId);
@@ -3335,7 +3342,7 @@
         && LabReportRules.IsClinicalComment(row.ParameterName, row.Unit, row.ReferenceRange);
 
     private bool CanEditClinicalComment => isAdministrator || !currentTestResults.Any(x => x.IsVerified
-        && (!canVerify || x.ReportedBy != currentDoctorProfileId));
+        && (!canVerify || x.ReportedBy != currentSignerId));
 
     private void SetClinicalComment(LabTestResult? row, string value)
     {
@@ -3800,8 +3807,8 @@
         if (selectedMemo == null || activeTestId <= 0) return false;
 
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
-        var canVerifyNow = isAdministrator || (principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue);
-        if (!isAdministrator && currentDoctorProfileId.HasValue) selectedDoctorId = currentDoctorProfileId.Value;
+        var canVerifyNow = isAdministrator || currentSignerId.HasValue;
+        if (!isAdministrator && currentSignerId.HasValue) selectedDoctorId = currentSignerId.Value;
         var verify = !forceDraft && canVerifyNow && isVerified;
         if (verify && selectedDoctorId == 0)
         {
@@ -3858,7 +3865,7 @@
                 {
                     throw new PublishDependencyException("This report is already verified. An authorized Doctor or Administrator must review it in Department reports.", "department");
                 }
-                if (!isAdministrator && existing.Any(x => x.IsVerified && x.ReportedBy != currentDoctorProfileId))
+                if (!isAdministrator && existing.Any(x => x.IsVerified && x.ReportedBy != currentSignerId))
                 {
                     throw new PublishDependencyException("A report verified by another doctor requires an administrator's review.", "department");
                 }
@@ -4065,8 +4072,8 @@
     {
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
         var administrator = principal.IsInRole(RoleNames.Administrator);
-        var authorized = administrator || (principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue);
-        if (!administrator && currentDoctorProfileId.HasValue) selectedDoctorId = currentDoctorProfileId.Value;
+        var authorized = administrator || currentSignerId.HasValue;
+        if (!administrator && currentSignerId.HasValue) selectedDoctorId = currentSignerId.Value;
         var target = "publish-error";
         string? error = null;
         if (!authorized) error = "An authorized doctor or administrator must publish this report.";
@@ -4157,8 +4164,8 @@
     {
         if (selectedMemo == null || activeTestId <= 0) return true;
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
-        var canVerifyNow = isAdministrator || (principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue);
-        if (!isAdministrator && currentDoctorProfileId.HasValue) selectedDoctorId = currentDoctorProfileId.Value;
+        var canVerifyNow = isAdministrator || currentSignerId.HasValue;
+        if (!isAdministrator && currentSignerId.HasValue) selectedDoctorId = currentSignerId.Value;
         var userId = CurrentUserId(principal);
         try
         {
@@ -4177,7 +4184,7 @@
                     Fail(I18n.IsBangla ? "এই রিপোর্ট ইতিমধ্যে সত্যায়িত। ড্রাফট করতে Doctor বা Administrator লাগবে।" : "This report is already verified. A doctor or administrator must move it back to draft.");
                     return false;
                 }
-                if (!isAdministrator && stored.Any(x => x.IsVerified && x.ReportedBy != currentDoctorProfileId))
+                if (!isAdministrator && stored.Any(x => x.IsVerified && x.ReportedBy != currentSignerId))
                 {
                     Fail(I18n.IsBangla ? "অন্য ডাক্তারের সত্যায়িত রিপোর্ট বদলাতে Administrator লাগবে।" : "A report verified by another doctor requires an administrator.");
                     return false;
@@ -4227,7 +4234,7 @@
                         Fail(I18n.IsBangla ? "এই রিপোর্ট ইতিমধ্যে সত্যায়িত। মান বদলাতে Doctor বা Administrator লাগবে।" : "This report is already verified. A doctor or administrator must amend its values.");
                         return false;
                     }
-                    if (!isAdministrator && target.ReportedBy != currentDoctorProfileId)
+                    if (!isAdministrator && target.ReportedBy != currentSignerId)
                     {
                         Fail(I18n.IsBangla ? "অন্য ডাক্তারের সত্যায়িত রিপোর্ট বদলাতে Administrator লাগবে।" : "A report verified by another doctor requires an administrator's amendment.");
                         return false;
@@ -4365,7 +4372,7 @@
     {
         if (selectedMemo == null) return;
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
-        var canVerifyNow = isAdministrator || (principal.IsInRole(RoleNames.Doctor) && currentDoctorProfileId.HasValue);
+        var canVerifyNow = isAdministrator || currentSignerId.HasValue;
         if (!canVerifyNow)
         {
             Fail(I18n.IsBangla ? "শুধুমাত্র অনুমোদিত ডাক্তার বা অ্যাডমিন রিপোর্ট সত্যায়ন করতে পারবেন।" : "Only authorized Doctor or Administrator can verify reports.");

@@ -7002,6 +7002,10 @@ namespace HPM.Web.Data.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
+                    b.Property<int?>("LabConsultantID")
+                        .HasColumnType("int")
+                        .HasColumnName("Lab_Consultant_ID");
+
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("bit");
 
