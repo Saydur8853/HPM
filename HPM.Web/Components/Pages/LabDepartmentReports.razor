@@ -21,7 +21,7 @@
         {
         <div class="d-flex gap-2 flex-wrap mb-3">
             <label>Bill ID<input class="form-control" @bind="query" /></label><button class="btn btn-primary" @onclick="LoadAsync">Search / Refresh</button>
-            <label>Department<select class="form-select" @bind="department" @bind:after="ResetOutput"><option value="All">All departments</option>@foreach (var g in groups.Keys) { <option>@g</option> }</select></label>
+            <label>Department<select class="form-select" @bind="department" @bind:after="ResetOutput"><option value="All">All departments</option>@foreach (var g in groups.Select(x => x.Key).Distinct()) { <option>@g</option> }</select></label>
         </div>
         }
         @if (bill != null)
@@ -104,7 +104,7 @@
                                 : group.Value.Length > 1 ? Name(item.TestID) : null;
                             foreach (var comment in result.Where(x => commentRows.Contains(x) && !string.IsNullOrWhiteSpace(x.ResultValue)))
                                 comments.Add((commentTest, comment.ResultValue));
-                            @if (repeated || (group.Value.Length > 1 && !IsSingleRowTest(item.TestID)))
+                            @if (repeated || ((group.Value.Length > 1 || combined) && !IsSingleRowTest(item.TestID)))
                             {
                                 <tr class="delta-test-separator-row"><td colspan="@cols">@Name(item.TestID)
                                     @if (repeated)
@@ -285,7 +285,8 @@
     private List<DoctorsProfile> doctors = [];
     private List<LabConsultant> consultants = [];
     private Dictionary<int, string> names = [];
-    private Dictionary<string, int[]> groups = [];
+    private List<KeyValuePair<string, int[]>> groups = [];
+    private static bool IsHematology(string department) => string.Equals(department, "Hematology", StringComparison.OrdinalIgnoreCase);
     private List<LabSpecimen> specimens = [];
     private List<LabSampleCollection> sampleCollections = [];
     private string printedBy = "Staff";
@@ -334,9 +335,13 @@
         if (PreviewServiceIds is { Length: > 0 } only) bill.Items = bill.Items.Where(x => only.Contains(x.TestID)).ToList();
         names = services.ToDictionary(x => x.ID, x => x.Name ?? $"Test {x.ID}");
         var settings = await db.LabReportSettings.AsNoTracking().ToDictionaryAsync(x => x.ServiceID, x => x.Department);
+        // One page per department; Hematology prints each test (CBC, Blood Group, Hb Electrophoresis…) on its own page.
         groups = bill.Items.Select(x => x.TestID).Distinct().GroupBy(x => settings.GetValueOrDefault(x, "Unassigned"))
-            .ToDictionary(x => x.Key, x => x.ToArray());
-        if (department != "All" && !groups.ContainsKey(department)) department = "All";
+            .SelectMany(x => IsHematology(x.Key)
+                ? x.Select(test => new KeyValuePair<string, int[]>(x.Key, [test]))
+                : [new KeyValuePair<string, int[]>(x.Key, x.ToArray())])
+            .ToList();
+        if (department != "All" && !groups.Any(x => x.Key == department)) department = "All";
         results = await db.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult).Where(x => x.MemoID == id).ToListAsync();
         specimens = await db.LabSpecimens.AsNoTracking().Include(x => x.Tests).Where(x => x.MemoID == id).ToListAsync();
         sampleCollections = await db.LabSampleCollections.AsNoTracking().Where(x => x.MemoID == id).ToListAsync();
