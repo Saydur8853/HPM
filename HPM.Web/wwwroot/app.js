@@ -1405,7 +1405,7 @@ window.hpm = {
             }
             .pos-receipt-80mm table { width: 100% !important; font-size: 10.5px !important; }
             ` : isA5 ? `
-            @page { size: A5 portrait; margin: 4mm 6mm; }
+            @page { size: A5 portrait; margin: 10mm 7mm 8mm 7mm; } /* top room so printers with a wide unprintable edge do not cut the hospital name */
             * { box-sizing: border-box !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
             html, body {
                 background: #ffffff !important;
@@ -1415,7 +1415,7 @@ window.hpm = {
                 font-size: 10px !important;
                 color: #0f172a !important;
                 width: 100% !important;
-                max-width: 136mm !important;
+                max-width: 134mm !important;
                 margin: 0 auto !important;
             }
             body {
@@ -1424,7 +1424,7 @@ window.hpm = {
             }
             .a5-memo-sheet, .print-a5-sheet {
                 width: 100% !important;
-                max-width: 136mm !important;
+                max-width: 134mm !important;
                 margin: 0 !important;
                 padding: 0 !important;
                 box-shadow: none !important;
