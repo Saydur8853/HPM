@@ -1327,6 +1327,10 @@ namespace HPM.Web.Data.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<decimal?>("BillDiscountPercent")
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("Bill_Discount_Percent");
+
                     b.Property<decimal>("Discount")
                         .HasColumnType("numeric(18,2)");
 

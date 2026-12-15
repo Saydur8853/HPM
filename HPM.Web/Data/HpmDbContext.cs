@@ -735,6 +735,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         e.Property(x => x.Total).HasColumnType("numeric(18,2)");
         e.Property(x => x.Discount).HasColumnType("numeric(18,2)");
         e.Property(x => x.DiscountBy).HasColumnName("Discount_By").HasMaxLength(50);
+        e.Property(x => x.BillDiscountPercent).HasColumnName("Bill_Discount_Percent").HasColumnType("numeric(5,2)");
         e.Property(x => x.Paid).HasColumnType("numeric(18,2)");
         e.Property(x => x.RegNo).HasColumnName("Reg_No").HasMaxLength(50);
         e.Property(x => x.TransDate).HasColumnName("Trans_Date").HasColumnType("datetime");

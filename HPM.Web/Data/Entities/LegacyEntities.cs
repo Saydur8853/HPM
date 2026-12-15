@@ -80,6 +80,8 @@ public sealed class CashMemoDInvestigation
     [Range(0, 9999999999999999d)] public decimal Total { get; set; }
     [Range(0, 9999999999999999d)] public decimal Discount { get; set; }
     [StringLength(50)] public string? DiscountBy { get; set; }
+    /// <summary>Bill-level discount % as entered (the Taka result is in Discount). Null when none or for old bills.</summary>
+    [Range(0, 100)] public decimal? BillDiscountPercent { get; set; }
     [Range(0, 9999999999999999d)] public decimal Paid { get; set; }
     [StringLength(50)] public string? RegNo { get; set; }
     public DateTime TransDate { get; set; } = DateTime.Now;
