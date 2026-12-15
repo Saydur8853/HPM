@@ -7006,11 +7006,6 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("int")
                         .HasColumnName("Lab_Consultant_ID");
 
-                    b.Property<string>("LabDepartments")
-                        .HasMaxLength(500)
-                        .HasColumnType("nvarchar(500)")
-                        .HasColumnName("Lab_Departments");
-
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("bit");
 

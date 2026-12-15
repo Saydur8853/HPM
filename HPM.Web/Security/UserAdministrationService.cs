@@ -49,18 +49,16 @@ public sealed class UserAdministrationService(IServiceScopeFactory scopeFactory)
                     var users = services.GetRequiredService<UserManager<AppUser>>();
                     var doctorProfileId = await ValidateDoctorProfileAsync(db, command);
                     var labConsultantId = await ValidateLabConsultantAsync(db, command);
-                    var labDepartments = IsLabStaff(command) ? LabDepartments.Format(command.LabDepartments) : null;
                     var user = new AppUser
                     {
                         UserName = command.UserName.Trim(), Email = command.Email?.Trim(), DisplayName = command.DisplayName.Trim(),
                         EmailConfirmed = true, IsActive = true, MustChangePassword = true, CreatedAt = DateTime.UtcNow,
                         DoctorProfileID = doctorProfileId,
-                        LabConsultantID = labConsultantId,
-                        LabDepartments = labDepartments
+                        LabConsultantID = labConsultantId
                     };
                     Ensure(await users.CreateAsync(user, command.Password));
                     Ensure(await users.AddToRolesAsync(user, command.Roles));
-                    AddAudit(db, actorId, actorName, "Create", user.Id, $"User account; Roles={string.Join(", ", command.Roles)}; DoctorProfileID={doctorProfileId}; LabConsultantID={labConsultantId}; LabDepartments={labDepartments ?? "All"}; TemporaryPassword=True");
+                    AddAudit(db, actorId, actorName, "Create", user.Id, $"User account; Roles={string.Join(", ", command.Roles)}; DoctorProfileID={doctorProfileId}; LabConsultantID={labConsultantId}; TemporaryPassword=True");
                     await db.SaveChangesAsync();
                     return user.Id;
                 });
@@ -87,14 +85,12 @@ public sealed class UserAdministrationService(IServiceScopeFactory scopeFactory)
                     var users = services.GetRequiredService<UserManager<AppUser>>();
                     var doctorProfileId = await ValidateDoctorProfileAsync(db, command);
                     var labConsultantId = await ValidateLabConsultantAsync(db, command);
-                    var labDepartments = IsLabStaff(command) ? LabDepartments.Format(command.LabDepartments) : null;
                     var user = await users.FindByIdAsync(command.ID.ToString()) ?? throw new InvalidOperationException("User account was not found.");
                     user.DisplayName = command.DisplayName.Trim();
                     user.Email = command.Email?.Trim();
                     user.IsActive = command.IsActive;
                     user.DoctorProfileID = doctorProfileId;
                     user.LabConsultantID = labConsultantId;
-                    user.LabDepartments = labDepartments;
                     Ensure(await users.UpdateAsync(user));
                     var existingRoles = await users.GetRolesAsync(user);
                     var toRemove = existingRoles.Except(command.Roles).ToList();
@@ -110,7 +106,7 @@ public sealed class UserAdministrationService(IServiceScopeFactory scopeFactory)
                         Ensure(await users.UpdateAsync(user));
                     }
                     Ensure(await users.UpdateSecurityStampAsync(user));
-                    AddAudit(db, actorId, actorName, "Update", user.Id, $"User account; Roles={string.Join(", ", command.Roles)}; DoctorProfileID={doctorProfileId}; LabConsultantID={labConsultantId}; LabDepartments={labDepartments ?? "All"}; Active={command.IsActive}; PasswordReset={passwordReset}");
+                    AddAudit(db, actorId, actorName, "Update", user.Id, $"User account; Roles={string.Join(", ", command.Roles)}; DoctorProfileID={doctorProfileId}; LabConsultantID={labConsultantId}; Active={command.IsActive}; PasswordReset={passwordReset}");
                     await db.SaveChangesAsync();
                     return user.Id;
                 });
@@ -165,13 +161,10 @@ public sealed class UserAdministrationService(IServiceScopeFactory scopeFactory)
         return command.DoctorProfileID;
     }
 
-    private static bool IsLabStaff(UserAdminCommand command) =>
-        command.Roles.Contains(RoleNames.LabTechnician) || command.Roles.Contains(RoleNames.Biochemist);
-
     /// <summary>Optional signatory for Lab Technician / Biochemist: lets them tick "Verified & Signed" under their own name.</summary>
     private static async Task<int?> ValidateLabConsultantAsync(HpmDbContext db, UserAdminCommand command)
     {
-        if (!IsLabStaff(command)) return null;
+        if (!command.Roles.Contains(RoleNames.LabTechnician) && !command.Roles.Contains(RoleNames.Biochemist)) return null;
         if (command.LabConsultantID is not > 0) return null;
         if (!await db.LabConsultants.AnyAsync(x => x.ID == command.LabConsultantID.Value && x.Is_Active))
             throw new InvalidOperationException("The selected signatory (Lab Consultant) was not found or is inactive.");
@@ -184,7 +177,7 @@ public sealed class UserAdministrationService(IServiceScopeFactory scopeFactory)
         db.AuditLogs.Add(new AuditLog { UserID = actorId, UserName = actorName, Action = action, EntityName = "AppUser", EntityID = entityId.ToString(), ChangedFields = detail, EventTime = DateTime.UtcNow });
 }
 
-public sealed record UserAdminCommand(int ID, string DisplayName, string UserName, string? Email, IReadOnlyList<string> Roles, string Password, bool IsActive, int? DoctorProfileID = null, int? LabConsultantID = null, IReadOnlyList<string>? LabDepartments = null)
+public sealed record UserAdminCommand(int ID, string DisplayName, string UserName, string? Email, IReadOnlyList<string> Roles, string Password, bool IsActive, int? DoctorProfileID = null, int? LabConsultantID = null)
 {
     /// <summary>Single-role convenience (kept for existing callers and tests).</summary>
     public UserAdminCommand(int ID, string DisplayName, string UserName, string? Email, string Role, string Password, bool IsActive, int? DoctorProfileID = null)
