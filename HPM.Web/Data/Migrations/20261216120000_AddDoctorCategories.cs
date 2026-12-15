@@ -41,6 +41,7 @@ public sealed class AddDoctorCategories : Migration
             migrationBuilder.InsertData(
                 table: "Doctor_Category",
                 columns: new[] { "Name", "Sort_Order", "Is_Active" },
+                columnTypes: new[] { "nvarchar(50)", "int", "bit" },
                 values: new object[] { defaults[i], i + 1, true });
     }
 
