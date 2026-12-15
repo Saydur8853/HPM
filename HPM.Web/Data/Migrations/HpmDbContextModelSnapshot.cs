@@ -1799,6 +1799,32 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Central_Cash_Collection", (string)null);
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.DoctorCategory", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit")
+                        .HasColumnName("Is_Active");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int")
+                        .HasColumnName("Sort_Order");
+
+                    b.HasKey("ID");
+
+                    b.ToTable("Doctor_Category");
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.Department", b =>
                 {
                     b.Property<int>("ID")
@@ -2158,8 +2184,8 @@ namespace HPM.Web.Data.Migrations
 
                     b.Property<string>("Attachment")
                         .ValueGeneratedOnAdd()
-                        .HasMaxLength(10)
-                        .HasColumnType("nvarchar(10)")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)")
                         .HasDefaultValue("Temporary");
 
                     b.Property<decimal?>("Balance")

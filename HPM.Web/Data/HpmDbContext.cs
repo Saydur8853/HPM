@@ -38,6 +38,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<CashMemoSubOT> OTCashMemoItems => Set<CashMemoSubOT>();
     public DbSet<DoctorsProfile> Doctors => Set<DoctorsProfile>();
     public DbSet<Department> Departments => Set<Department>();
+    public DbSet<DoctorCategory> DoctorCategories => Set<DoctorCategory>();
     public DbSet<TicketType> TicketTypes => Set<TicketType>();
     public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
     public DbSet<Service> Services => Set<Service>();
@@ -878,7 +879,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         doctor.Property(x => x.Name).HasMaxLength(100);
         doctor.Property(x => x.Title).HasMaxLength(50);
         doctor.Property(x => x.Degree).HasMaxLength(150);
-        doctor.Property(x => x.Attachment).HasMaxLength(10).HasDefaultValue("Temporary");
+        doctor.Property(x => x.Attachment).HasMaxLength(50).HasDefaultValue("Temporary");
         doctor.Property(x => x.POSerial).HasColumnName("PO_Serial");
         doctor.Property(x => x.AreaCode).HasColumnName("Area_Code");
         doctor.Property(x => x.Balance).HasColumnType("numeric(18,0)");
@@ -897,6 +898,13 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         doctor.Property(x => x.ConsultationFee).HasColumnName("Consultation_Fee").HasColumnType("numeric(18,2)");
         doctor.Property(x => x.OpdConsultationFee).HasColumnName("OPD_Consultation_Fee").HasColumnType("numeric(18,2)");
         doctor.Property(x => x.PhotoData).HasColumnName("Photo_Data").HasColumnType("nvarchar(max)");
+
+        var doctorCategory = b.Entity<DoctorCategory>();
+        doctorCategory.ToTable("Doctor_Category");
+        doctorCategory.HasKey(x => x.ID);
+        doctorCategory.Property(x => x.Name).HasMaxLength(50).IsRequired();
+        doctorCategory.Property(x => x.SortOrder).HasColumnName("Sort_Order");
+        doctorCategory.Property(x => x.IsActive).HasColumnName("Is_Active");
 
         var department = b.Entity<Department>();
         department.ToTable("Department");

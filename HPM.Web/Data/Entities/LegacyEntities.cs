@@ -226,3 +226,12 @@ public sealed class Service
     public DateTime? DiscountStart { get; set; }
     public DateTime? DiscountEnd { get; set; }
 }
+
+/// <summary>Doctor categories (Permanent, Visiting, ...) managed on the Doctors Directory; a doctor keeps the name in Attachment.</summary>
+public sealed class DoctorCategory
+{
+    public int ID { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public int SortOrder { get; set; }
+    public bool IsActive { get; set; } = true;
+}
