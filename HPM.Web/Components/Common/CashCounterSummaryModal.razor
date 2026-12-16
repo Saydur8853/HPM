@@ -1,4 +1,5 @@
 @using System.Security.Claims
+@using Microsoft.AspNetCore.Components.Rendering
 @using HPM.Web.Security
 @inject IDbContextFactory<HpmDbContext> DbFactory
 @inject AuthenticationStateProvider AuthStateProvider
@@ -6,19 +7,131 @@
 
 @* Cash counter's collection summary for a day, and sending it to Accounts (Diagnostic billing). *@
 <div class="ccs-backdrop" @onclick="CloseAsync">
-    <section class="ccs-modal" role="dialog" aria-modal="true" aria-labelledby="ccs-title" @onclick:stopPropagation>
+    <section class="ccs-modal @(maximized ? "max" : "")" role="dialog" aria-modal="true" aria-labelledby="ccs-title" @onclick:stopPropagation>
         <header class="ccs-head">
             <div>
                 <h2 id="ccs-title">@I18n.T("Collection Summary", "কালেকশন সামারি")</h2>
                 <small>Diagnostic Billing · @I18n.T("Cash counter", "ক্যাশ কাউন্টার"): <b>@cashierName</b></small>
             </div>
             <div class="ccs-head-right">
-                <span class="ccs-pill @StatusClass">@StatusText</span>
+                @if (!monthView)
+                {
+                    <span class="ccs-pill @StatusClass">@StatusText</span>
+                }
+                <button type="button" class="ccs-icon" title="@(maximized ? I18n.T("Restore size", "আগের সাইজ") : I18n.T("Full screen", "বড় করুন"))" aria-label="@(maximized ? I18n.T("Restore size", "আগের সাইজ") : I18n.T("Full screen", "বড় করুন"))" @onclick="() => maximized = !maximized">@(maximized ? "🗗" : "🗖")</button>
                 <button type="button" class="ccs-x" aria-label="@I18n.T("Close")" @onclick="CloseAsync">×</button>
             </div>
         </header>
 
         <div class="ccs-body">
+            <div class="ccs-viewtabs" role="tablist">
+                <button type="button" role="tab" aria-selected="@(!monthView)" class="@(!monthView ? "on" : "")" @onclick="() => SetViewAsync(false)">📅 @I18n.T("Day", "দৈনিক")</button>
+                <button type="button" role="tab" aria-selected="@monthView" class="@(monthView ? "on" : "")" @onclick="() => SetViewAsync(true)">🗓 @I18n.T("Month — date-wise", "মাসিক — তারিখ অনুযায়ী")</button>
+            </div>
+
+            @if (monthView)
+            {
+                <div class="ccs-datebar">
+                    <span class="ccs-lbl">@I18n.T("Month", "মাস"):</span>
+                    <input type="month" class="classic-input ccs-date" value="@month.ToString("yyyy-MM")" max="@DateTime.Today.ToString("yyyy-MM")" @onchange="OnMonthChanged" />
+                    <button type="button" class="ccs-chip @(month == ThisMonth ? "on" : "")" @onclick="() => SetMonthAsync(ThisMonth)">@I18n.T("This month", "এই মাস")</button>
+                    <button type="button" class="ccs-chip @(month == ThisMonth.AddMonths(-1) ? "on" : "")" @onclick="() => SetMonthAsync(ThisMonth.AddMonths(-1))">@I18n.T("Last month", "গত মাস")</button>
+                    <button type="button" class="ccs-chip" title="@I18n.T("Refresh", "রিফ্রেশ")" disabled="@busy" @onclick="LoadMonthAsync">↻</button>
+                    @if (monthTotal is not null)
+                    {
+                        <span class="ccs-span">@monthDays.Count @I18n.T("working days", "দিন কাজ") · @monthTotal.Receipts.Count @I18n.T("bills", "টি বিল")</span>
+                    }
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(error))
+                {
+                    <div class="ccs-alert danger">⚠ @error</div>
+                }
+
+                @if (monthTotal is null)
+                {
+                    <div class="ccs-empty">@I18n.T("Loading…", "লোড হচ্ছে…")</div>
+                }
+                else
+                {
+                    <div class="ccs-kpis">
+                        <div class="ccs-k"><span>@I18n.T("Bills cut", "মোট বিল")</span><b>@monthTotal.Receipts.Count</b></div>
+                        <div class="ccs-k"><span>@I18n.T("Bill amount", "বিলের টাকা")</span><b>@Money(monthTotal.GrossTotal)</b></div>
+                        <div class="ccs-k"><span>@I18n.T("Discount", "ডিসকাউন্ট")</span><b>@Money(monthTotal.Discount)</b></div>
+                        <div class="ccs-k hl"><span>@I18n.T("Net collected", "মোট আদায়")</span><b>@Money(monthTotal.NetCollected)</b></div>
+                    </div>
+
+                    <div class="ccs-table-wrap ccs-month-wrap">
+                        <table class="ccs-table ccs-month">
+                            <thead>
+                                <tr>
+                                    <th>@I18n.T("Date", "তারিখ")</th>
+                                    <th class="n">@I18n.T("Bills", "বিল")</th>
+                                    <th class="n">@I18n.T("Bill amount", "বিলের টাকা")</th>
+                                    <th class="n">@I18n.T("Discount", "ডিসকাউন্ট")</th>
+                                    <th class="n">@I18n.T("Payable", "প্রদেয়")</th>
+                                    <th class="n">@I18n.T("Dues coll.", "বকেয়া আদায়")</th>
+                                    <th class="n">@I18n.T("Refund", "ফেরত")</th>
+                                    <th class="n">@I18n.T("Net collected", "নিট আদায়")</th>
+                                    <th class="n">@I18n.T("Cash", "নগদ")</th>
+                                    <th class="n">@I18n.T("Due", "বাকি")</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @if (monthDays.Count == 0)
+                                {
+                                    <tr><td colspan="10" class="ccs-none">@I18n.T("No bills in this month.", "এই মাসে কোনো বিল নেই।")</td></tr>
+                                }
+                                @foreach (var d in monthDays)
+                                {
+                                    <tr class="click" title="@I18n.T("Open this day", "এই দিনটি খুলুন")" @onclick="() => OpenDayAsync(d.From)">
+                                        <td><b>@d.From.ToString("dd MMM")</b> <small>@d.From.ToString("ddd")</small></td>
+                                        <td class="n">@d.Receipts.Count</td>
+                                        <td class="n">@d.GrossTotal.ToString("N0")</td>
+                                        <td class="n">@d.Discount.ToString("N0")</td>
+                                        <td class="n">@d.Payable.ToString("N0")</td>
+                                        <td class="n">@d.DueCollected.ToString("N0")</td>
+                                        <td class="n">@d.Refunded.ToString("N0")</td>
+                                        <td class="n strong">@d.NetCollected.ToString("N0")</td>
+                                        <td class="n">@d.Cash.ToString("N0")</td>
+                                        <td class="n @(d.DueOutstanding > 0 ? "due" : "")">@d.DueOutstanding.ToString("N0")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                            @if (monthDays.Count > 0)
+                            {
+                                <tfoot>
+                                    <tr>
+                                        <td>@I18n.T("Total", "মোট")</td>
+                                        <td class="n">@monthTotal.Receipts.Count</td>
+                                        <td class="n">@monthTotal.GrossTotal.ToString("N0")</td>
+                                        <td class="n">@monthTotal.Discount.ToString("N0")</td>
+                                        <td class="n">@monthTotal.Payable.ToString("N0")</td>
+                                        <td class="n">@monthTotal.DueCollected.ToString("N0")</td>
+                                        <td class="n">@monthTotal.Refunded.ToString("N0")</td>
+                                        <td class="n">@monthTotal.NetCollected.ToString("N0")</td>
+                                        <td class="n">@monthTotal.Cash.ToString("N0")</td>
+                                        <td class="n">@monthTotal.DueOutstanding.ToString("N0")</td>
+                                    </tr>
+                                </tfoot>
+                            }
+                        </table>
+                    </div>
+                    @if (monthTotal.NonCashByMethod.Count > 0)
+                    {
+                        <div class="ccs-methods">
+                            <span>💵 Cash <b>@Money(monthTotal.Cash)</b></span>
+                            @foreach (var m in monthTotal.NonCashByMethod.OrderBy(x => x.Key))
+                            {
+                                <span>@MethodIcon(m.Key) @m.Key <b>@Money(m.Value)</b></span>
+                            }
+                        </div>
+                    }
+                    <div class="ccs-hint">@I18n.T("Click a date to open that day's full summary.", "কোনো তারিখে ক্লিক করলে ওই দিনের পুরো সামারি খুলবে।")</div>
+                }
+            }
+            else
+            {
             <div class="ccs-datebar">
                 <span class="ccs-lbl">@I18n.T("Date", "তারিখ"):</span>
                 <input type="date" class="classic-input ccs-date" value="@day.ToString("yyyy-MM-dd")" max="@DateTime.Today.ToString("yyyy-MM-dd")" @onchange="OnDateChanged" />
@@ -174,14 +287,25 @@
                     </div>
                 }
             }
+            }
         </div>
 
         <footer class="ccs-foot">
             <button type="button" class="btn btn-secondary tickets-btn" @onclick="CloseAsync">@I18n.T("Close", "বন্ধ করুন")</button>
+            @if (monthView)
+            {
+                <button type="button" class="btn btn-secondary tickets-btn" disabled="@(monthTotal is null || busy)" @onclick="PrintMonthAsync">📄 @I18n.T("Month report (A4)", "মাসিক রিপোর্ট (A4)")</button>
+                <button type="button" class="btn btn-secondary tickets-btn" disabled="@(monthTotal is null || busy)" @onclick="PrintMonthSlipAsync">🧾 @I18n.T("Thermal slip (80mm)", "থার্মাল স্লিপ (80mm)")</button>
+                <button type="button" class="btn btn-secondary tickets-btn" disabled="@(monthTotal is null || busy)" @onclick="PrintMonthA5Async">📃 @I18n.T("Slip (A5)", "স্লিপ (A5)")</button>
+            }
+            else
+            {
             <button type="button" class="btn btn-secondary tickets-btn" disabled="@(daySummary is null || busy)" @onclick="PrintDetailsAsync">📋 @I18n.T("Details report (A4)", "ডিটেইলস রিপোর্ট (A4)")</button>
             <button type="button" class="btn btn-secondary tickets-btn" disabled="@(daySummary is null)" @onclick="PrintReportAsync">📄 @I18n.T("Summary report (A4)", "সামারি রিপোর্ট (A4)")</button>
-            <button type="button" class="btn btn-secondary tickets-btn" disabled="@(daySummary is null)" @onclick="PrintAsync">🖨 @I18n.T("Print slip", "প্রিন্ট স্লিপ")</button>
-            @if (unsent is { HasActivity: true })
+            <button type="button" class="btn btn-secondary tickets-btn" disabled="@(daySummary is null)" @onclick="PrintAsync">🧾 @I18n.T("Thermal slip (80mm)", "থার্মাল স্লিপ (80mm)")</button>
+            <button type="button" class="btn btn-secondary tickets-btn" disabled="@(daySummary is null)" @onclick="PrintA5Async">📃 @I18n.T("Slip (A5)", "স্লিপ (A5)")</button>
+            }
+            @if (!monthView && unsent is { HasActivity: true })
             {
                 <button type="button" class="btn btn-primary tickets-btn" disabled="@busy" @onclick="SendAsync">
                     📤 @(handovers.Any(x => x.Status != CashCounterHandoverStatus.Returned) ? I18n.T("Send new ones", "নতুনগুলো পাঠান") : I18n.T("Send to Accounts", "Accounts-এ পাঠান"))
@@ -395,51 +519,181 @@
 
 @* 80mm slip with both signatures *@
 <div id="ccs-print-80mm" class="pos-receipt-80mm" style="display:none;">
-    @if (daySummary is not null)
+    @{ RenderDaySlip(__builder); }
+</div>
+
+@* The same day slip on A5 paper *@
+<div id="ccs-print-a5" class="print-a5-sheet ccs-a5" style="display:none;">
+    <div class="ccs-a5-in">@{ RenderDaySlip(__builder); }</div>
+</div>
+
+@* A4 month report: one row per day with activity, and the month total *@
+<div id="ccs-print-month-a4" class="print-sheet" style="display:none;">
+    @if (monthTotal is not null)
     {
-        <div style="text-align:center; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:6px;">
-            <div style="font-size:13px; font-weight:900;">@Branding.HospitalName</div>
-            <div style="font-size:10px; font-weight:800;">DIAGNOSTIC CASH COUNTER — COLLECTION SUMMARY</div>
-            <div style="font-size:9.5px;">@day.ToString("dd MMM yyyy") · @cashierName</div>
-        </div>
-        <div style="font-size:10.5px; line-height:1.5; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:6px;">
-            <div style="display:flex; justify-content:space-between;"><span>Receipts:</span><b>@daySummary.Receipts.Count</b></div>
-            <div style="display:flex; justify-content:space-between;"><span>Gross total:</span><b>@Money(daySummary.GrossTotal)</b></div>
-            <div style="display:flex; justify-content:space-between;"><span>Discount:</span><b>@Money(daySummary.Discount)</b></div>
-            <div style="display:flex; justify-content:space-between;"><span>Taken with receipts:</span><b>@Money(daySummary.BillCollected)</b></div>
-            <div style="display:flex; justify-content:space-between;"><span>Dues collected:</span><b>@Money(daySummary.DueCollected)</b></div>
-            <div style="display:flex; justify-content:space-between;"><span>Refunds:</span><b>- @Money(daySummary.Refunded)</b></div>
-            <div style="display:flex; justify-content:space-between; font-weight:900;"><span>Net collected:</span><b>@Money(daySummary.NetCollected)</b></div>
-            <div style="display:flex; justify-content:space-between;"><span>Cash:</span><b>@Money(daySummary.Cash)</b></div>
-            @foreach (var m in daySummary.NonCashByMethod.OrderBy(x => x.Key))
+        <PrintDocumentHeader Title="CASH COUNTER MONTHLY COLLECTION REPORT"
+                             Subtitle="@($"Diagnostic Billing · {month:MMMM yyyy} (date-wise) · Cash counter: {cashierName}")"
+                             DocNo="@($"CCM-{month:yyyyMM}-{cashierId}")"
+                             DocNoLabel="Report #" />
+        <table style="width:100%; border-collapse:collapse; font-size:10.5px; margin-top:8px;" border="1" cellpadding="4">
+            <thead>
+                <tr style="background:#f1f5f9;">
+                    <th>Date</th><th style="text-align:center;">Bills</th><th style="text-align:right;">Bill amount</th><th style="text-align:right;">Discount</th>
+                    <th style="text-align:right;">Payable</th><th style="text-align:right;">Taken with bills</th><th style="text-align:right;">Dues collected</th>
+                    <th style="text-align:right;">Refunds</th><th style="text-align:right;">Net collected</th><th style="text-align:right;">Cash</th><th style="text-align:right;">Due</th>
+                </tr>
+            </thead>
+            <tbody>
+                @if (monthDays.Count == 0)
+                {
+                    <tr><td colspan="11" style="text-align:center;">No bills in this month.</td></tr>
+                }
+                @foreach (var d in monthDays)
+                {
+                    <tr>
+                        <td>@d.From.ToString("dd MMM yyyy, ddd")</td><td style="text-align:center;">@d.Receipts.Count</td>
+                        <td style="text-align:right;">@d.GrossTotal.ToString("N2")</td><td style="text-align:right;">@d.Discount.ToString("N2")</td>
+                        <td style="text-align:right;">@d.Payable.ToString("N2")</td><td style="text-align:right;">@d.BillCollected.ToString("N2")</td>
+                        <td style="text-align:right;">@d.DueCollected.ToString("N2")</td><td style="text-align:right;">@d.Refunded.ToString("N2")</td>
+                        <td style="text-align:right; font-weight:700;">@d.NetCollected.ToString("N2")</td><td style="text-align:right;">@d.Cash.ToString("N2")</td>
+                        <td style="text-align:right;">@d.DueOutstanding.ToString("N2")</td>
+                    </tr>
+                }
+                <tr style="font-weight:800; background:#f8fafc;">
+                    <td>Total (@monthDays.Count days)</td><td style="text-align:center;">@monthTotal.Receipts.Count</td>
+                    <td style="text-align:right;">@monthTotal.GrossTotal.ToString("N2")</td><td style="text-align:right;">@monthTotal.Discount.ToString("N2")</td>
+                    <td style="text-align:right;">@monthTotal.Payable.ToString("N2")</td><td style="text-align:right;">@monthTotal.BillCollected.ToString("N2")</td>
+                    <td style="text-align:right;">@monthTotal.DueCollected.ToString("N2")</td><td style="text-align:right;">@monthTotal.Refunded.ToString("N2")</td>
+                    <td style="text-align:right;">@monthTotal.NetCollected.ToString("N2")</td><td style="text-align:right;">@monthTotal.Cash.ToString("N2")</td>
+                    <td style="text-align:right;">@monthTotal.DueOutstanding.ToString("N2")</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <table style="width:50%; border-collapse:collapse; font-size:11px; margin-top:10px;" border="1" cellpadding="5">
+            <tr style="background:#f1f5f9; font-weight:700;"><td>Payment method</td><td style="text-align:right;">Amount (৳)</td></tr>
+            <tr><td>Cash</td><td style="text-align:right;">@monthTotal.Cash.ToString("N2")</td></tr>
+            @foreach (var m in monthTotal.NonCashByMethod.OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase))
             {
-                <div style="display:flex; justify-content:space-between;"><span>@m.Key:</span><b>@Money(m.Value)</b></div>
+                <tr><td>@m.Key</td><td style="text-align:right;">@m.Value.ToString("N2")</td></tr>
             }
-            <div style="display:flex; justify-content:space-between;"><span>Due from patients:</span><b>@Money(daySummary.DueOutstanding)</b></div>
+            <tr style="font-weight:800;"><td>Net collected</td><td style="text-align:right;">@monthTotal.NetCollected.ToString("N2")</td></tr>
+        </table>
+
+        <div style="display:flex; justify-content:space-between; gap:40px; font-size:11px; margin-top:56px;">
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:4px;">Prepared by (Cash counter)<br />@cashierName</div>
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:4px;">Accounts</div>
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:4px;">Checked by</div>
         </div>
-        @foreach (var h in handovers.Where(x => x.Status != CashCounterHandoverStatus.Returned))
-        {
-            <div style="font-size:10px; line-height:1.45; border-bottom:1px dashed #000; padding-bottom:5px; margin-bottom:5px;">
-                <div>Sent @h.SentAt.ToString("hh:mm tt") (@h.PeriodFrom.ToString("hh:mm tt")–@h.PeriodTo.ToString("hh:mm tt")): cash @Money(h.CashAmount)</div>
-                @if (h.Status == CashCounterHandoverStatus.Received)
-                {
-                    <div><b>Received by @h.ReceivedByName</b> @h.ReceivedAt?.ToString("dd MMM hh:mm tt"): @Money(h.ReceivedAmount ?? 0)@(h.Variance is decimal v && v != 0 ? $" ({(v < 0 ? "short" : "excess")} {Money(Math.Abs(v))})" : "")</div>
-                }
-                else
-                {
-                    <div>Waiting to be received by Accounts</div>
-                }
-            </div>
-        }
-        <div style="display:flex; justify-content:space-between; gap:12px; font-size:9.5px; margin-top:28px;">
-            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:3px;">Cash counter</div>
-            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:3px;">Accounts</div>
-        </div>
-        <div style="text-align:center; font-size:9px; margin-top:10px;">Printed: @DateTime.Now.ToString("dd-MMM-yyyy hh:mm tt")</div>
+        <div style="text-align:right; font-size:9px; margin-top:12px; color:#475569;">Printed: @DateTime.Now.ToString("dd-MMM-yyyy hh:mm tt")</div>
     }
 </div>
 
+@* 80mm thermal month slip: one short line per day *@
+<div id="ccs-print-month-80mm" class="pos-receipt-80mm" style="display:none;">
+    @{ RenderMonthSlip(__builder); }
+</div>
+
+@* The same month slip on A5 paper *@
+<div id="ccs-print-month-a5" class="print-a5-sheet ccs-a5" style="display:none;">
+    <div class="ccs-a5-in">@{ RenderMonthSlip(__builder); }</div>
+</div>
+
 @code {
+    // Slip body shared by the 80mm thermal and the A5 print.
+    private void RenderDaySlip(RenderTreeBuilder __builder)
+    {
+        if (daySummary is not null)
+        {
+            <div style="text-align:center; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:6px;">
+                <div style="font-size:13px; font-weight:900;">@Branding.HospitalName</div>
+                <div style="font-size:10px; font-weight:800;">DIAGNOSTIC CASH COUNTER — COLLECTION SUMMARY</div>
+                <div style="font-size:9.5px;">@day.ToString("dd MMM yyyy") · @cashierName</div>
+            </div>
+            <div style="font-size:10.5px; line-height:1.5; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:6px;">
+                <div style="display:flex; justify-content:space-between;"><span>Receipts:</span><b>@daySummary.Receipts.Count</b></div>
+                <div style="display:flex; justify-content:space-between;"><span>Gross total:</span><b>@Money(daySummary.GrossTotal)</b></div>
+                <div style="display:flex; justify-content:space-between;"><span>Discount:</span><b>@Money(daySummary.Discount)</b></div>
+                <div style="display:flex; justify-content:space-between;"><span>Taken with receipts:</span><b>@Money(daySummary.BillCollected)</b></div>
+                <div style="display:flex; justify-content:space-between;"><span>Dues collected:</span><b>@Money(daySummary.DueCollected)</b></div>
+                <div style="display:flex; justify-content:space-between;"><span>Refunds:</span><b>- @Money(daySummary.Refunded)</b></div>
+                <div style="display:flex; justify-content:space-between; font-weight:900;"><span>Net collected:</span><b>@Money(daySummary.NetCollected)</b></div>
+                <div style="display:flex; justify-content:space-between;"><span>Cash:</span><b>@Money(daySummary.Cash)</b></div>
+                @foreach (var m in daySummary.NonCashByMethod.OrderBy(x => x.Key))
+                {
+                    <div style="display:flex; justify-content:space-between;"><span>@m.Key:</span><b>@Money(m.Value)</b></div>
+                }
+                <div style="display:flex; justify-content:space-between;"><span>Due from patients:</span><b>@Money(daySummary.DueOutstanding)</b></div>
+            </div>
+            @if (daySummary.Receipts.Count > 0)
+            {
+                <table style="width:100%; border-collapse:collapse; font-size:9.5px; border-bottom:1px dashed #000; margin-bottom:6px;">
+                    <tr style="font-weight:800;"><td style="border-bottom:1px dashed #000;">Receipt</td><td style="border-bottom:1px dashed #000;">Time</td><td style="text-align:right; border-bottom:1px dashed #000;">Paid</td><td style="text-align:right; border-bottom:1px dashed #000;">Due</td></tr>
+                    @foreach (var r in daySummary.Receipts)
+                    {
+                        <tr><td>@r.MemoId</td><td>@r.Time.ToString("hh:mm tt")</td><td style="text-align:right;">@r.CollectedWithBill.ToString("N0")</td><td style="text-align:right;">@r.Due.ToString("N0")</td></tr>
+                    }
+                </table>
+            }
+            @foreach (var h in handovers.Where(x => x.Status != CashCounterHandoverStatus.Returned))
+            {
+                <div style="font-size:10px; line-height:1.45; border-bottom:1px dashed #000; padding-bottom:5px; margin-bottom:5px;">
+                    <div>Sent @h.SentAt.ToString("hh:mm tt") (@h.PeriodFrom.ToString("hh:mm tt")–@h.PeriodTo.ToString("hh:mm tt")): cash @Money(h.CashAmount)</div>
+                    @if (h.Status == CashCounterHandoverStatus.Received)
+                    {
+                        <div><b>Received by @h.ReceivedByName</b> @h.ReceivedAt?.ToString("dd MMM hh:mm tt"): @Money(h.ReceivedAmount ?? 0)@(h.Variance is decimal v && v != 0 ? $" ({(v < 0 ? "short" : "excess")} {Money(Math.Abs(v))})" : "")</div>
+                    }
+                    else
+                    {
+                        <div>Waiting to be received by Accounts</div>
+                    }
+                </div>
+            }
+            <div style="display:flex; justify-content:space-between; gap:12px; font-size:9.5px; margin-top:28px;">
+                <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:3px;">Cash counter</div>
+                <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:3px;">Accounts</div>
+            </div>
+            <div style="text-align:center; font-size:9px; margin-top:10px;">Printed: @DateTime.Now.ToString("dd-MMM-yyyy hh:mm tt")</div>
+    }
+    }
+
+    // Slip body shared by the 80mm thermal and the A5 print.
+    private void RenderMonthSlip(RenderTreeBuilder __builder)
+    {
+        if (monthTotal is not null)
+        {
+            <div style="text-align:center; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:6px;">
+                <div style="font-size:13px; font-weight:900;">@Branding.HospitalName</div>
+                <div style="font-size:10px; font-weight:800;">DIAGNOSTIC CASH COUNTER — MONTHLY SUMMARY</div>
+                <div style="font-size:9.5px;">@month.ToString("MMMM yyyy") · @cashierName</div>
+            </div>
+            <table style="width:100%; border-collapse:collapse; font-size:9.5px;">
+                <tr style="font-weight:800;"><td style="border-bottom:1px dashed #000;">Date</td><td style="text-align:center; border-bottom:1px dashed #000;">Bills</td><td style="text-align:right; border-bottom:1px dashed #000;">Bill amt</td><td style="text-align:right; border-bottom:1px dashed #000;">Net coll.</td></tr>
+                @foreach (var d in monthDays)
+                {
+                    <tr><td>@d.From.ToString("dd MMM")</td><td style="text-align:center;">@d.Receipts.Count</td><td style="text-align:right;">@d.GrossTotal.ToString("N0")</td><td style="text-align:right;">@d.NetCollected.ToString("N0")</td></tr>
+                }
+                <tr style="font-weight:900;"><td style="border-top:1px dashed #000;">Total</td><td style="text-align:center; border-top:1px dashed #000;">@monthTotal.Receipts.Count</td><td style="text-align:right; border-top:1px dashed #000;">@monthTotal.GrossTotal.ToString("N0")</td><td style="text-align:right; border-top:1px dashed #000;">@monthTotal.NetCollected.ToString("N0")</td></tr>
+            </table>
+            <div style="font-size:10.5px; line-height:1.5; border-top:1px dashed #000; margin-top:6px; padding-top:6px;">
+                <div style="display:flex; justify-content:space-between;"><span>Discount:</span><b>@Money(monthTotal.Discount)</b></div>
+                <div style="display:flex; justify-content:space-between;"><span>Dues collected:</span><b>@Money(monthTotal.DueCollected)</b></div>
+                <div style="display:flex; justify-content:space-between;"><span>Refunds:</span><b>- @Money(monthTotal.Refunded)</b></div>
+                <div style="display:flex; justify-content:space-between;"><span>Cash:</span><b>@Money(monthTotal.Cash)</b></div>
+                @foreach (var m in monthTotal.NonCashByMethod.OrderBy(x => x.Key))
+                {
+                    <div style="display:flex; justify-content:space-between;"><span>@m.Key:</span><b>@Money(m.Value)</b></div>
+                }
+                <div style="display:flex; justify-content:space-between;"><span>Due from patients:</span><b>@Money(monthTotal.DueOutstanding)</b></div>
+            </div>
+            <div style="display:flex; justify-content:space-between; gap:12px; font-size:9.5px; margin-top:28px;">
+                <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:3px;">Cash counter</div>
+                <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:3px;">Accounts</div>
+            </div>
+            <div style="text-align:center; font-size:9px; margin-top:10px;">Printed: @DateTime.Now.ToString("dd-MMM-yyyy hh:mm tt")</div>
+    }
+    }
+
     [Parameter] public EventCallback OnClose { get; set; }
 
     private DateTime day = DateTime.Today;
@@ -450,6 +704,12 @@
     private CounterDetails? details;
     private List<CashCounterHandover> handovers = [];
     private bool busy;
+    private bool maximized;
+    private bool monthView;
+    private DateTime month = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+    private CounterSummary? monthTotal;
+    private List<CounterSummary> monthDays = [];
+    private static DateTime ThisMonth => new(DateTime.Today.Year, DateTime.Today.Month, 1);
     private string error = "", notice = "";
 
     protected override async Task OnInitializedAsync()
@@ -485,6 +745,71 @@
         notice = "";
         details = null;
         await LoadAsync();
+    }
+
+    private async Task SetViewAsync(bool toMonth)
+    {
+        if (monthView == toMonth) return;
+        monthView = toMonth;
+        error = ""; notice = "";
+        if (monthView && monthTotal is null) await LoadMonthAsync();
+    }
+
+    private async Task LoadMonthAsync()
+    {
+        error = "";
+        if (cashierId <= 0) return;
+        busy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            (monthTotal, monthDays) = await CashCounterSummary.MonthByDayAsync(db, cashierId, month, DateTime.Now);
+        }
+        catch (Exception ex) { error = ex.GetBaseException().Message; }
+        finally { busy = false; }
+    }
+
+    private async Task SetMonthAsync(DateTime value)
+    {
+        var m = new DateTime(value.Year, value.Month, 1);
+        month = m > ThisMonth ? ThisMonth : m;
+        monthTotal = null;
+        monthDays = [];
+        await LoadMonthAsync();
+    }
+
+    private Task OnMonthChanged(ChangeEventArgs e) =>
+        DateTime.TryParseExact(e.Value?.ToString(), "yyyy-MM", System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out var m) ? SetMonthAsync(m) : Task.CompletedTask;
+
+    private async Task OpenDayAsync(DateTime value)
+    {
+        monthView = false;
+        await SetDayAsync(value);
+    }
+
+    private async Task PrintMonthAsync()
+    {
+        StateHasChanged();
+        await JS.InvokeVoidAsync("hpm.printElement", "ccs-print-month-a4", $"Monthly Collection {month:MM-yyyy}");
+    }
+
+    private async Task PrintA5Async()
+    {
+        StateHasChanged();
+        await JS.InvokeVoidAsync("hpm.printElement", "ccs-print-a5", $"Collection Summary {day:dd-MM-yyyy}");
+    }
+
+    private async Task PrintMonthA5Async()
+    {
+        StateHasChanged();
+        await JS.InvokeVoidAsync("hpm.printElement", "ccs-print-month-a5", $"Monthly Collection {month:MM-yyyy}");
+    }
+
+    private async Task PrintMonthSlipAsync()
+    {
+        StateHasChanged();
+        await JS.InvokeVoidAsync("hpm.printElement", "ccs-print-month-80mm", $"Monthly Collection {month:MM-yyyy}");
     }
 
     private Task OnDateChanged(ChangeEventArgs e) =>
