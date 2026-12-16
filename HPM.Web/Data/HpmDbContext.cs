@@ -958,6 +958,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         service.Property(x => x.DiscountValue).HasColumnName("Discount_Value").HasColumnType("numeric(18,2)");
         service.Property(x => x.DiscountStart).HasColumnName("Discount_Start");
         service.Property(x => x.DiscountEnd).HasColumnName("Discount_End");
+        service.Property(x => x.NeedsBlood).HasColumnName("Needs_Blood");
+        service.Property(x => x.IsAutoNeedle).HasColumnName("Is_Auto_Needle");
         service.HasIndex(x => new { x.CategoryID, x.Name });
         service.HasIndex(x => new { x.CategoryID, x.Sku }).IsUnique().HasFilter("[SKU] IS NOT NULL AND [SKU] <> ''");
         service.HasIndex(x => new { x.CategoryID, x.GenericID });

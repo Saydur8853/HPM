@@ -582,6 +582,10 @@
                                                         @if (billingMaterials.ContainsKey(item.TestID))
                                                         {
                                                             <span class="diag-test-cat-pill">@I18n.T("Material", "মেটেরিয়াল")</span>
+                                                            @if (autoNeedle.IsAutoRow(item))
+                                                            {
+                                                                <span class="diag-auto-needle-pill" title="@I18n.T("Added for the blood test. Remove it with ✕ if not needed.", "রক্তের টেস্টের জন্য যোগ হয়েছে। দরকার না হলে ✕ দিয়ে মুছুন।")">@I18n.T("Auto", "অটো")</span>
+                                                            }
                                                         }
                                                         else if (!item.PackageId.HasValue && DiagnosticTestRouting.IsDiscountExcluded(service))
                                                         {
@@ -1885,6 +1889,7 @@
         await LoadRoomAssignmentsAsync(db);
         await LoadBillPackagesAsync(db);
         billingMaterials = await db.Services.AsNoTracking().Where(x => x.DiagnosticType == DiagnosticTestRouting.Material).ToDictionaryAsync(x => x.ID);
+        autoNeedle.Needle = billingMaterials.Values.Where(x => x.IsAutoNeedle).OrderBy(x => x.ID).FirstOrDefault();
         await LoadPaymentMethodsAsync(db);
 
         recentMemos = await db.EmergencyMemos.AsNoTracking()
@@ -2170,6 +2175,7 @@
                 .SelectWithoutPhoto()
                 .SingleOrDefaultAsync();
         editor = NewMemo();
+        autoNeedle.Reset();
         discountPercent = 0;
         fixedDiscountAmount = 0;
         editor.EncounterID = encounter.ID;
@@ -2188,6 +2194,7 @@
         activeOrderId = order.ID;
         paidManuallyEdited = false;
         RecalculateTotals();
+        SyncAutoNeedle();
         Success(I18n.IsBangla ? $"ডাক্তারি অর্ডার #{order.ID} বিলিংয়ের জন্য লোড হয়েছে।" : $"Doctor order #{order.ID} loaded for billing.");
     }
 
@@ -3228,6 +3235,7 @@
 
         ResetItemEntry();
         RecalculateTotals();
+        SyncAutoNeedle();
     }
 
     private async Task LoadBillPackagesAsync(HpmDbContext db) =>
@@ -3258,6 +3266,7 @@
 
             if (editor.Items.Any(x => x.PackageId == package.Id))
                 throw new InvalidOperationException($"{package.Name} is already on this bill.");
+            autoNeedle.YieldTo(editor.Items, lines.Select(line => line.TestID));
             var duplicate = lines.FirstOrDefault(line => editor.Items.Any(x => x.TestID == line.TestID));
             if (duplicate is not null)
                 throw new InvalidOperationException($"{services[duplicate.TestID].Name} is already on this bill. Remove the existing item or package first.");
@@ -3274,6 +3283,7 @@
             }
             ResetItemEntry();
             RecalculateTotals();
+            SyncAutoNeedle();
         }
         catch (InvalidOperationException ex) { Fail(ex.Message); }
         catch (DbException ex)
@@ -3297,10 +3307,15 @@
             editor.Items.RemoveAll(x => x.PackageId == packageId);
         }
         else
+        {
+            // A needle the counter removes by hand stays off this bill.
+            autoNeedle.NoteRemoved(item);
             editor.Items.Remove(item);
+        }
 
         for (var i = 0; i < editor.Items.Count; i++) editor.Items[i].SLNo = i + 1;
         RecalculateTotals();
+        SyncAutoNeedle();
     }
 
     private async Task ClearAllItems()
@@ -3317,7 +3332,18 @@
             });
         if (!ok) return;
         editor.Items.Clear();
+        autoNeedle.Reset();
         RecalculateTotals();
+    }
+
+    // The needle from Investigations Setup, added once to a new OPD bill that has a blood test.
+    private readonly DiagnosticAutoNeedle autoNeedle = new();
+
+    private void SyncAutoNeedle()
+    {
+        var bloodTests = availableServices.Where(x => x.NeedsBlood).Select(x => x.ID).ToHashSet();
+        if (autoNeedle.Sync(editor.Items, isNewBill: editor.ID == 0, isOpd: !isIpdMode, bloodTests.Contains))
+            RecalculateTotals();
     }
 
     private void RecalculateTotals()
@@ -3878,6 +3904,7 @@
                 : await db.Services.AsNoTracking().Where(service => EF.Constant(historicalIds).Contains(service.ID)).ToDictionaryAsync(service => service.ID);
             await LoadRoomAssignmentsAsync(db);
             editor = full;
+            autoNeedle.Reset();
             historicalBillServices = historical;
             if (full.Items.Any(x => x.PackageId.HasValue))
             {
@@ -4138,6 +4165,7 @@
         showPatientIdSuggestions = false;
         PatientSelection.Clear();
         editor = NewMemo();
+        autoNeedle.Reset();
         ageUnit = "Y";
         sameContactCount = 0;
         patientIdSearch = string.Empty;
@@ -4182,6 +4210,7 @@
         currentPatientType = type;
         editor.PatientType = type;
         RecalculateTotals();
+        SyncAutoNeedle();
         StateHasChanged();
     }
 
