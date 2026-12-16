@@ -745,6 +745,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         e.Property(x => x.TransDate).HasColumnName("Trans_Date").HasColumnType("datetime");
         e.Property(x => x.PatientID).HasColumnName("Patient_ID").HasMaxLength(11);
         e.Property(x => x.DoctorID).HasColumnName("Doctor_ID");
+        e.Property(x => x.ReferredByName).HasColumnName("Referred_By_Name").HasMaxLength(100);
         e.Property(x => x.ModuleID).HasColumnName("Module_ID");
         e.Property(x => x.EnteredBy).HasColumnName("Entered_By");
         e.Property(x => x.EncounterID).HasColumnName("Encounter_ID");

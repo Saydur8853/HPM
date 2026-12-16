@@ -87,6 +87,11 @@ public sealed class CashMemoDInvestigation
     public DateTime TransDate { get; set; } = DateTime.Now;
     [StringLength(11)] public string? PatientID { get; set; }
     public int? DoctorID { get; set; }
+    /// <summary>
+    /// Referring doctor typed by hand when they are not in the doctors list (e.g. from another hospital).
+    /// Used only when DoctorID is empty; such a referral earns no commission.
+    /// </summary>
+    [StringLength(100)] public string? ReferredByName { get; set; }
     public int? ModuleID { get; set; }
     public int EnteredBy { get; set; } = 1;
     public long? EncounterID { get; set; }
