@@ -16,6 +16,11 @@
 
 <PageTitle>@(isIpdMode ? I18n.T("IPD Cash Memo") : I18n.T("OPD Cash Memo")) | @Branding.HospitalName</PageTitle>
 
+@if (showCounterSummary)
+{
+    <CashCounterSummaryModal OnClose="() => showCounterSummary = false" />
+}
+
 <div class="diagnostic-classic-fit">
     <!-- Unified Top Action & Status Bar -->
     <div class="diagnostic-classic-topbar">
@@ -68,6 +73,12 @@
             {
                 <button type="button" class="btn btn-secondary tickets-btn doctor-orders-pill-btn" @onclick="OpenDoctorOrdersModal" title="@I18n.T("View Pending Doctor Orders")">
                     @pendingOrders.Count @I18n.T("Doctor Order(s)")
+                </button>
+            }
+            @if (!isIpdMode)
+            {
+                <button type="button" class="btn btn-secondary tickets-btn ccs-open-btn" @onclick="() => showCounterSummary = true" title="@I18n.T("Today's collection summary and send to Accounts", "আজকের কালেকশন সামারি ও Accounts-এ পাঠানো")">
+                    📊 @I18n.T("Collection Summary", "কালেকশন সামারি")
                 </button>
             }
             <button type="button" class="btn btn-primary tickets-btn" @onclick="Reset" title="@I18n.T("New Diagnostic Bill")">
@@ -1619,8 +1630,25 @@
             .ThenBy(d => d.Name);
     }
 
-    private List<DoctorsProfile> FilteredDoctors => GetFilteredDoctorsQuery().Take(visibleDoctorCount).ToList();
-    private bool hasMoreDoctorSuggestions => GetFilteredDoctorsQuery().Count() > visibleDoctorCount;
+    // The suggestion list is read several times per render; filter and sort the ~5k doctors once per change.
+    private (List<DoctorsProfile> Source, string Search, int? Selected, int Visible) doctorFilterKey;
+    private List<DoctorsProfile> doctorFilterMatches = [];
+    private List<DoctorsProfile> DoctorMatches
+    {
+        get
+        {
+            var key = (doctors, doctorSearchQuery, (int?)editor.DoctorID, visibleDoctorCount);
+            if (!ReferenceEquals(doctorFilterKey.Source, doctors) || doctorFilterKey.Search != key.doctorSearchQuery
+                || doctorFilterKey.Selected != key.Item3 || doctorFilterKey.Visible != visibleDoctorCount)
+            {
+                doctorFilterMatches = GetFilteredDoctorsQuery().Take(visibleDoctorCount + 1).ToList();
+                doctorFilterKey = key;
+            }
+            return doctorFilterMatches;
+        }
+    }
+    private List<DoctorsProfile> FilteredDoctors => DoctorMatches.Take(visibleDoctorCount).ToList();
+    private bool hasMoreDoctorSuggestions => DoctorMatches.Count > visibleDoctorCount;
 
     private static readonly (string Key, string Label, string Icon)[] sexOptions = [("Male", "Male", "♂"), ("Female", "Female", "♀"), ("Other", "Other", "⚥")];
     private int selectedTestId = 0;
@@ -2095,11 +2123,6 @@
         }
     }
 
-    private void TogglePendingOrders()
-    {
-        showPendingOnly = !showPendingOnly;
-    }
-
     private async Task LoadOrderAsync(long orderId)
     {
         await using var db = await DbFactory.CreateDbContextAsync();
@@ -2500,11 +2523,6 @@
     {
         if (string.IsNullOrWhiteSpace(editor.Contact)) return;
         await SmartSearchPatientAsync(editor.Contact.Trim());
-    }
-
-    private async Task HandleIpdRegKeyDown(KeyboardEventArgs e)
-    {
-        if (e.Key == "Enter") await LoadAdmissionAsync();
     }
 
     private async Task LoadAdmissionAsync()
@@ -3801,13 +3819,6 @@
         }
     }
 
-    private async Task DeleteMemoAsync(CashMemoDInvestigation m)
-    {
-        if (!await ConfirmDiscardUnsavedAsync()) return;
-        await SelectAsync(m);
-        await DeleteAsync();
-    }
-
     private async Task DeleteAsync()
     {
         var confirmMsg = I18n.IsBangla ? $"ডায়াগনস্টিক মেমো #{editor.ID} মুছে ফেলতে চান?" : $"Delete diagnostic memo #{editor.ID}?";
@@ -3913,14 +3924,6 @@
                 ?? historicalBillServices.GetValueOrDefault(item.TestID))
             .OfType<Service>();
         return DiagnosticRoomRouting.Resolve(tests, serviceCategories, roomAssignments);
-    }
-
-    private async Task HandleDiagScanKeyDown(KeyboardEventArgs e)
-    {
-        if (e.Key == "Enter")
-        {
-            await ProcessDiagScanAsync();
-        }
     }
 
     [JSInvokable]
@@ -4034,8 +4037,6 @@
         }
     }
 
-    private void ClearDiagScan() => diagScanQuery = "";
-
     private async Task<int> CurrentUserIdAsync()
     {
         var user = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
@@ -4094,16 +4095,6 @@
         RecalculateTotals();
         StateHasChanged();
     }
-
-    private bool HasModeSwitchData() =>
-        editor.ID > 0
-        || activeOrderId.HasValue
-        || editor.Items.Count > 0
-        || !string.IsNullOrWhiteSpace(editor.PatientID)
-        || !string.IsNullOrWhiteSpace(editor.RegNo)
-        || !string.IsNullOrWhiteSpace(editor.PatientName)
-        || !string.IsNullOrWhiteSpace(editor.Contact)
-        || !string.IsNullOrWhiteSpace(editor.Remarks);
 
     private string ServiceName(int id)
     {
@@ -4273,6 +4264,9 @@
 
     /// <summary>Set by a save that posted a due-collection receipt, for the success message.</summary>
     private (decimal Amount, string Method)? lastDueCollected;
+
+    /// <summary>The cash counter's collection summary window is open.</summary>
+    private bool showCounterSummary;
 
     /// <summary>Reference prefix of the due receipts of a memo: "DIAG-DUE:{memoId}:" + yyyyMMddHHmmss. The trailing ':' keeps memo 12 apart from 123.</summary>
     private static string DueReferencePrefix(long memoId) => $"DIAG-DUE:{memoId}:";

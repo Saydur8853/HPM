@@ -1,0 +1,218 @@
+@using System.Security.Claims
+@using HPM.Web.Security
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject AuthenticationStateProvider AuthStateProvider
+@inject IJSRuntime JS
+
+@* Accounts: collection summaries sent by the cash counters; receive (counted cash) or return them. *@
+<div class="acc-card ccs-inbox">
+    <div class="acc-card-header">
+        <div>
+            <h2 class="acc-card-title">
+                <span>📥 @I18n.T("Collections from cash counters", "ক্যাশ কাউন্টার থেকে আসা কালেকশন")</span>
+                @if (pendingCount > 0)
+                {
+                    <span class="ccs-count">@pendingCount</span>
+                }
+            </h2>
+            <div style="font-size:11px; color:#64748b;">@I18n.T("Count the cash, then receive. Your name is recorded as the receiver.", "টাকা গুনে রিসিভ করুন। রিসিভকারী হিসেবে আপনার নাম রেকর্ড হবে।")</div>
+        </div>
+        <div class="ccs-tabs">
+            <button type="button" class="ccs-chip @(tab == "pending" ? "on" : "")" @onclick='() => SetTabAsync("pending")'>@I18n.T("To receive", "রিসিভ বাকি") (@pendingCount)</button>
+            <button type="button" class="ccs-chip @(tab == "received" ? "on" : "")" @onclick='() => SetTabAsync("received")'>@I18n.T("Received", "রিসিভড")</button>
+            <button type="button" class="ccs-chip @(tab == "returned" ? "on" : "")" @onclick='() => SetTabAsync("returned")'>@I18n.T("Returned", "ফেরত")</button>
+            <button type="button" class="ccs-chip" title="@I18n.T("Refresh", "রিফ্রেশ")" disabled="@busy" @onclick="LoadAsync">↻</button>
+        </div>
+    </div>
+    <div class="acc-card-body">
+        @if (!string.IsNullOrWhiteSpace(error))
+        {
+            <div class="ccs-alert danger">⚠ @error</div>
+        }
+        @if (!string.IsNullOrWhiteSpace(notice))
+        {
+            <div class="ccs-alert ok">✓ @notice</div>
+        }
+        @if (rows.Count == 0)
+        {
+            <div class="ccs-empty">
+                @(tab == "pending" ? I18n.T("Nothing waiting to be received.", "রিসিভের অপেক্ষায় কিছু নেই।") : I18n.T("Nothing in the last 30 days.", "গত ৩০ দিনে কিছু নেই।"))
+            </div>
+        }
+        <div class="ccs-cards">
+            @foreach (var h in rows)
+            {
+                var input = Input(h.ID);
+                var mismatch = input.Counted is decimal c && c != h.CashAmount;
+                <div class="ccs-card @h.Status.ToLowerInvariant()">
+                    <div class="t">
+                        <b>@(h.CashierName ?? $"User #{h.CashierID}") · @h.Module</b>
+                        <span class="ccs-pill @(h.Status == CashCounterHandoverStatus.Received ? "ok" : h.Status == CashCounterHandoverStatus.Returned ? "back" : "wait")">
+                            @(h.Status == CashCounterHandoverStatus.Received ? I18n.T("✓ Received", "✓ রিসিভড") : h.Status == CashCounterHandoverStatus.Returned ? I18n.T("↩ Returned", "↩ ফেরত") : I18n.T("To receive", "রিসিভ বাকি"))
+                        </span>
+                    </div>
+                    <div class="s">@h.BusinessDate.ToString("dd MMM yyyy") · @h.PeriodFrom.ToString("hh:mm tt") – @h.PeriodTo.ToString("hh:mm tt") · @h.ReceiptCount @I18n.T("receipts", "টি রিসিট") · @I18n.T("sent", "পাঠানো") @h.SentAt.ToString("hh:mm tt")</div>
+                    <div class="ccs-ln"><span>@I18n.T("Net collected", "মোট আদায়")</span><span>@Money(h.NetCollected)</span></div>
+                    @foreach (var m in CashCounterSummary.ParseBreakdown(h.MethodBreakdown))
+                    {
+                        <div class="ccs-ln"><span>@m.Method</span><span>@Money(m.Amount)</span></div>
+                    }
+                    @if (h.Refunded > 0)
+                    {
+                        <div class="ccs-ln"><span>@I18n.T("Refunds", "ফেরত দেওয়া")</span><span>− @Money(h.Refunded)</span></div>
+                    }
+                    <div class="ccs-ln t cash"><span>@I18n.T("Cash to receive", "নগদ জমা আসবে")</span><span>@Money(h.CashAmount)</span></div>
+
+                    @if (h.Status == CashCounterHandoverStatus.Sent)
+                    {
+                        <div class="ccs-form">
+                            <label>
+                                <span>@I18n.T("Counted cash (৳)", "গুনে পাওয়া নগদ (৳)")</span>
+                                <input type="number" min="0" step="1" class="classic-input" value="@input.Counted" @onchange="e => input.Counted = decimal.TryParse(e.Value?.ToString(), out var v) ? v : null" />
+                            </label>
+                            <label>
+                                <span>@I18n.T("Note", "মন্তব্য") @(mismatch ? "*" : "")</span>
+                                <input class="classic-input" placeholder="@(mismatch ? I18n.T("Why it does not match", "কেন মেলেনি") : I18n.T("Optional", "ঐচ্ছিক"))" @bind="input.Note" @bind:event="oninput" />
+                            </label>
+                        </div>
+                        @if (mismatch)
+                        {
+                            var v = input.Counted!.Value - h.CashAmount;
+                            <div class="ccs-alert danger small">⚠ @I18n.T("Counted cash is", "পাঠানো টাকার চেয়ে") @Money(Math.Abs(v)) @(v < 0 ? I18n.T("short", "কম") : I18n.T("excess", "বেশি"))</div>
+                        }
+                        <div class="ccs-actions">
+                            <button type="button" class="btn btn-secondary tickets-btn" disabled="@busy" @onclick="() => ReturnAsync(h)">↩ @I18n.T("Return", "ফেরত পাঠান")</button>
+                            <button type="button" class="btn tickets-btn ccs-receive" disabled="@(busy || h.CashierID == userId)" title="@(h.CashierID == userId ? I18n.T("You cannot receive your own collection.", "নিজের কালেকশন নিজে রিসিভ করা যায় না।") : null)" @onclick="() => ReceiveAsync(h)">✓ @I18n.T("Receive", "রিসিভ করুন")</button>
+                        </div>
+                    }
+                    else if (h.Status == CashCounterHandoverStatus.Received)
+                    {
+                        <div class="ccs-by ok">
+                            ✓ @I18n.T("Received by", "রিসিভ করেছেন") <b>@h.ReceivedByName</b> · @h.ReceivedAt?.ToString("dd MMM, hh:mm tt") · @Money(h.ReceivedAmount ?? 0)
+                            @if (h.Variance is decimal v && v != 0)
+                            {
+                                <span class="@(v < 0 ? "short" : "excess")"> (@(v < 0 ? I18n.T("short", "কম") : I18n.T("excess", "বেশি")) @Money(Math.Abs(v)))</span>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(h.ReceiveNote))
+                            {
+                                <div>@h.ReceiveNote</div>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="ccs-by back">↩ @I18n.T("Returned by", "ফেরত পাঠিয়েছেন") <b>@h.ReturnedByName</b> · @h.ReturnedAt?.ToString("dd MMM, hh:mm tt")<div>@h.ReturnReason</div></div>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    /// <summary>Told the number of summaries waiting to be received after every load.</summary>
+    [Parameter] public EventCallback<int> OnPendingCountChanged { get; set; }
+
+    private sealed class ReceiveInput { public decimal? Counted { get; set; } public string Note { get; set; } = ""; }
+
+    private string tab = "pending";
+    private List<CashCounterHandover> rows = [];
+    private readonly Dictionary<long, ReceiveInput> inputs = [];
+    private int pendingCount;
+    private int userId;
+    private string userName = "";
+    private bool busy;
+    private string error = "", notice = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        userId = int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
+        userName = AppUser.GetEffectiveName(principal, "User");
+        await LoadAsync();
+    }
+
+    private ReceiveInput Input(long id)
+    {
+        if (!inputs.TryGetValue(id, out var input))
+        {
+            var row = rows.FirstOrDefault(x => x.ID == id);
+            inputs[id] = input = new ReceiveInput { Counted = row?.CashAmount };
+        }
+        return input;
+    }
+
+    private async Task SetTabAsync(string value) { tab = value; notice = ""; await LoadAsync(); }
+
+    private async Task LoadAsync()
+    {
+        busy = true; error = "";
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            pendingCount = await db.CashCounterHandovers.CountAsync(x => x.Status == CashCounterHandoverStatus.Sent);
+            await OnPendingCountChanged.InvokeAsync(pendingCount);
+            var since = DateTime.Today.AddDays(-30);
+            var q = db.CashCounterHandovers.AsNoTracking();
+            rows = tab switch
+            {
+                "received" => await q.Where(x => x.Status == CashCounterHandoverStatus.Received && x.ReceivedAt >= since).OrderByDescending(x => x.ReceivedAt).Take(100).ToListAsync(),
+                "returned" => await q.Where(x => x.Status == CashCounterHandoverStatus.Returned && x.ReturnedAt >= since).OrderByDescending(x => x.ReturnedAt).Take(100).ToListAsync(),
+                _ => await q.Where(x => x.Status == CashCounterHandoverStatus.Sent).OrderBy(x => x.SentAt).ToListAsync()
+            };
+        }
+        catch (Exception ex) { error = ex.GetBaseException().Message; }
+        finally { busy = false; }
+    }
+
+    private async Task ReceiveAsync(CashCounterHandover h)
+    {
+        if (busy) return;
+        var input = Input(h.ID);
+        if (input.Counted is not decimal counted || counted < 0) { error = I18n.T("Enter the cash you counted.", "গুনে পাওয়া নগদের পরিমাণ লিখুন।"); return; }
+        if (counted != h.CashAmount && string.IsNullOrWhiteSpace(input.Note)) { error = I18n.T("Counted cash does not match. Write the reason in the note.", "টাকা মেলেনি। মন্তব্যে কারণ লিখুন।"); return; }
+        var question = I18n.IsBangla
+            ? $"{h.CashierName}-এর {h.BusinessDate:dd MMM} তারিখের কালেকশন রিসিভ করবেন?\nগুনে পাওয়া নগদ: {Money(counted)}"
+            : $"Receive {h.CashierName}'s collection of {h.BusinessDate:dd MMM}?\nCounted cash: {Money(counted)}";
+        if (!await JS.InvokeAsync<bool>("hpm.confirm", question)) return;
+        busy = true; error = ""; notice = "";
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            await CashCounterSummary.ReceiveAsync(db, h.ID, userId, userName, counted, input.Note, DateTime.Now);
+            notice = I18n.IsBangla ? $"রিসিভ হয়েছে: {h.CashierName} · {Money(counted)}। ক্যাশ কাউন্টারে আপনার নাম দেখাবে।" : $"Received: {h.CashierName} · {Money(counted)}. The counter will see your name.";
+            inputs.Remove(h.ID);
+        }
+        catch (Exception ex) { error = Friendly(ex.GetBaseException().Message); }
+        finally { busy = false; }
+        await LoadAsync();
+    }
+
+    private async Task ReturnAsync(CashCounterHandover h)
+    {
+        if (busy) return;
+        var reason = await JS.InvokeAsync<string?>("hpm.prompt", I18n.IsBangla ? $"{h.CashierName}-এর কালেকশন ফেরত পাঠানোর কারণ:" : $"Why return {h.CashierName}'s collection?");
+        if (string.IsNullOrWhiteSpace(reason)) return;
+        busy = true; error = ""; notice = "";
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            await CashCounterSummary.ReturnAsync(db, h.ID, userId, userName, reason, DateTime.Now);
+            notice = I18n.IsBangla ? $"{h.CashierName}-এর কাছে ফেরত পাঠানো হয়েছে।" : $"Returned to {h.CashierName}.";
+        }
+        catch (Exception ex) { error = Friendly(ex.GetBaseException().Message); }
+        finally { busy = false; }
+        await LoadAsync();
+    }
+
+    private static string Money(decimal amount) => "৳ " + amount.ToString("N0");
+
+    private string Friendly(string message) => message switch
+    {
+        "You cannot receive your own collection." => I18n.T(message, "নিজের কালেকশন নিজে রিসিভ করা যায় না।"),
+        "You cannot return your own collection." => I18n.T(message, "নিজের কালেকশন নিজে ফেরত পাঠানো যায় না।"),
+        "Counted cash does not match. Write the reason in the note." => I18n.T(message, "টাকা মেলেনি। মন্তব্যে কারণ লিখুন।"),
+        _ when message.StartsWith("This summary is already", StringComparison.Ordinal) => I18n.T(message, "এটি আগেই অন্য কেউ রিসিভ বা ফেরত করেছেন। তালিকা রিফ্রেশ করা হয়েছে।"),
+        _ => message
+    };
+}

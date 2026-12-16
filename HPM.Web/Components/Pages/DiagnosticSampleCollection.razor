@@ -846,6 +846,9 @@ else if (showCollectionModal && modalBill != null)
     private List<CollectionItem> filteredItems = [];
     private Dictionary<int, Service> cachedServices = [];
     private Dictionary<int, ServiceCategory> cachedCategories = [];
+    private Dictionary<int, Service> pathologyServices = [];
+    private int[] pathologyCategoryIds = [];
+    private bool reloadMasters;
     private string statusFilter = "all";
     private static readonly (string Status, string Label)[] QueueTabs =
     [
@@ -935,11 +938,10 @@ else if (showCollectionModal && modalBill != null)
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
-            cachedCategories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(x => x.ID);
-            cachedServices = await db.Services.AsNoTracking().ToDictionaryAsync(x => x.ID);
+            await EnsureMastersAsync(db, reloadMasters);
+            reloadMasters = false;
 
-            var pathologyIds = cachedServices.Values.Where(s => DiagnosticTestRouting.IsPathology(s,
-                s.CategoryID.HasValue ? cachedCategories.GetValueOrDefault(s.CategoryID.Value) : null)).Select(s => s.ID).ToArray();
+            var pathologyIds = SampleCollectionHistoryQuery.PathologyServiceIds(db, pathologyCategoryIds);
             var query = SampleCollectionHistoryQuery.Apply(db, pathologyIds, statusFilter, search, dateFrom, dateTo);
             totalBills = await query.CountAsync();
             page = Math.Clamp(page, 1, PageCount);
@@ -972,13 +974,23 @@ else if (showCollectionModal && modalBill != null)
             .ToDictionaryAsync(x => (x.MemoID, x.ServiceID));
     }
 
-    private void BuildCollectionItems(List<CashMemoDInvestigation> memos, Dictionary<(long MemoID, int ServiceID), LabSampleCollection> tracking, List<LabSpecimen> tubes)
+    // Services and categories are master data: load them once per page visit (the Refresh button reloads them),
+    // instead of re-reading all ~7,000 services on every tab click, page change or search.
+    private async Task EnsureMastersAsync(HpmDbContext db, bool force = false)
     {
-        var pathologyServices = cachedServices.Where(x => DiagnosticTestRouting.IsPathology(x.Value,
+        if (!force && cachedServices.Count > 0) return;
+        cachedCategories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(x => x.ID);
+        cachedServices = await db.Services.AsNoTracking().ToDictionaryAsync(x => x.ID);
+        pathologyServices = cachedServices.Where(x => DiagnosticTestRouting.IsPathology(x.Value,
             x.Value.CategoryID.HasValue ? cachedCategories.GetValueOrDefault(x.Value.CategoryID.Value) : null))
             .ToDictionary(x => x.Key, x => x.Value);
-        items = SampleCollectionQueue.Build(memos, pathologyServices, tubes, tracking.Values);
+        pathologyCategoryIds = cachedCategories.Values
+            .Where(c => DiagnosticTestRouting.ResolveCategoryType(c) == DiagnosticTestRouting.Pathology)
+            .Select(c => c.ID).ToArray();
     }
+
+    private void BuildCollectionItems(List<CashMemoDInvestigation> memos, Dictionary<(long MemoID, int ServiceID), LabSampleCollection> tracking, List<LabSpecimen> tubes) =>
+        items = SampleCollectionQueue.Build(memos, pathologyServices, tubes, tracking.Values);
 
     private void FilterItems() => filteredItems = items.Where(x => x.Matches(statusFilter, search, dateFrom, dateTo)).ToList();
 
@@ -986,7 +998,7 @@ else if (showCollectionModal && modalBill != null)
         .Where(x => x.MemoID == memoId && x.TubeID != null && x.Status is not ("Rejected" or "Replaced"))
         .Select(x => x.TubeID!.Value).Distinct().Count();
 
-    private Task SearchOrRefreshAsync() => ResetAndLoadAsync();
+    private Task SearchOrRefreshAsync() { reloadMasters = true; return ResetAndLoadAsync(); }
     private Task ResetAndLoadAsync() { page = 1; return LoadAsync(); }
     private Task PreviousPageAsync() { if (!loading) page = Math.Max(1, page - 1); return LoadAsync(); }
     private Task NextPageAsync() { if (!loading) page = Math.Min(PageCount, page + 1); return LoadAsync(); }
@@ -995,7 +1007,7 @@ else if (showCollectionModal && modalBill != null)
     {
         if (e.Key == "Enter")
         {
-            await SearchOrRefreshAsync();
+            await ResetAndLoadAsync();
         }
     }
 

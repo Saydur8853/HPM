@@ -1,0 +1,569 @@
+@using System.Security.Claims
+@using HPM.Web.Security
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject AuthenticationStateProvider AuthStateProvider
+@inject IJSRuntime JS
+
+@* Cash counter's collection summary for a day, and sending it to Accounts (Diagnostic billing). *@
+<div class="ccs-backdrop" @onclick="CloseAsync">
+    <section class="ccs-modal" role="dialog" aria-modal="true" aria-labelledby="ccs-title" @onclick:stopPropagation>
+        <header class="ccs-head">
+            <div>
+                <h2 id="ccs-title">@I18n.T("Collection Summary", "কালেকশন সামারি")</h2>
+                <small>Diagnostic Billing · @I18n.T("Cash counter", "ক্যাশ কাউন্টার"): <b>@cashierName</b></small>
+            </div>
+            <div class="ccs-head-right">
+                <span class="ccs-pill @StatusClass">@StatusText</span>
+                <button type="button" class="ccs-x" aria-label="@I18n.T("Close")" @onclick="CloseAsync">×</button>
+            </div>
+        </header>
+
+        <div class="ccs-body">
+            <div class="ccs-datebar">
+                <span class="ccs-lbl">@I18n.T("Date", "তারিখ"):</span>
+                <input type="date" class="classic-input ccs-date" value="@day.ToString("yyyy-MM-dd")" max="@DateTime.Today.ToString("yyyy-MM-dd")" @onchange="OnDateChanged" />
+                <button type="button" class="ccs-chip @(day == DateTime.Today ? "on" : "")" @onclick="() => SetDayAsync(DateTime.Today)">@I18n.T("Today", "আজ")</button>
+                <button type="button" class="ccs-chip @(day == DateTime.Today.AddDays(-1) ? "on" : "")" @onclick="() => SetDayAsync(DateTime.Today.AddDays(-1))">@I18n.T("Yesterday", "গতকাল")</button>
+                <button type="button" class="ccs-chip" title="@I18n.T("Refresh", "রিফ্রেশ")" disabled="@busy" @onclick="LoadAsync">↻</button>
+                @if (daySummary is { Receipts.Count: > 0 })
+                {
+                    <span class="ccs-span">@daySummary.Receipts[0].Time.ToString("hh:mm tt") – @daySummary.Receipts[^1].Time.ToString("hh:mm tt") · @daySummary.Receipts.Count @I18n.T("receipts", "টি রিসিট")</span>
+                }
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(error))
+            {
+                <div class="ccs-alert danger">⚠ @error</div>
+            }
+            @if (!string.IsNullOrWhiteSpace(notice))
+            {
+                <div class="ccs-alert ok">✓ @notice</div>
+            }
+
+            @if (daySummary is null)
+            {
+                <div class="ccs-empty">@I18n.T("Loading…", "লোড হচ্ছে…")</div>
+            }
+            else
+            {
+                <div class="ccs-kpis">
+                    <div class="ccs-k"><span>@I18n.T("Receipts", "মোট রিসিট")</span><b>@daySummary.Receipts.Count</b></div>
+                    <div class="ccs-k"><span>@I18n.T("Gross total", "মোট টাকা")</span><b>@Money(daySummary.GrossTotal)</b></div>
+                    <div class="ccs-k"><span>@I18n.T("Discount", "ডিসকাউন্ট")</span><b>@Money(daySummary.Discount)</b></div>
+                    <div class="ccs-k hl"><span>@I18n.T("Net collected", "মোট আদায়")</span><b>@Money(daySummary.NetCollected)</b></div>
+                </div>
+
+                <div class="ccs-row2">
+                    <div class="ccs-box">
+                        <h4>@I18n.T("Collection", "আদায়ের হিসাব")</h4>
+                        <div class="ccs-ln"><span>@I18n.T("Taken with receipts", "রিসিটের সময় নেওয়া")</span><span>@Money(daySummary.BillCollected)</span></div>
+                        <div class="ccs-ln"><span>@I18n.T("Earlier dues collected", "আগের বকেয়া আদায়") (@daySummary.DueReceiptCount)</span><span>@Money(daySummary.DueCollected)</span></div>
+                        <div class="ccs-ln"><span>@I18n.T("Refunds (returns)", "রিটার্ন / ফেরত") (@daySummary.RefundCount)</span><span>− @Money(daySummary.Refunded)</span></div>
+                        <div class="ccs-ln t"><span>@I18n.T("Net collected", "নিট আদায়")</span><span>@Money(daySummary.NetCollected)</span></div>
+                        <div class="ccs-ln due"><span>@I18n.T("Still due from patients", "রোগীদের কাছে বাকি")</span><span>@Money(daySummary.DueOutstanding)</span></div>
+                    </div>
+                    <div class="ccs-box">
+                        <h4>@I18n.T("By payment method", "মাধ্যম অনুযায়ী")</h4>
+                        <div class="ccs-ln"><span>💵 Cash</span><span>@Money(daySummary.Cash)</span></div>
+                        @foreach (var m in daySummary.NonCashByMethod.OrderBy(x => x.Key))
+                        {
+                            <div class="ccs-ln"><span>@MethodIcon(m.Key) @m.Key</span><span>@Money(m.Value)</span></div>
+                        }
+                        <div class="ccs-ln t"><span>@I18n.T("Total", "মোট")</span><span>@Money(daySummary.Cash + daySummary.NonCash)</span></div>
+                    </div>
+                </div>
+
+                @foreach (var h in handovers.Where(x => x.Status == CashCounterHandoverStatus.Received).TakeLast(1))
+                {
+                    <div class="ccs-stamp">
+                        <div class="ic">✓</div>
+                        <div>
+                            <b>@I18n.T("Received by", "রিসিভ করেছেন"): @h.ReceivedByName (Accounts)</b><br />
+                            @I18n.T("Sent", "পাঠানো"): @h.SentAt.ToString("dd MMM, hh:mm tt") → @I18n.T("Received", "রিসিভ"): @h.ReceivedAt?.ToString("dd MMM, hh:mm tt")<br />
+                            @I18n.T("Counted cash", "গুনে পাওয়া নগদ") <b>@Money(h.ReceivedAmount ?? 0)</b> · @I18n.T("Sent", "পাঠানো") @Money(h.CashAmount)
+                            @if (h.Variance is decimal v && v != 0)
+                            {
+                                <span class="@(v < 0 ? "short" : "excess")"> · @(v < 0 ? I18n.T("Short", "কম") : I18n.T("Excess", "বেশি")) @Money(Math.Abs(v))</span>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(h.ReceiveNote))
+                            {
+                                <br /><span>@I18n.T("Note", "মন্তব্য"): @h.ReceiveNote</span>
+                            }
+                        </div>
+                    </div>
+                }
+                @foreach (var h in handovers.Where(x => x.Status == CashCounterHandoverStatus.Sent))
+                {
+                    <div class="ccs-waiting">⏳ @I18n.T("Sent to Accounts at", "Accounts-এ পাঠানো হয়েছে") @h.SentAt.ToString("hh:mm tt") · @I18n.T("cash", "নগদ") <b>@Money(h.CashAmount)</b> — @I18n.T("waiting to be received", "রিসিভের অপেক্ষায়")</div>
+                }
+                @foreach (var h in handovers.Where(x => x.Status == CashCounterHandoverStatus.Returned && !handovers.Any(o => o.Status != CashCounterHandoverStatus.Returned && o.PeriodFrom <= x.PeriodFrom && o.PeriodTo >= x.PeriodTo)))
+                {
+                    <div class="ccs-returned">↩ @I18n.T("Returned by", "ফেরত পাঠিয়েছেন") <b>@h.ReturnedByName</b> · @h.ReturnedAt?.ToString("hh:mm tt") — @h.ReturnReason. @I18n.T("Check and send again.", "ঠিক করে আবার পাঠান।")</div>
+                }
+
+                @if (unsent is { HasActivity: true })
+                {
+                    @if (handovers.Any(x => x.Status != CashCounterHandoverStatus.Returned))
+                    {
+                        <div class="ccs-new">
+                            <span>⚠ @I18n.T("New since last sent", "পাঠানোর পরে নতুন") (@unsent.Receipts.Count @I18n.T("receipts", "টি রিসিট"), @unsent.From.ToString("hh:mm tt") @I18n.T("onward", "থেকে"))</span>
+                            <b>@Money(unsent.NetCollected) — @I18n.T("send again", "আবার পাঠান")</b>
+                        </div>
+                    }
+                    <div class="ccs-cash">
+                        <span>@I18n.T("Cash in hand — to deposit with Accounts", "হাতে নগদ — Accounts-এ জমা দিতে হবে")</span>
+                        <b>@Money(unsent.Cash)</b>
+                    </div>
+                }
+                else if (handovers.Count > 0 && handovers.All(x => x.Status == CashCounterHandoverStatus.Received))
+                {
+                    <div class="ccs-done">✓ @I18n.T("Everything of this day has been received by Accounts.", "এই দিনের সব কালেকশন Accounts রিসিভ করেছে।")</div>
+                }
+
+                <div class="ccs-table-wrap">
+                    <table class="ccs-table">
+                        <thead><tr><th>@I18n.T("Receipt", "রিসিট নং")</th><th>@I18n.T("Time", "সময়")</th><th>@I18n.T("Patient", "রোগী")</th><th>@I18n.T("Method", "মাধ্যম")</th><th class="n">@I18n.T("Total", "মোট")</th><th class="n">@I18n.T("Discount", "ডিসকাউন্ট")</th><th class="n">@I18n.T("Paid", "জমা")</th><th class="n">@I18n.T("Due", "বাকি")</th></tr></thead>
+                        <tbody>
+                            @if (daySummary.Receipts.Count == 0)
+                            {
+                                <tr><td colspan="8" class="ccs-none">@I18n.T("No receipts on this day.", "এই দিনে কোনো রিসিট নেই।")</td></tr>
+                            }
+                            @foreach (var r in daySummary.Receipts.AsEnumerable().Reverse())
+                            {
+                                <tr class="@(unsent is not null && r.Time >= unsent.From && handovers.Any(x => x.Status != CashCounterHandoverStatus.Returned) ? "fresh" : "")">
+                                    <td>B@(r.MemoId.ToString("D8"))</td>
+                                    <td>@r.Time.ToString("hh:mm tt")</td>
+                                    <td>@r.Patient</td>
+                                    <td>@r.Method</td>
+                                    <td class="n">@r.Total.ToString("N0")</td>
+                                    <td class="n">@r.Discount.ToString("N0")</td>
+                                    <td class="n">@r.CollectedWithBill.ToString("N0")</td>
+                                    <td class="n @(r.Due > 0 ? "due" : "")">@r.Due.ToString("N0")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+
+                @if (handovers.Count > 0)
+                {
+                    <div class="ccs-hist">
+                        <b>@I18n.T("Sent on this day", "এই তারিখের পাঠানোর ইতিহাস")</b>
+                        @{ var n = 0; }
+                        @foreach (var h in handovers)
+                        {
+                            n++;
+                            <div class="h">
+                                <span>#@n · @h.PeriodFrom.ToString("hh:mm tt") – @h.PeriodTo.ToString("hh:mm tt") · @I18n.T("cash", "নগদ") @Money(h.CashAmount)</span>
+                                <span class="st @h.Status.ToLowerInvariant()">
+                                    @switch (h.Status)
+                                    {
+                                        case CashCounterHandoverStatus.Received:
+                                            @($"✓ {h.ReceivedByName} · {h.ReceivedAt:hh:mm tt} · {Money(h.ReceivedAmount ?? 0)}")
+                                            break;
+                                        case CashCounterHandoverStatus.Returned:
+                                            @($"↩ {I18n.T("Returned", "ফেরত")} · {h.ReturnedByName}")
+                                            break;
+                                        default:
+                                            @I18n.T("⏳ Waiting", "⏳ রিসিভ বাকি")
+                                            break;
+                                    }
+                                </span>
+                            </div>
+                        }
+                    </div>
+                }
+            }
+        </div>
+
+        <footer class="ccs-foot">
+            <button type="button" class="btn btn-secondary tickets-btn" @onclick="CloseAsync">@I18n.T("Close", "বন্ধ করুন")</button>
+            <button type="button" class="btn btn-secondary tickets-btn" disabled="@(daySummary is null || busy)" @onclick="PrintDetailsAsync">📋 @I18n.T("Details report (A4)", "ডিটেইলস রিপোর্ট (A4)")</button>
+            <button type="button" class="btn btn-secondary tickets-btn" disabled="@(daySummary is null)" @onclick="PrintReportAsync">📄 @I18n.T("Summary report (A4)", "সামারি রিপোর্ট (A4)")</button>
+            <button type="button" class="btn btn-secondary tickets-btn" disabled="@(daySummary is null)" @onclick="PrintAsync">🖨 @I18n.T("Print slip", "প্রিন্ট স্লিপ")</button>
+            @if (unsent is { HasActivity: true })
+            {
+                <button type="button" class="btn btn-primary tickets-btn" disabled="@busy" @onclick="SendAsync">
+                    📤 @(handovers.Any(x => x.Status != CashCounterHandoverStatus.Returned) ? I18n.T("Send new ones", "নতুনগুলো পাঠান") : I18n.T("Send to Accounts", "Accounts-এ পাঠান"))
+                </button>
+            }
+        </footer>
+    </section>
+</div>
+
+@* A4 summary report of the day: every receipt, totals, methods, hand-overs and both signatures *@
+<div id="ccs-print-a4" class="print-sheet" style="display:none;">
+    @if (daySummary is not null)
+    {
+        <PrintDocumentHeader Title="CASH COUNTER COLLECTION SUMMARY REPORT"
+                             Subtitle="@($"Diagnostic Billing · {day:dd MMM yyyy} · Cash counter: {cashierName}")"
+                             DocNo="@($"CCS-{day:yyyyMMdd}-{cashierId}")"
+                             DocNoLabel="Report #" />
+        <table style="width:100%; border-collapse:collapse; font-size:11px; margin-top:8px;" border="1" cellpadding="5">
+            <tr style="background:#f1f5f9; font-weight:700;">
+                <td>Receipts</td><td>Gross total</td><td>Discount</td><td>Payable</td><td>Taken with receipts</td><td>Dues collected</td><td>Refunds</td><td>Net collected</td><td>Due from patients</td>
+            </tr>
+            <tr style="text-align:right;">
+                <td style="text-align:center;">@daySummary.Receipts.Count</td>
+                <td>@daySummary.GrossTotal.ToString("N2")</td>
+                <td>@daySummary.Discount.ToString("N2")</td>
+                <td>@daySummary.Payable.ToString("N2")</td>
+                <td>@daySummary.BillCollected.ToString("N2")</td>
+                <td>@daySummary.DueCollected.ToString("N2") (@daySummary.DueReceiptCount)</td>
+                <td>@daySummary.Refunded.ToString("N2") (@daySummary.RefundCount)</td>
+                <td style="font-weight:800;">@daySummary.NetCollected.ToString("N2")</td>
+                <td>@daySummary.DueOutstanding.ToString("N2")</td>
+            </tr>
+        </table>
+
+        <div style="display:flex; gap:12px; margin-top:10px;">
+            <table style="flex:1; border-collapse:collapse; font-size:11px;" border="1" cellpadding="5">
+                <tr style="background:#f1f5f9; font-weight:700;"><td>Payment method</td><td style="text-align:right;">Amount (৳)</td></tr>
+                <tr><td>Cash</td><td style="text-align:right;">@daySummary.Cash.ToString("N2")</td></tr>
+                @foreach (var m in daySummary.NonCashByMethod.OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase))
+                {
+                    <tr><td>@m.Key</td><td style="text-align:right;">@m.Value.ToString("N2")</td></tr>
+                }
+                <tr style="font-weight:800;"><td>Total</td><td style="text-align:right;">@((daySummary.Cash + daySummary.NonCash).ToString("N2"))</td></tr>
+            </table>
+            <table style="flex:1.6; border-collapse:collapse; font-size:11px;" border="1" cellpadding="5">
+                <tr style="background:#f1f5f9; font-weight:700;"><td>Sent to Accounts</td><td style="text-align:right;">Cash sent</td><td>Status</td></tr>
+                @if (handovers.Count == 0)
+                {
+                    <tr><td colspan="3" style="text-align:center;">Not sent yet</td></tr>
+                }
+                @foreach (var h in handovers)
+                {
+                    <tr>
+                        <td>@h.SentAt.ToString("hh:mm tt") (@h.PeriodFrom.ToString("hh:mm tt") – @h.PeriodTo.ToString("hh:mm tt"))</td>
+                        <td style="text-align:right;">@h.CashAmount.ToString("N2")</td>
+                        <td>
+                            @switch (h.Status)
+                            {
+                                case CashCounterHandoverStatus.Received:
+                                    @($"Received by {h.ReceivedByName}, {h.ReceivedAt:dd MMM hh:mm tt}: {h.ReceivedAmount:N2}{(h.Variance is decimal v && v != 0 ? $" ({(v < 0 ? "short" : "excess")} {Math.Abs(v):N2})" : "")}")
+                                    @if (!string.IsNullOrWhiteSpace(h.ReceiveNote)) { <div>Note: @h.ReceiveNote</div> }
+                                    break;
+                                case CashCounterHandoverStatus.Returned:
+                                    @($"Returned by {h.ReturnedByName}: {h.ReturnReason}")
+                                    break;
+                                default:
+                                    @("Waiting to be received")
+                                    break;
+                            }
+                        </td>
+                    </tr>
+                }
+                @if (unsent is { HasActivity: true } && handovers.Any(x => x.Status != CashCounterHandoverStatus.Returned))
+                {
+                    <tr style="font-weight:700;"><td>Not sent yet (from @unsent.From.ToString("hh:mm tt"))</td><td style="text-align:right;">@unsent.Cash.ToString("N2")</td><td>—</td></tr>
+                }
+            </table>
+        </div>
+
+        <table style="width:100%; border-collapse:collapse; font-size:10.5px; margin-top:10px;" border="1" cellpadding="4">
+            <thead>
+                <tr style="background:#f1f5f9;">
+                    <th>#</th><th>Receipt</th><th>Time</th><th>Patient</th><th>Method</th>
+                    <th style="text-align:right;">Total</th><th style="text-align:right;">Discount</th><th style="text-align:right;">Paid</th><th style="text-align:right;">Due</th>
+                </tr>
+            </thead>
+            <tbody>
+                @{ var i = 0; }
+                @foreach (var r in daySummary.Receipts)
+                {
+                    i++;
+                    <tr>
+                        <td style="text-align:center;">@i</td><td>B@(r.MemoId.ToString("D8"))</td><td>@r.Time.ToString("hh:mm tt")</td><td>@r.Patient</td><td>@r.Method</td>
+                        <td style="text-align:right;">@r.Total.ToString("N2")</td><td style="text-align:right;">@r.Discount.ToString("N2")</td>
+                        <td style="text-align:right;">@r.CollectedWithBill.ToString("N2")</td><td style="text-align:right;">@r.Due.ToString("N2")</td>
+                    </tr>
+                }
+                <tr style="font-weight:800; background:#f8fafc;">
+                    <td colspan="5" style="text-align:right;">Total</td>
+                    <td style="text-align:right;">@daySummary.GrossTotal.ToString("N2")</td><td style="text-align:right;">@daySummary.Discount.ToString("N2")</td>
+                    <td style="text-align:right;">@daySummary.BillCollected.ToString("N2")</td><td style="text-align:right;">@daySummary.DueOutstanding.ToString("N2")</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div style="display:flex; justify-content:space-between; gap:40px; font-size:11px; margin-top:56px;">
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:4px;">Prepared by (Cash counter)<br />@cashierName</div>
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:4px;">Received by (Accounts)<br />@(handovers.LastOrDefault(x => x.Status == CashCounterHandoverStatus.Received)?.ReceivedByName ?? "")</div>
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:4px;">Checked by</div>
+        </div>
+        <div style="text-align:right; font-size:9px; margin-top:12px; color:#475569;">Printed: @DateTime.Now.ToString("dd-MMM-yyyy hh:mm tt")</div>
+    }
+</div>
+
+@* A4 details report: every test of every receipt, each due collection and each refund *@
+<div id="ccs-print-details" class="print-sheet" style="display:none;">
+    @if (daySummary is not null && details is not null)
+    {
+        <PrintDocumentHeader Title="CASH COUNTER COLLECTION — DETAILS REPORT"
+                             Subtitle="@($"Diagnostic Billing · {day:dd MMM yyyy} · Cash counter: {cashierName}")"
+                             DocNo="@($"CCD-{day:yyyyMMdd}-{cashierId}")"
+                             DocNoLabel="Report #" />
+
+        <div style="font-size:12px; font-weight:800; margin:10px 0 4px;">1. Receipts and tests (@daySummary.Receipts.Count)</div>
+        <table style="width:100%; border-collapse:collapse; font-size:10.5px;" border="1" cellpadding="4">
+            <thead>
+                <tr style="background:#f1f5f9;">
+                    <th>Receipt / Test</th><th>Time</th><th>Method</th>
+                    <th style="text-align:right;">Rate</th><th style="text-align:center;">Qty</th><th style="text-align:right;">Discount</th><th style="text-align:right;">Net</th>
+                    <th style="text-align:right;">Paid</th><th style="text-align:right;">Due</th>
+                </tr>
+            </thead>
+            <tbody>
+                @if (daySummary.Receipts.Count == 0)
+                {
+                    <tr><td colspan="9" style="text-align:center;">No receipts on this day.</td></tr>
+                }
+                @foreach (var r in daySummary.Receipts)
+                {
+                    <tr style="background:#f8fafc; font-weight:700;">
+                        <td>B@(r.MemoId.ToString("D8")) — @r.Patient</td><td>@r.Time.ToString("hh:mm tt")</td><td>@r.Method</td>
+                        <td style="text-align:right;">@r.Total.ToString("N2")</td><td></td><td style="text-align:right;">@r.Discount.ToString("N2")</td>
+                        <td style="text-align:right;">@((r.Total - r.Discount).ToString("N2"))</td>
+                        <td style="text-align:right;">@r.CollectedWithBill.ToString("N2")</td><td style="text-align:right;">@r.Due.ToString("N2")</td>
+                    </tr>
+                    @foreach (var l in details.LinesByMemo.GetValueOrDefault(r.MemoId) ?? [])
+                    {
+                        <tr>
+                            <td style="padding-left:18px;">@l.Test</td><td></td><td></td>
+                            <td style="text-align:right;">@l.Rate.ToString("N2")</td><td style="text-align:center;">@l.Quantity</td>
+                            <td style="text-align:right;">@l.Discount.ToString("N2")</td><td style="text-align:right;">@l.Net.ToString("N2")</td><td></td><td></td>
+                        </tr>
+                    }
+                }
+                <tr style="font-weight:800;">
+                    <td colspan="3" style="text-align:right;">Total</td>
+                    <td style="text-align:right;">@daySummary.GrossTotal.ToString("N2")</td><td></td>
+                    <td style="text-align:right;">@daySummary.Discount.ToString("N2")</td><td style="text-align:right;">@daySummary.Payable.ToString("N2")</td>
+                    <td style="text-align:right;">@daySummary.BillCollected.ToString("N2")</td><td style="text-align:right;">@daySummary.DueOutstanding.ToString("N2")</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div style="font-size:12px; font-weight:800; margin:12px 0 4px;">2. Earlier dues collected (@details.DueCollections.Count)</div>
+        <table style="width:100%; border-collapse:collapse; font-size:10.5px;" border="1" cellpadding="4">
+            <tr style="background:#f1f5f9; font-weight:700;"><td>Receipt</td><td>Patient</td><td>Time</td><td>Method</td><td style="text-align:right;">Amount</td></tr>
+            @if (details.DueCollections.Count == 0)
+            {
+                <tr><td colspan="5" style="text-align:center;">None</td></tr>
+            }
+            @foreach (var d in details.DueCollections)
+            {
+                <tr><td>B@(d.MemoId.ToString("D8"))</td><td>@d.Patient</td><td>@d.Time.ToString("hh:mm tt")</td><td>@d.Method</td><td style="text-align:right;">@d.Amount.ToString("N2")</td></tr>
+            }
+            <tr style="font-weight:800;"><td colspan="4" style="text-align:right;">Total</td><td style="text-align:right;">@details.DueCollections.Sum(x => x.Amount).ToString("N2")</td></tr>
+        </table>
+
+        <div style="font-size:12px; font-weight:800; margin:12px 0 4px;">3. Refunds (@details.Refunds.Count)</div>
+        <table style="width:100%; border-collapse:collapse; font-size:10.5px;" border="1" cellpadding="4">
+            <tr style="background:#f1f5f9; font-weight:700;"><td>Receipt</td><td>Patient</td><td>Time</td><td>Method</td><td>Reason</td><td style="text-align:right;">Amount</td></tr>
+            @if (details.Refunds.Count == 0)
+            {
+                <tr><td colspan="6" style="text-align:center;">None</td></tr>
+            }
+            @foreach (var d in details.Refunds)
+            {
+                <tr><td>B@(d.MemoId.ToString("D8"))</td><td>@d.Patient</td><td>@d.Time.ToString("hh:mm tt")</td><td>@d.Method</td><td>@d.Note</td><td style="text-align:right;">@d.Amount.ToString("N2")</td></tr>
+            }
+            <tr style="font-weight:800;"><td colspan="5" style="text-align:right;">Total</td><td style="text-align:right;">@details.Refunds.Sum(x => x.Amount).ToString("N2")</td></tr>
+        </table>
+
+        <table style="width:100%; border-collapse:collapse; font-size:11px; margin-top:12px;" border="1" cellpadding="5">
+            <tr style="background:#f1f5f9; font-weight:700;"><td>Net collected</td><td>Cash</td>
+                @foreach (var m in daySummary.NonCashByMethod.OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase)) { <td>@m.Key</td> }
+                <td>Received by Accounts</td></tr>
+            <tr>
+                <td style="font-weight:800;">@daySummary.NetCollected.ToString("N2")</td><td>@daySummary.Cash.ToString("N2")</td>
+                @foreach (var m in daySummary.NonCashByMethod.OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase)) { <td>@m.Value.ToString("N2")</td> }
+                <td>@string.Join("; ", handovers.Where(x => x.Status == CashCounterHandoverStatus.Received).Select(x => $"{x.ReceivedByName} {x.ReceivedAt:hh:mm tt}: {x.ReceivedAmount:N2}"))</td>
+            </tr>
+        </table>
+
+        <div style="display:flex; justify-content:space-between; gap:40px; font-size:11px; margin-top:50px;">
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:4px;">Prepared by (Cash counter)<br />@cashierName</div>
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:4px;">Received by (Accounts)<br />@(handovers.LastOrDefault(x => x.Status == CashCounterHandoverStatus.Received)?.ReceivedByName ?? "")</div>
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:4px;">Checked by</div>
+        </div>
+        <div style="text-align:right; font-size:9px; margin-top:12px; color:#475569;">Printed: @DateTime.Now.ToString("dd-MMM-yyyy hh:mm tt")</div>
+    }
+</div>
+
+@* 80mm slip with both signatures *@
+<div id="ccs-print-80mm" class="pos-receipt-80mm" style="display:none;">
+    @if (daySummary is not null)
+    {
+        <div style="text-align:center; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:6px;">
+            <div style="font-size:13px; font-weight:900;">@Branding.HospitalName</div>
+            <div style="font-size:10px; font-weight:800;">DIAGNOSTIC CASH COUNTER — COLLECTION SUMMARY</div>
+            <div style="font-size:9.5px;">@day.ToString("dd MMM yyyy") · @cashierName</div>
+        </div>
+        <div style="font-size:10.5px; line-height:1.5; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:6px;">
+            <div style="display:flex; justify-content:space-between;"><span>Receipts:</span><b>@daySummary.Receipts.Count</b></div>
+            <div style="display:flex; justify-content:space-between;"><span>Gross total:</span><b>@Money(daySummary.GrossTotal)</b></div>
+            <div style="display:flex; justify-content:space-between;"><span>Discount:</span><b>@Money(daySummary.Discount)</b></div>
+            <div style="display:flex; justify-content:space-between;"><span>Taken with receipts:</span><b>@Money(daySummary.BillCollected)</b></div>
+            <div style="display:flex; justify-content:space-between;"><span>Dues collected:</span><b>@Money(daySummary.DueCollected)</b></div>
+            <div style="display:flex; justify-content:space-between;"><span>Refunds:</span><b>- @Money(daySummary.Refunded)</b></div>
+            <div style="display:flex; justify-content:space-between; font-weight:900;"><span>Net collected:</span><b>@Money(daySummary.NetCollected)</b></div>
+            <div style="display:flex; justify-content:space-between;"><span>Cash:</span><b>@Money(daySummary.Cash)</b></div>
+            @foreach (var m in daySummary.NonCashByMethod.OrderBy(x => x.Key))
+            {
+                <div style="display:flex; justify-content:space-between;"><span>@m.Key:</span><b>@Money(m.Value)</b></div>
+            }
+            <div style="display:flex; justify-content:space-between;"><span>Due from patients:</span><b>@Money(daySummary.DueOutstanding)</b></div>
+        </div>
+        @foreach (var h in handovers.Where(x => x.Status != CashCounterHandoverStatus.Returned))
+        {
+            <div style="font-size:10px; line-height:1.45; border-bottom:1px dashed #000; padding-bottom:5px; margin-bottom:5px;">
+                <div>Sent @h.SentAt.ToString("hh:mm tt") (@h.PeriodFrom.ToString("hh:mm tt")–@h.PeriodTo.ToString("hh:mm tt")): cash @Money(h.CashAmount)</div>
+                @if (h.Status == CashCounterHandoverStatus.Received)
+                {
+                    <div><b>Received by @h.ReceivedByName</b> @h.ReceivedAt?.ToString("dd MMM hh:mm tt"): @Money(h.ReceivedAmount ?? 0)@(h.Variance is decimal v && v != 0 ? $" ({(v < 0 ? "short" : "excess")} {Money(Math.Abs(v))})" : "")</div>
+                }
+                else
+                {
+                    <div>Waiting to be received by Accounts</div>
+                }
+            </div>
+        }
+        <div style="display:flex; justify-content:space-between; gap:12px; font-size:9.5px; margin-top:28px;">
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:3px;">Cash counter</div>
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:3px;">Accounts</div>
+        </div>
+        <div style="text-align:center; font-size:9px; margin-top:10px;">Printed: @DateTime.Now.ToString("dd-MMM-yyyy hh:mm tt")</div>
+    }
+</div>
+
+@code {
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private DateTime day = DateTime.Today;
+    private int cashierId;
+    private string cashierName = "";
+    private CounterSummary? daySummary;
+    private CounterSummary? unsent;
+    private CounterDetails? details;
+    private List<CashCounterHandover> handovers = [];
+    private bool busy;
+    private string error = "", notice = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        cashierId = int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
+        cashierName = AppUser.GetEffectiveName(principal, "User");
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        error = "";
+        if (cashierId <= 0) { error = I18n.T("Your sign-in could not be identified. Please sign in again.", "আপনার সাইন-ইন শনাক্ত করা যায়নি। আবার সাইন-ইন করুন।"); return; }
+        busy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var now = DateTime.Now;
+            var (from, to) = CashCounterSummary.DayWindow(day, now);
+            daySummary = await CashCounterSummary.ComputeAsync(db, cashierId, from, to);
+            handovers = await CashCounterSummary.HandoversOfDayAsync(db, cashierId, day);
+            var unsentFrom = CashCounterSummary.UnsentFrom(handovers, day);
+            unsent = unsentFrom < to ? await CashCounterSummary.ComputeAsync(db, cashierId, unsentFrom, to) : null;
+        }
+        catch (Exception ex) { error = ex.GetBaseException().Message; }
+        finally { busy = false; }
+    }
+
+    private async Task SetDayAsync(DateTime value)
+    {
+        day = value.Date > DateTime.Today ? DateTime.Today : value.Date;
+        notice = "";
+        details = null;
+        await LoadAsync();
+    }
+
+    private Task OnDateChanged(ChangeEventArgs e) =>
+        DateTime.TryParse(e.Value?.ToString(), out var d) ? SetDayAsync(d) : Task.CompletedTask;
+
+    private async Task SendAsync()
+    {
+        if (busy || unsent is not { HasActivity: true }) return;
+        var question = I18n.IsBangla
+            ? $"{day:dd MMM yyyy}-এর কালেকশন Accounts-এ পাঠাবেন?\nহাতে নগদ: {Money(unsent.Cash)} · মোট আদায়: {Money(unsent.NetCollected)}"
+            : $"Send the collection of {day:dd MMM yyyy} to Accounts?\nCash in hand: {Money(unsent.Cash)} · Net collected: {Money(unsent.NetCollected)}";
+        if (!await JS.InvokeAsync<bool>("hpm.confirm", question)) return;
+        busy = true; error = ""; notice = "";
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var row = await CashCounterSummary.SendAsync(db, cashierId, cashierName, day, DateTime.Now, null);
+            notice = I18n.IsBangla
+                ? $"Accounts-এ পাঠানো হয়েছে। নগদ {Money(row.CashAmount)} — Accounts রিসিভ করলে এখানে নাম দেখাবে।"
+                : $"Sent to Accounts. Cash {Money(row.CashAmount)} — the receiver's name will show here once Accounts receives it.";
+        }
+        catch (Exception ex) { error = Friendly(ex.GetBaseException().Message); }
+        finally { busy = false; }
+        await LoadAsync();
+    }
+
+    private async Task PrintAsync()
+    {
+        StateHasChanged();
+        await JS.InvokeVoidAsync("hpm.printElement", "ccs-print-80mm", "Collection Summary");
+    }
+
+    private async Task PrintDetailsAsync()
+    {
+        if (daySummary is null || busy) return;
+        busy = true; error = "";
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            details = await CashCounterSummary.LoadDetailsAsync(db, cashierId, daySummary.From, daySummary.To, daySummary);
+        }
+        catch (Exception ex) { error = ex.GetBaseException().Message; return; }
+        finally { busy = false; }
+        StateHasChanged();
+        await Task.Delay(60);   // let the report reach the page before printing it
+        await JS.InvokeVoidAsync("hpm.printElement", "ccs-print-details", $"Collection Details {day:dd-MM-yyyy}");
+    }
+
+    private async Task PrintReportAsync()
+    {
+        StateHasChanged();
+        await JS.InvokeVoidAsync("hpm.printElement", "ccs-print-a4", $"Collection Summary {day:dd-MM-yyyy}");
+    }
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    private string StatusText =>
+        handovers.Count == 0 ? I18n.T("Not sent", "পাঠানো হয়নি")
+        : handovers.Any(x => x.Status == CashCounterHandoverStatus.Sent) ? I18n.T("⏳ Waiting for Accounts", "⏳ রিসিভের অপেক্ষায়")
+        : unsent is { HasActivity: true } ? I18n.T("New to send", "নতুন পাঠানো বাকি")
+        : handovers.All(x => x.Status == CashCounterHandoverStatus.Returned) ? I18n.T("↩ Returned", "↩ ফেরত এসেছে")
+        : I18n.T("✓ Received", "✓ রিসিভড");
+
+    private string StatusClass =>
+        handovers.Count == 0 ? "none"
+        : handovers.Any(x => x.Status == CashCounterHandoverStatus.Sent) || unsent is { HasActivity: true } ? "wait"
+        : handovers.All(x => x.Status == CashCounterHandoverStatus.Returned) ? "back"
+        : "ok";
+
+    private static string Money(decimal amount) => "৳ " + amount.ToString("N0");
+
+    private static string MethodIcon(string method) =>
+        AccountingSetup.GuessPaymentCode(method) == AccountCodes.Cash ? "💵"
+        : method.Contains("card", StringComparison.OrdinalIgnoreCase) || method.Contains("bank", StringComparison.OrdinalIgnoreCase) ? "🏦" : "📱";
+
+    private string Friendly(string message) => message switch
+    {
+        "Nothing new to send for this day." => I18n.T("Nothing new to send for this day.", "এই দিনে নতুন করে পাঠানোর মতো কিছু নেই।"),
+        "A future day cannot be sent." => I18n.T("A future day cannot be sent.", "ভবিষ্যতের তারিখ পাঠানো যাবে না।"),
+        _ => message
+    };
+}

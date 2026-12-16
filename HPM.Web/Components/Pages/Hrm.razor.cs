@@ -643,13 +643,6 @@ public partial class Hrm : IDisposable
         }).ToList();
     }
 
-    private static decimal CountWorkingDays(DateTime from, DateTime to, IReadOnlyCollection<DateTime> holidays)
-    {
-        decimal days = 0;
-        for (var date = from.Date; date <= to.Date; date = date.AddDays(1)) if (date.DayOfWeek != DayOfWeek.Friday && !holidays.Any(x => x.Date == date)) days++;
-        return days;
-    }
-
     private async Task PrintAsync() => await JS.InvokeVoidAsync("print");
     private string payrollPayFrom = "Cash";
 
