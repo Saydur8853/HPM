@@ -276,14 +276,16 @@
                             {
                                 <div class="rw-dept" title="@I18n.T("Only this department's tests are shown", "শুধু এই ডিপার্টমেন্টের টেস্ট দেখানো হচ্ছে")">
                                     <span class="rw-dept-label">@I18n.T("Department", "ডিপার্টমেন্ট")</span>
-                                    @if (!ShowDepartmentRail && BillDepartments.Count > 1)
+                                    @if (!ShowDepartmentRail)
                                     {
                                         <select class="rw-dept-select" value="@WindowDepartment" disabled="@(loadingMachineDraft || isAutoSaving)"
                                                 aria-label="@I18n.T("Department", "ডিপার্টমেন্ট")"
                                                 @onchange="@(e => SwitchWindowDepartmentAsync(e.Value?.ToString()))">
-                                            @foreach (var dept in BillDepartments)
+                                            @foreach (var (dept, count) in DepartmentChoices)
                                             {
-                                                <option value="@dept">@dept</option>
+                                                <option value="@dept" disabled="@(count == 0)" selected="@(string.Equals(dept, WindowDepartment, StringComparison.OrdinalIgnoreCase))">
+                                                    @(count > 0 ? $"{dept} ({count})" : $"{dept} — {I18n.T("no test in this bill", "এই বিলে টেস্ট নেই")}")
+                                                </option>
                                             }
                                         </select>
                                     }
@@ -553,7 +555,7 @@
                                                                class="classic-input bold-number @(isDiffRowMismatch ? "results-diff-mismatch-input" : "")"
                                                                value="@row.ResultValue"
                                                                @oninput="(e) => OnResultValueInput(row, e.Value?.ToString())"
-                                                               style="height:28px !important; padding:2px 8px !important;@(!isDiffRowMismatch && row.IsEditedFromMachine ? " border-color:#d97706 !important; background:#fffbeb !important;" : "")"
+                                                               style="height:25px !important; padding:1px 8px !important;@(!isDiffRowMismatch && row.IsEditedFromMachine ? " border-color:#d97706 !important; background:#fffbeb !important;" : "")"
                                                                title="@(isDiffRowMismatch ? $"Differential Leucocyte Count is now {FormatDiffNumber(activeDiffCheck!.Total)}% — must equal 100%." : row.IsEditedFromMachine ? I18n.T("Edited — the report prints this value. The machine value is kept.") : null)"
                                                                placeholder="@I18n.T("Enter result")" />
                                                         @if (row.IsEditedFromMachine || rowSuggestedVal.HasValue)
@@ -846,6 +848,13 @@
                         <button class="btn btn-secondary tickets-btn" type="button" @onclick="CloseResultEntryAsync" disabled="@isAutoSaving">
                             @I18n.T("Close")
                         </button>
+                        @if (DepartmentWindow && WindowDepartmentPublishedIds.Count > 0)
+                        {
+                            <button class="btn btn-secondary tickets-btn" type="button" @onclick="PreviewWindowDepartmentAsync" disabled="@(isAutoSaving || loadingMachineDraft)"
+                                    title="@I18n.T("All published tests of this department together in one report", "এই ডিপার্টমেন্টের সব প্রকাশিত টেস্ট একসাথে এক রিপোর্টে")">
+                                @I18n.T("Department Report", "ডিপার্টমেন্ট রিপোর্ট") (@WindowDepartmentPublishedIds.Count)
+                            </button>
+                        }
                         <button class="btn btn-secondary tickets-btn" type="button" @onclick="SaveDraftAsync" disabled="@(isAutoSaving || loadingMachineDraft)">
                             @I18n.T("Save Draft")
                         </button>
@@ -1251,6 +1260,19 @@
                                 @onclick="() => machinePreviewServiceIds = verifiedIds.ToArray()">
                             @I18n.T("All Tests") <span class="report-preview-tab-count">@verifiedIds.Count</span>
                         </button>
+                        @if (VerifiedDepartments.Count > 1)
+                        {
+                            @foreach (var (dept, deptIds) in VerifiedDepartments)
+                            {
+                                var isDeptSelected = previewIds.Length == deptIds.Length && deptIds.All(previewIds.Contains) && !showingAllVerified;
+                                <button type="button"
+                                        class="report-preview-tab @(isDeptSelected ? "is-active" : "")"
+                                        aria-selected="@isDeptSelected"
+                                        @onclick="() => machinePreviewServiceIds = deptIds">
+                                    @dept <span class="report-preview-tab-count">@deptIds.Length</span>
+                                </button>
+                            }
+                        }
                         @foreach (var tid in verifiedIds)
                         {
                             var isSingleSelected = previewIds.Length == 1 && previewIds[0] == tid;
@@ -1960,6 +1982,16 @@
         .Where(x => !string.IsNullOrWhiteSpace(x))
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
+    // Every lab department is listed; the number is how many of this bill's tests it has. Departments with no test
+    // in this bill stay visible but cannot be picked, so the window never opens an empty sheet.
+    private List<(string Department, int Tests)> DepartmentChoices => LabReportRules.Departments
+        .Concat(BillDepartments)
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+        .Select(d => (d, orderItems.Where(x => string.Equals(QueueDepartmentName(x.TestID), d, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.TestID).Distinct().Count()))
         .ToList();
 
     private async Task SwitchWindowDepartmentAsync(string? department)
@@ -4009,6 +4041,33 @@
         .ToList();
     private Task PrintMachineReportAsync() => machineReportPreview?.PrintFinalAsync() ?? Task.CompletedTask;
 
+    // Published tests of the department chosen in the result window, shown together in one report.
+    private List<int> WindowDepartmentPublishedIds => string.IsNullOrWhiteSpace(WindowDepartment)
+        ? []
+        : VerifiedOrderTestIds.Where(id => string.Equals(QueueDepartmentName(id), WindowDepartment, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    // Departments that have published tests in this bill, for the report preview's department tabs.
+    private List<(string Department, int[] Tests)> VerifiedDepartments => VerifiedOrderTestIds
+        .GroupBy(id => QueueDepartmentName(id), StringComparer.OrdinalIgnoreCase)
+        .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+        .Select(g => (g.Key, g.ToArray()))
+        .ToList();
+
+    private async Task PreviewWindowDepartmentAsync()
+    {
+        var ids = WindowDepartmentPublishedIds.ToArray();
+        if (ids.Length == 0) return;
+        if (!isVerified && HasUnsavedChanges)
+        {
+            await SaveDraftAsync();
+            if (HasUnsavedChanges) return;
+        }
+        showResultEntryModal = false;
+        showReportPreview = false;
+        machinePreviewServiceIds = ids;
+        showMachineReportPreview = true;
+    }
+
     private async Task PublishMachineReportAsync()
     {
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
@@ -4944,7 +5003,7 @@
                         else
                         {
                             <input type="text" readonly class="classic-input bold-number sheet-other-input" value="@row.ResultValue"
-                                   style="height:28px !important; padding:2px 8px !important;"
+                                   style="height:25px !important; padding:1px 8px !important;"
                                    placeholder="@I18n.T("Enter result")"
                                    @onfocus="() => ActivateSheetTestAsync(testId, name)" />
                         }
