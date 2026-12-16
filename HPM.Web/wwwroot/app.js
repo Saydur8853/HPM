@@ -2228,76 +2228,175 @@ window.hpmLabScanner = (function () {
         if (autoSubmitTimer) { clearTimeout(autoSubmitTimer); autoSubmitTimer = null; }
     }
 
+    // A bill barcode (B + bill number, as printed on the diagnostic receipt) scanned on any other page opens
+    // that bill in Diagnostic Billing. The billing page handles its own scans.
+    function billIdFromCode(code) {
+        const match = /^B(\d{6,12})$/i.exec(code);
+        return match ? Number(match[1]) : 0;
+    }
+
+    function onBillingPage() {
+        return /^\/diagnostic\/billing\/?$/i.test(location.pathname);
+    }
+
+    function openBill(billId) {
+        const url = '/diagnostic/billing?bill=' + billId;
+        try { window.hpmLabScanner.playBeep('opened'); } catch (_) {}
+        if (window.Blazor && typeof window.Blazor.navigateTo === 'function') window.Blazor.navigateTo(url);
+        else location.href = url;
+    }
+
+    // True when the code was taken (by the page or by opening a bill).
     function dispatchCode(code) {
         const trimmed = (code || '').trim();
         clearState();
-        if (!dotNetRef || trimmed.length < 6) return;
+        if (trimmed.length < 6) return false;
+        const billId = billIdFromCode(trimmed);
+        if (!billId && !dotNetRef) return false;
+        if (billId && onBillingPage() && !dotNetRef) return false;
         const now = Date.now();
-        if (trimmed === lastDispatchedCode && now - lastDispatchedAt < 1200) return;
+        // A scanner held over a barcode repeats it; each repeat keeps the window open.
+        if (trimmed === lastDispatchedCode && now - lastDispatchedAt < 1200) { lastDispatchedAt = now; return true; }
         lastDispatchedCode = trimmed;
         lastDispatchedAt = now;
-        dotNetRef.invokeMethodAsync('HandleBarcodeScanAsync', trimmed).catch(() => {});
+        if (billId && !onBillingPage()) openBill(billId);
+        else dotNetRef.invokeMethodAsync('HandleBarcodeScanAsync', trimmed).catch(() => {});
+        return true;
     }
+
+    // A scanner held in front of a barcode sends the same code again and again. In a text field the first
+    // scan stays; the same code arriving again within a moment is taken back out (and its Enter dropped).
+    const RepeatWindowMs = 1500;
+    const fieldBurst = { el: null, text: '', first: 0, last: 0, before: '', timer: null };
+    let lastFieldScan = { code: '', at: 0 };
+
+    function isTextField(el) {
+        if (el instanceof HTMLTextAreaElement) return true;
+        return el instanceof HTMLInputElement && /^(text|search|tel|number|email|url|password)$/i.test(el.type || 'text');
+    }
+
+    function setFieldValue(el, value) {
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    // True when the burst was a repeated scan and has been removed.
+    function finishFieldBurst() {
+        const el = fieldBurst.el, text = fieldBurst.text, before = fieldBurst.before;
+        const gaps = text.length > 1 ? (fieldBurst.last - fieldBurst.first) / (text.length - 1) : 999;
+        if (fieldBurst.timer) clearTimeout(fieldBurst.timer);
+        fieldBurst.el = null; fieldBurst.text = ''; fieldBurst.timer = null;
+        if (!el || text.length < 4 || gaps > 35) return false;
+        const code = repeatedUnit(text);
+        const now = Date.now();
+        const repeat = code === lastFieldScan.code && now - lastFieldScan.at < RepeatWindowMs;
+        lastFieldScan = { code, at: now };
+        if (repeat) {
+            if (el.value !== before) setFieldValue(el, before);
+            return true;
+        }
+        // Scans that ran together with no gap ("B1234B1234"): keep one copy.
+        if (code !== text && el.value.includes(text)) setFieldValue(el, el.value.replace(text, code));
+        return false;
+    }
+
+    // "AB12AB12AB12" → "AB12"; anything else comes back unchanged.
+    function repeatedUnit(text) {
+        for (let n = 4; n <= text.length / 2; n++) {
+            if (text.length % n === 0 && text === text.slice(0, n).repeat(text.length / n)) return text.slice(0, n);
+        }
+        return text;
+    }
+
+    function trackFieldKey(e) {
+        const el = e.target;
+        if (!isTextField(el)) return false;
+        const now = Date.now();
+        if (e.key === 'Enter' || e.key === 'Tab') {
+            if (fieldBurst.el === el && finishFieldBurst()) {
+                e.preventDefault();
+                e.stopPropagation();
+                return true;
+            }
+            return false;
+        }
+        if (!e.key || e.key.length !== 1) return false;
+        if (fieldBurst.el !== el || now - fieldBurst.last > 50) {
+            if (fieldBurst.el) finishFieldBurst();
+            fieldBurst.el = el; fieldBurst.text = ''; fieldBurst.first = now; fieldBurst.before = el.value;
+        }
+        fieldBurst.text += e.key;
+        fieldBurst.last = now;
+        if (fieldBurst.timer) clearTimeout(fieldBurst.timer);
+        fieldBurst.timer = setTimeout(finishFieldBurst, 80);
+        return false;
+    }
+
+    // Wanted: a page listens for scans, or the code may be a bill barcode.
+    function wanted(code) {
+        return Boolean(dotNetRef) || /^B\d*$/i.test(code);
+    }
+
+    // Installed once for every page, so a bill barcode works wherever the user is.
+    handler = function (e) {
+        if (e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+        if (trackFieldKey(e)) return;
+        if (hasOpenModal() || isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+            clearState();
+            return;
+        }
+
+        const now = Date.now();
+        if (e.key === 'Enter' || e.key === 'Tab') {
+            if (buffer.length >= 6 && (now - lastKeyAt) <= 300 && wanted(buffer) && dispatchCode(buffer)) {
+                e.preventDefault();
+                e.stopPropagation();
+            } else {
+                clearState();
+            }
+            return;
+        }
+
+        if (!e.key || e.key.length !== 1) return;
+
+        if (buffer.length > 0 && (now - lastKeyAt) > 180) {
+            clearState();
+        }
+        if (buffer.length === 0) firstKeyAt = now;
+        buffer += e.key;
+        lastKeyAt = now;
+        if (!wanted(buffer)) { clearState(); return; }
+
+        if (resetTimer) clearTimeout(resetTimer);
+        resetTimer = setTimeout(clearState, 450);
+
+        // Fallback for scanners configured without a trailing Enter key:
+        // if a complete Patient ID (P...), Bill No (B...), or Tube barcode (10-12 digits)
+        // arrives at scanner speed, dispatch after brief idle.
+        if (autoSubmitTimer) clearTimeout(autoSubmitTimer);
+        if (/^(?:[PBD]\d{6,12}|\d{10,12})$/i.test(buffer)) {
+            const avgMs = buffer.length > 1 ? (lastKeyAt - firstKeyAt) / (buffer.length - 1) : 0;
+            if (avgMs <= 80) {
+                const candidate = buffer;
+                autoSubmitTimer = setTimeout(function () {
+                    if (buffer === candidate && !hasOpenModal()) {
+                        dispatchCode(candidate);
+                    }
+                }, 240);
+            }
+        }
+    };
+    document.addEventListener('keydown', handler, true);
 
     return {
         register: function (ref) {
-            this.unregister();
+            clearState();
             dotNetRef = ref;
-            handler = function (e) {
-                if (!dotNetRef || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
-                if (hasOpenModal() || isEditableElement(e.target) || isEditableElement(document.activeElement)) {
-                    clearState();
-                    return;
-                }
-
-                const now = Date.now();
-                if (e.key === 'Enter' || e.key === 'Tab') {
-                    if (buffer.length >= 6 && (now - lastKeyAt) <= 300) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        dispatchCode(buffer);
-                    } else {
-                        clearState();
-                    }
-                    return;
-                }
-
-                if (e.key.length !== 1) return;
-
-                if (buffer.length > 0 && (now - lastKeyAt) > 180) {
-                    clearState();
-                }
-                if (buffer.length === 0) firstKeyAt = now;
-                buffer += e.key;
-                lastKeyAt = now;
-
-                if (resetTimer) clearTimeout(resetTimer);
-                resetTimer = setTimeout(clearState, 450);
-
-                // Fallback for scanners configured without a trailing Enter key:
-                // if a complete Patient ID (P...), Bill No (B...), or Tube barcode (10-12 digits)
-                // arrives at scanner speed, dispatch after brief idle.
-                if (autoSubmitTimer) clearTimeout(autoSubmitTimer);
-                if (/^(?:[PBD]\d{6,12}|\d{10,12})$/i.test(buffer)) {
-                    const avgMs = buffer.length > 1 ? (lastKeyAt - firstKeyAt) / (buffer.length - 1) : 0;
-                    if (avgMs <= 80) {
-                        const candidate = buffer;
-                        autoSubmitTimer = setTimeout(function () {
-                            if (buffer === candidate && !hasOpenModal()) {
-                                dispatchCode(candidate);
-                            }
-                        }, 240);
-                    }
-                }
-            };
-            document.addEventListener('keydown', handler, true);
         },
 
         unregister: function () {
-            if (handler) {
-                document.removeEventListener('keydown', handler, true);
-                handler = null;
-            }
             dotNetRef = null;
             clearState();
         },

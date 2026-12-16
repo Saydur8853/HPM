@@ -30,6 +30,7 @@ public sealed class LabSpecimenWorkflowTests
         Field("activeTestId", 41); Field("currentTestResults", before.Where(x => x.ServiceID == 41).ToList());
         var snapshot = (string)type.GetMethod("BuildDraftSnapshot", flags)!.Invoke(view, null)!;
         Field("draftSnapshot", snapshot); Field("selectedDoctorId", 5);
+        Field("checkedByTechnologist", "Lab Technician"); // publishing needs Check By and Finalize By
         await (Task)type.GetMethod("PublishAsync", flags)!.Invoke(view, null)!;
         Assert.True((bool)type.GetField("showMachineReportPreview", flags)!.GetValue(view)!);
         Assert.False((bool)type.GetField("showReportPreview", flags)!.GetValue(view)!);
