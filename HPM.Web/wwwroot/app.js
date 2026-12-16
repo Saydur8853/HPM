@@ -205,13 +205,16 @@ window.hpm = {
     },
     _showConfirm: function (message, options) {
         return new Promise((resolve) => {
-            const bangla = /[ঀ-৿]/.test(message);
+            // Detect Bangla letters, not every character in the Bengali Unicode block.
+            // The Taka sign (৳) appears in otherwise-English money messages and must not
+            // switch the confirmation dialog chrome to Bangla.
+            const bangla = /[ঀ-ৢৰ-ৱ]/.test(message);
             const lower = message.toLowerCase();
             const variant = options.variant
                 || (/\b(delete|remove|discard|cancel|void|reverse|lost)\b|মুছ|বাতিল/.test(lower) ? 'danger' : 'warning');
             const title = options.title
                 || (variant === 'danger' ? (bangla ? 'আপনি কি নিশ্চিত?' : 'Are you sure?') : (bangla ? 'নিশ্চিত করুন' : 'Please confirm'));
-            const okText = options.okText || (bangla ? 'হ্যাঁ, নিশ্চিত' : (variant === 'danger' ? 'Yes, continue' : 'OK'));
+            const okText = options.okText || (bangla ? 'হ্যাঁ, নিশ্চিত' : (variant === 'danger' ? 'Yes, continue' : 'Yes, confirm'));
             const cancelText = options.cancelText || (bangla ? 'বাতিল' : 'Cancel');
 
             const previousFocus = document.activeElement;
