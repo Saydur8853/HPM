@@ -1205,7 +1205,7 @@
                     <span class="a5-meta-val">@editor.TransDate.ToString("dd/MM/yy hh:mm tt")</span>
                 </div>
                 <div class="a5-bill-barcode">
-                    <BarcodeQrView Code="@(!string.IsNullOrWhiteSpace(editor.PatientID) ? editor.PatientID : $"P{editor.ID}")" ShowBarcode="true" ShowQr="false" Layout="barcode-only" BarHeight="26" IncludeBarcodeText="false" />
+                    <BarcodeQrView Code="@($"B{editor.ID:D8}")" ShowBarcode="true" ShowQr="false" Layout="barcode-only" BarHeight="26" IncludeBarcodeText="false" />
                 </div>
             </div>
 
@@ -1247,7 +1247,7 @@
                         <div class="a5-pinfo-col a5-col-full">
                             <span class="a5-lbl">Hos/Clinic</span>
                             <span class="a5-colon">:</span>
-                            <span class="a5-val">@(editor.PatientType == "2" ? $"In-Patient (IPD) • Reg: {editor.RegNo} • Bed: {editor.Bed}" : "Out-Patient (OPD) / Self")</span>
+                            <span class="a5-val">@(editor.PatientType == "2" ? $"In-Patient (IPD) • Reg: {editor.RegNo} • Bed: {editor.Bed}" : "Self")</span>
                         </div>
                     </div>
                     <div class="a5-pinfo-row">
@@ -1257,18 +1257,6 @@
                             <strong class="a5-val">@(string.IsNullOrWhiteSpace(editor.PatientID) ? "Walk-in" : editor.PatientID)</strong>
                         </div>
                     </div>
-                </div>
-                <div class="a5-patient-info-right-qr">
-                    @{
-                        var portalLoginUrl = BarcodeQr.GeneratePatientPortalLoginUrl(editor.PatientID, editor.Contact, NavigationManager.BaseUri);
-                    }
-                    <BarcodeQrView Code="@($"LAB-{editor.ID}")"
-                                   QrPayload="@portalLoginUrl"
-                                   ShowBarcode="false"
-                                   ShowQr="true"
-                                   Layout="qr-only"
-                                   QrPixelsPerModule="3" />
-                    <div class="a5-qr-caption">Scan for Report</div>
                 </div>
             </div>
 
@@ -1369,8 +1357,19 @@
                                 <td>—</td>
                                 <td>@editor.TransDate.ToString("dd/MM/yy")</td>
                                 <td>@CurrentPaymentMethod@(string.IsNullOrWhiteSpace(editor.PaymentRef) ? "" : $" ({editor.PaymentRef})")</td>
-                                <td style="text-align: right;">@editor.Paid.ToString("N2")</td>
+                                <td style="text-align: right;">@((editor.Paid - dueReceipts.Sum(x => x.Amount)).ToString("N2"))</td>
                             </tr>
+                            @foreach (var due in dueReceipts)
+                            {
+                                <tr>
+                                    <td>Due Collection</td>
+                                    <td>@UserName(due.CollectedBy)</td>
+                                    <td>—</td>
+                                    <td>@due.CollectedAt.ToString("dd/MM/yy")</td>
+                                    <td>@due.Mode</td>
+                                    <td style="text-align: right;">@due.Amount.ToString("N2")</td>
+                                </tr>
+                            }
                         </tbody>
                     </table>
 
@@ -1421,6 +1420,8 @@
                 </div>
             </div>
 
+            <div class="a5-bottom-row">
+            <div class="a5-bottom-left">
             <DiagnosticBillRooms Rooms="billRooms" />
             <div class="a5-prepared-by">
                 Prepared By : <strong>@GetCashierName()</strong>
@@ -1447,6 +1448,17 @@
                 }
                 Get your online Report by <a href="@portalReportUrl">@portalDisplayUrl</a> <strong>OR Scan QR</strong>
             </div>
+            </div>
+            <div class="a5-patient-info-right-qr a5-bottom-qr">
+                <BarcodeQrView Code="@($"LAB-{editor.ID}")"
+                               QrPayload="@portalReportUrl"
+                               ShowBarcode="false"
+                               ShowQr="true"
+                               Layout="qr-only"
+                               QrPixelsPerModule="3" />
+                <div class="a5-qr-caption">Scan for Report</div>
+            </div>
+            </div>
             <PrintDeveloperFooter />
         </div>
     }
@@ -1461,7 +1473,7 @@
                                  Subtitle="@Branding.LabHeaderDept"
                                  DocNo="@($"B{editor.ID:D8}")"
                                  DocNoLabel="Bill No"
-                                 BarcodeCode="@(!string.IsNullOrWhiteSpace(editor.PatientID) ? editor.PatientID : $"P{editor.ID}")"
+                                 BarcodeCode="@($"B{editor.ID:D8}")"
                                  QrPayload="@a4PortalUrl" />
 
             <div class="print-grid">
@@ -1823,11 +1835,22 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        if (QueryBillId is > 0 && editor.ID != QueryBillId.Value)
+        // The requested bill is already open (it may be an IPD bill on a link without patientType).
+        if (QueryBillId is > 0 && editor.ID == QueryBillId.Value) return;
+        if (QueryBillId is > 0)
         {
             await using var billDb = await DbFactory.CreateDbContextAsync();
             var requestedBill = await billDb.EmergencyMemos.AsNoTracking().SingleOrDefaultAsync(x => x.ID == QueryBillId.Value && x.ModuleID == 2);
-            if (requestedBill != null) await SelectAsync(requestedBill);
+            // A scanned bill barcode opens the bill in its own mode (OPD or IPD).
+            var billType = NormalizePatientType(requestedBill?.PatientType);
+            if (requestedBill != null && billType != currentPatientType && (billType == "1" || canAccessIpd))
+            {
+                currentPatientType = billType;
+                Reset();
+                await LoadAsync();
+            }
+            if (requestedBill != null && (billType == "1" || canAccessIpd)) await SelectAsync(requestedBill);
+            else if (requestedBill != null) Fail(I18n.IsBangla ? "আইপিডি বিল খোলার অনুমতি নেই।" : "You do not have access to IPD bills.");
             else Fail(I18n.IsBangla ? "এই বিলটি পাওয়া যায়নি। বিল নম্বর ঠিক আছে কি না দেখুন, অথবা Diagnostic Bills তালিকা থেকে খুলুন।" : "This bill was not found. Check the bill number, or open it from Diagnostic Bills.");
             return;
         }
@@ -2176,6 +2199,7 @@
                 .SingleOrDefaultAsync();
         editor = NewMemo();
         autoNeedle.Reset();
+        dueReceipts = [];
         discountPercent = 0;
         fixedDiscountAmount = 0;
         editor.EncounterID = encounter.ID;
@@ -3905,6 +3929,7 @@
             await LoadRoomAssignmentsAsync(db);
             editor = full;
             autoNeedle.Reset();
+            dueReceipts = await DiagnosticDueReceipts.LoadAsync(db, full.ID);
             historicalBillServices = historical;
             if (full.Items.Any(x => x.PackageId.HasValue))
             {
@@ -4166,6 +4191,7 @@
         PatientSelection.Clear();
         editor = NewMemo();
         autoNeedle.Reset();
+        dueReceipts = [];
         ageUnit = "Y";
         sameContactCount = 0;
         patientIdSearch = string.Empty;
@@ -4387,7 +4413,13 @@
     private bool showCounterSummary;
 
     /// <summary>Reference prefix of the due receipts of a memo: "DIAG-DUE:{memoId}:" + yyyyMMddHHmmss. The trailing ':' keeps memo 12 apart from 123.</summary>
-    private static string DueReferencePrefix(long memoId) => $"DIAG-DUE:{memoId}:";
+    private static string DueReferencePrefix(long memoId) => DiagnosticDueReceipts.ReferencePrefix(memoId);
+
+    /// <summary>Dues paid on the open bill after it was saved, each with the user who took it, for the receipt.</summary>
+    private List<DiagnosticDueReceipt> dueReceipts = [];
+
+    private string UserName(int userId) =>
+        userNamesById.TryGetValue(userId, out var name) && !string.IsNullOrWhiteSpace(name) ? name : $"User #{userId}";
 
     /// <summary>Active (not cancelled) due receipts of a memo: total received, and the part taken in cash.</summary>
     private static async Task<(decimal Total, decimal Cash)> DueCollectionsAsync(HpmDbContext db, long memoId, int cashAccountId)

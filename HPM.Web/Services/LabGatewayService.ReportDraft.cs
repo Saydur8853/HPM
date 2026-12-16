@@ -113,7 +113,8 @@ public sealed partial class LabGatewayService
                     .Take(8)
                     .ToList();
 
-                var notice = unknownCodes.Count > 0
+                // Once a test has mappings, the leftover codes are extra analyzer values that are not on the report.
+                var notice = unknownCodes.Count > 0 && mappings.Count == 0
                     ? "Configure test mapping for the incoming machine codes: " + string.Join(", ", unknownCodes)
                     : null;
                 return new MachineDraftOutcome([], notice, extraOptions);
