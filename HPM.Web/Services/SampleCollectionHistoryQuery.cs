@@ -10,8 +10,21 @@ public static class SampleCollectionHistoryQuery
             ? status is "Collected" or "Received" or "Completed"
             : filter == "AwaitingReceipt" ? status == "Collected" : status == filter);
 
+    private static readonly string[] NonPathologyTypes =
+        [DiagnosticTestRouting.Material, DiagnosticTestRouting.Procedure, DiagnosticTestRouting.Imaging];
+
+    /// <summary>
+    /// Pathology service IDs as a SQL sub-query (same rule as <see cref="DiagnosticTestRouting.IsPathology"/>).
+    /// Sending thousands of IDs inline made SQL Server compile a huge statement on every load (~0.5 s each).
+    /// </summary>
+    public static IQueryable<int> PathologyServiceIds(HpmDbContext db, int[] pathologyCategoryIds) =>
+        db.Services.Where(s => s.DiagnosticType == DiagnosticTestRouting.Pathology
+                || ((s.DiagnosticType == null || !NonPathologyTypes.Contains(s.DiagnosticType))
+                    && s.CategoryID != null && pathologyCategoryIds.Contains(s.CategoryID.Value)))
+            .Select(s => s.ID);
+
     // Filter in SQL before pagination, so old collected records are not lost behind recent orders.
-    public static IQueryable<CashMemoDInvestigation> Apply(HpmDbContext db, int[] pathologyIds,
+    public static IQueryable<CashMemoDInvestigation> Apply(HpmDbContext db, IQueryable<int> pathologyIds,
         string status, string search, DateTime? from, DateTime? to)
     {
         var start = from?.Date ?? System.Data.SqlTypes.SqlDateTime.MinValue.Value;

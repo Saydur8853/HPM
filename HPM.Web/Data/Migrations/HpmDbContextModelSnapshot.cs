@@ -1375,6 +1375,11 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("nvarchar(1)")
                         .HasColumnName("Patient_Type");
 
+                    b.Property<string>("ReferredByName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Referred_By_Name");
+
                     b.Property<string>("RegNo")
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)")
@@ -6492,6 +6497,10 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("int")
                         .HasColumnName("Investigation_Module_ID");
 
+                    b.Property<bool>("IsAutoNeedle")
+                        .HasColumnType("bit")
+                        .HasColumnName("Is_Auto_Needle");
+
                     b.Property<bool?>("IsVATApp")
                         .HasColumnType("bit")
                         .HasColumnName("Is_VAT_App");
@@ -6499,6 +6508,10 @@ namespace HPM.Web.Data.Migrations
                     b.Property<string>("Name")
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
+
+                    b.Property<bool>("NeedsBlood")
+                        .HasColumnType("bit")
+                        .HasColumnName("Needs_Blood");
 
                     b.Property<int?>("ReOrderLevel")
                         .HasColumnType("int")
@@ -6527,28 +6540,36 @@ namespace HPM.Web.Data.Migrations
                         {
                             ID = 1,
                             CategoryID = 6,
+                            IsAutoNeedle = false,
                             Name = "Emergency consultation",
+                            NeedsBlood = false,
                             SaleRate = 500m
                         },
                         new
                         {
                             ID = 2,
                             CategoryID = 6,
+                            IsAutoNeedle = false,
                             Name = "Nebulization",
+                            NeedsBlood = false,
                             SaleRate = 300m
                         },
                         new
                         {
                             ID = 3,
                             CategoryID = 1,
+                            IsAutoNeedle = false,
                             Name = "Surgeon charge",
+                            NeedsBlood = false,
                             SaleRate = 10000m
                         },
                         new
                         {
                             ID = 4,
                             CategoryID = 1,
+                            IsAutoNeedle = false,
                             Name = "Anaesthesia charge",
+                            NeedsBlood = false,
                             SaleRate = 2000m
                         });
                 });

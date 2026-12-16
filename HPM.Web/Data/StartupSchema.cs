@@ -361,4 +361,27 @@ public static class StartupSchema
                     CREATE INDEX [IX_Medical_Certificate_Reg_No] ON [Medical_Certificate] ([Reg_No]);
             END
         """;
+
+    /// <summary>
+    /// Indexes for the big cash tables (Central_Cash_Collection ~390k rows, Cash_Memo_DInvestigation ~73k, Admission).
+    /// Cash counter summaries, Accounts, month-end and OT cash memo screens filter on these columns and otherwise
+    /// scan the whole table. Idempotent; run separately at startup with a longer timeout.
+    /// </summary>
+    public const string PerformanceIndexesSql = """
+            IF OBJECT_ID(N'[Central_Cash_Collection]', N'U') IS NOT NULL
+            BEGIN
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Central_Cash_Collection_Entered_By_Trans_Date_CL' AND object_id = OBJECT_ID(N'[Central_Cash_Collection]'))
+                    CREATE NONCLUSTERED INDEX [IX_Central_Cash_Collection_Entered_By_Trans_Date_CL] ON [Central_Cash_Collection] ([Entered_By], [Trans_Date_CL]) INCLUDE ([Amount]);
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Central_Cash_Collection_Module_Flag_Trans_Date' AND object_id = OBJECT_ID(N'[Central_Cash_Collection]'))
+                    CREATE NONCLUSTERED INDEX [IX_Central_Cash_Collection_Module_Flag_Trans_Date] ON [Central_Cash_Collection] ([Module_Flag], [Trans_Date]) INCLUDE ([Amount]);
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Central_Cash_Collection_Trans_Date_CL' AND object_id = OBJECT_ID(N'[Central_Cash_Collection]'))
+                    CREATE NONCLUSTERED INDEX [IX_Central_Cash_Collection_Trans_Date_CL] ON [Central_Cash_Collection] ([Trans_Date_CL]);
+            END
+            IF OBJECT_ID(N'[Cash_Memo_DInvestigation]', N'U') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Cash_Memo_DInvestigation_Entered_By_Trans_Date' AND object_id = OBJECT_ID(N'[Cash_Memo_DInvestigation]'))
+                CREATE NONCLUSTERED INDEX [IX_Cash_Memo_DInvestigation_Entered_By_Trans_Date] ON [Cash_Memo_DInvestigation] ([Entered_By], [Trans_Date]);
+            IF OBJECT_ID(N'[Admission]', N'U') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Admission_Admission_Date' AND object_id = OBJECT_ID(N'[Admission]'))
+                CREATE NONCLUSTERED INDEX [IX_Admission_Admission_Date] ON [Admission] ([Admission_Date]) INCLUDE ([Reg_No], [Patient_ID]);
+        """;
 }

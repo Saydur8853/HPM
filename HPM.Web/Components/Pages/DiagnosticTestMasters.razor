@@ -32,6 +32,10 @@
                 <div class="dtm-more-panel">
                     <button type="button" class="btn btn-secondary btn-sm dtm-more-action" @onclick="OpenRoomsModalAsync" disabled="@editorBusy">@I18n.T("Investigation Rooms")</button>
                     <button type="button" class="btn btn-secondary btn-sm dtm-more-action" @onclick="OpenMachineSetupModalAsync" disabled="@editorBusy">@I18n.T("Machine setup", "মেশিন সেটআপ")</button>
+                    @if (canEditPrices)
+                    {
+                        <button type="button" class="btn btn-secondary btn-sm dtm-more-action" @onclick="OpenNeedleModalAsync" disabled="@editorBusy">@I18n.T("Blood-test needle", "রক্ত পরীক্ষার নিডল")</button>
+                    }
                     @if (activeGroup == "pathology")
                     {
                         <button type="button" class="btn btn-secondary btn-sm dtm-more-action" @onclick="ExportCatalogAsync">@I18n.T("Save JSON backup", "JSON ব্যাকআপ সেভ")</button>
@@ -85,6 +89,11 @@
                         <select class="classic-input" @bind="layoutFilter" aria-label="@I18n.T("Report layout status")">
                             @foreach (var (key, label) in LayoutFilters) { <option value="@key">@label</option> }
                         </select>
+                        <select class="classic-input" @bind="bloodFilter" aria-label="@I18n.T("Blood sample", "রক্তের নমুনা")">
+                            <option value="">@I18n.T("Blood: all", "রক্ত: সব")</option>
+                            <option value="yes">@I18n.T("Needs blood", "রক্ত লাগে")</option>
+                            <option value="no">@I18n.T("No blood", "রক্ত লাগে না")</option>
+                        </select>
                     }
                     else
                     {
@@ -109,6 +118,18 @@
                         <button type="button" class="btn btn-primary btn-sm dtm-selection-discount" @onclick="OpenBulkDiscountModalAsync" disabled="@editorBusy">
                             @I18n.T("Set Discount Type", "ডিসকাউন্ট ধরন সেট করুন")
                         </button>
+                        }
+                        @if (activeGroup == "pathology")
+                        {
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => SetBulkNeedsBloodAsync(true)" disabled="@editorBusy" title="@I18n.T("Adding any of these to an OPD bill adds the needle.", "এগুলোর যেকোনোটা OPD বিলে যোগ করলে নিডল যোগ হবে।")">
+                            🩸 @I18n.T("Needs blood", "রক্ত লাগে")
+                        </button>
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="() => SetBulkNeedsBloodAsync(false)" disabled="@editorBusy">
+                            @I18n.T("No blood", "রক্ত লাগে না")
+                        </button>
+                        }
+                        @if (canEditPrices)
+                        {
                         <button type="button" class="btn btn-danger btn-sm dtm-selection-delete" @onclick="OpenBulkDeleteModal" disabled="@editorBusy">
                             @I18n.T("Delete Selected")
                         </button>
@@ -152,6 +173,7 @@
                                         {
                                             var state = LayoutState(service.ID);
                                             @if (DepartmentOf(service.ID) is { } dept) { <span class="dtm-dept-pill">@dept</span> }
+                                            @if (service.NeedsBlood) { <span class="dtm-blood-pill" title="@I18n.T("Needs a blood sample: adds the needle to OPD bills", "রক্তের নমুনা লাগে: OPD বিলে নিডল যোগ হবে")">🩸 @I18n.T("Blood", "রক্ত")</span> }
                                             <span class="dtm-layout-pill @state" title="@(reportSettings.GetValueOrDefault(service.ID)?.LayoutNote)">@LayoutStateLabel(state)</span>
                                         }
                                         @if (svcParams.Count > 0)
@@ -273,6 +295,13 @@
                             <InputNumber class="classic-input" @bind-Value="editor.DeliveryHours" min="1" max="720" placeholder="e.g. 6, 24, 48" />
                         </label>
                     </div>
+                    @if (editor.DiagnosticType == DiagnosticTestRouting.Pathology)
+                    {
+                        <label class="dtm-layout-check dtm-blood-check">
+                            <input type="checkbox" @bind="editor.NeedsBlood" />
+                            <span>🩸 @I18n.T("Needs a blood sample (adds the needle to OPD bills)", "রক্তের নমুনা লাগে (OPD বিলে নিডল যোগ হবে)")</span>
+                        </label>
+                    }
 
                     <details class="dtm-editor-section">
                         <summary>@I18n.T("Discount", "ডিসকাউন্ট")</summary>
@@ -665,9 +694,160 @@
             </div>
         </div>
     }
+
+    @if (showNeedleModal)
+    {
+        <div class="dtm-modal-backdrop" style="z-index:1250;" @onclick="CloseNeedleModal">
+            <div class="dtm-needle-dialog" role="dialog" aria-modal="true" aria-labelledby="dtm-needle-heading" @onclick:stopPropagation="true">
+                <div class="dtm-needle-head">
+                    <h3 id="dtm-needle-heading">🩸 @I18n.T("Blood-test needle", "রক্ত পরীক্ষার নিডল")</h3>
+                    <button type="button" class="dtm-modal-close" aria-label="@I18n.T("Close")" @onclick="CloseNeedleModal" disabled="@needleBusy">✕</button>
+                </div>
+                <div class="dtm-needle-body">
+                    <p class="dtm-needle-help">
+                        @I18n.T("When an OPD bill has a test marked 🩸 Needs blood, this item is added once. The counter can remove it.",
+                                "OPD বিলে 🩸 রক্ত লাগে এমন টেস্ট থাকলে এই আইটেমটা একবার যোগ হবে। কাউন্টার চাইলে মুছে দিতে পারবে।")
+                    </p>
+                    <div class="dtm-needle-options" role="radiogroup">
+                        <label class="dtm-needle-option @(needleChoice == 0 ? "is-selected" : "")">
+                            <input type="radio" name="auto-needle" checked="@(needleChoice == 0)" @onchange="() => needleChoice = 0" />
+                            <span class="dtm-needle-name">@I18n.T("None: do not add a needle", "কিছু না: নিডল যোগ হবে না")</span>
+                        </label>
+                        @foreach (var item in needleCandidates)
+                        {
+                            <label class="dtm-needle-option @(needleChoice == item.ID ? "is-selected" : "")">
+                                <input type="radio" name="auto-needle" checked="@(needleChoice == item.ID)" @onchange="() => needleChoice = item.ID" />
+                                <span class="dtm-needle-name">@item.Name</span>
+                                <span class="dtm-needle-rate">@(item.SaleRate is { } r ? I18n.FormatCurrency(r) : "")</span>
+                            </label>
+                        }
+                    </div>
+                    @if (needleCandidates.Count == 0)
+                    {
+                        <p class="dtm-needle-help">@I18n.T("No Material item found. Add the needle as a Material in Diagnostic Packages.", "কোনো Material আইটেম পাওয়া যায়নি। Diagnostic Packages-এ নিডলটা Material হিসেবে যোগ করুন।")</p>
+                    }
+                    <p class="dtm-needle-note">@I18n.T("Only Materials are listed: they stay on the bill and receipt but never go to sample collection or result entry.",
+                                                     "শুধু Material আইটেম দেখানো হচ্ছে: এগুলো বিল ও রিসিটে থাকে, কিন্তু স্যাম্পল কালেকশন বা রেজাল্ট এন্ট্রিতে যায় না।")</p>
+                    <div class="dtm-needle-actions">
+                        <button type="button" class="btn btn-ghost" @onclick="CloseNeedleModal" disabled="@needleBusy">@I18n.T("Cancel")</button>
+                        <button type="button" class="btn btn-primary" @onclick="SaveNeedleAsync" disabled="@needleBusy">@(needleBusy ? I18n.T("Saving...") : I18n.T("Save", "সেভ"))</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
 </div>
 
 @code {
+    private bool showNeedleModal, needleBusy;
+    private int needleChoice;
+    private List<Service> needleCandidates = [];
+
+    private async Task OpenNeedleModalAsync()
+    {
+        if (!canEditPrices || !await CanLeaveEditorAsync()) return;
+        ResetEditor(clearMessage: false);
+        await using var db = await DbFactory.CreateDbContextAsync();
+        needleCandidates = await db.Services.AsNoTracking()
+            .Where(s => s.IsAutoNeedle || s.DiagnosticType == DiagnosticTestRouting.Material)
+            .OrderByDescending(s => s.IsAutoNeedle).ThenBy(s => s.Name).Take(100).ToListAsync();
+        needleChoice = needleCandidates.FirstOrDefault(s => s.IsAutoNeedle)?.ID ?? 0;
+        showNeedleModal = true;
+    }
+
+    private void CloseNeedleModal()
+    {
+        if (!needleBusy) showNeedleModal = false;
+    }
+
+    private async Task SaveNeedleAsync()
+    {
+        if (needleBusy || !canEditPrices) return;
+        needleBusy = true;
+        try
+        {
+            var auth = await AuthStateProvider.GetAuthenticationStateAsync();
+            var appUser = await UserManager.GetUserAsync(auth.User);
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var current = await db.Services.Where(s => s.IsAutoNeedle || s.ID == needleChoice).ToListAsync();
+            Service? chosen = null;
+            foreach (var s in current)
+            {
+                s.IsAutoNeedle = s.ID == needleChoice;
+                if (!s.IsAutoNeedle) continue;
+                chosen = s;
+                s.DiagnosticType = DiagnosticTestRouting.Material;
+                s.NeedsBlood = false;
+            }
+            db.AuditLogs.Add(new AuditLog
+            {
+                UserID = appUser?.Id,
+                UserName = appUser?.GetEffectiveName() ?? auth.User.Identity?.Name,
+                Action = "AutoNeedle",
+                EntityName = "Service",
+                EntityID = chosen?.ID.ToString(),
+                ChangedFields = chosen is null ? "OPD bills add no needle" : $"OPD bills add #{chosen.ID} {chosen.Name} for blood tests",
+                EventTime = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+            HospitalMasterCacheService.InvalidateGlobalCache();
+            showNeedleModal = false;
+            Success(chosen is null
+                ? I18n.T("No needle will be added to bills.", "বিলে কোনো নিডল যোগ হবে না।")
+                : I18n.T($"{chosen.Name} will be added to OPD bills with a blood test.", $"রক্তের টেস্ট থাকলে OPD বিলে {chosen.Name} যোগ হবে।"));
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Fail(I18n.T("Could not save the needle: ") + ex.GetBaseException().Message);
+        }
+        finally
+        {
+            needleBusy = false;
+        }
+    }
+
+    private async Task SetBulkNeedsBloodAsync(bool needsBlood)
+    {
+        if (editorBusy || selectedServiceIds.Count == 0 || !await CanLeaveEditorAsync()) return;
+        editorBusy = true;
+        try
+        {
+            var auth = await AuthStateProvider.GetAuthenticationStateAsync();
+            var appUser = await UserManager.GetUserAsync(auth.User);
+            var targetIds = PathologyServices.Where(s => selectedServiceIds.Contains(s.ID)).Select(s => s.ID).ToList();
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var entities = await db.Services.Where(s => EF.Constant(targetIds).Contains(s.ID)).ToListAsync();
+            foreach (var e in entities) e.NeedsBlood = needsBlood;
+            db.AuditLogs.Add(new AuditLog
+            {
+                UserID = appUser?.Id,
+                UserName = appUser?.GetEffectiveName() ?? auth.User.Identity?.Name,
+                Action = "BulkNeedsBlood",
+                EntityName = "Service",
+                EntityID = string.Join(",", entities.Take(20).Select(e => e.ID)),
+                ChangedFields = $"Needs blood set to {(needsBlood ? "Yes" : "No")} for {entities.Count} investigation(s)",
+                EventTime = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+            HospitalMasterCacheService.InvalidateGlobalCache();
+            selectedServiceIds.Clear();
+            ResetEditor(clearMessage: false);
+            Success(needsBlood
+                ? I18n.T($"{entities.Count} investigation(s) marked as needing blood.", $"{entities.Count}টি ইনভেস্টিগেশনে 'রক্ত লাগে' দেওয়া হয়েছে।")
+                : I18n.T($"{entities.Count} investigation(s) marked as no blood.", $"{entities.Count}টি ইনভেস্টিগেশনে 'রক্ত লাগে না' দেওয়া হয়েছে।"));
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Fail(I18n.T("Could not update: ") + ex.GetBaseException().Message);
+        }
+        finally
+        {
+            editorBusy = false;
+        }
+    }
+
     private bool showBulkDiscountModal;
     private bool bulkDiscountBusy;
     private string bulkDiscountType = DiagnosticTestRouting.DiscountNotApplicable;
@@ -742,6 +922,7 @@
     private Dictionary<int, string> reviewerNames = [];
     private string departmentFilter = "";
     private string layoutFilter = "all";
+    private string bloodFilter = "";
     private string categoryFilter = "";
     private string editorDepartment = "";
     private string? editorLayoutNote;
@@ -856,6 +1037,7 @@
                 if (departmentFilter == UnassignedDepartment) result = result.Where(s => DepartmentOf(s.ID) == null);
                 else if (!string.IsNullOrEmpty(departmentFilter)) result = result.Where(s => DepartmentOf(s.ID) == departmentFilter);
                 if (layoutFilter != "all") result = result.Where(s => LayoutState(s.ID) == layoutFilter);
+                if (bloodFilter != "") result = result.Where(s => s.NeedsBlood == (bloodFilter == "yes"));
             }
             else if (int.TryParse(categoryFilter, out var categoryId))
             {
@@ -999,7 +1181,8 @@
             DiagnosticType = DiagnosticTestRouting.Resolve(service, CategoryById(service.CategoryID)),
             DeliveryHours = service.DeliveryHours,
             DiscountType = service.DiscountType, DiscountValue = service.DiscountValue,
-            DiscountStart = service.DiscountStart, DiscountEnd = service.DiscountEnd
+            DiscountStart = service.DiscountStart, DiscountEnd = service.DiscountEnd,
+            NeedsBlood = service.NeedsBlood, IsAutoNeedle = service.IsAutoNeedle
         };
         editorParams = allParameters
             .Where(p => p.ServiceID == service.ID)
@@ -1078,6 +1261,7 @@
             Fail(I18n.T("Discount end date must be after start date.")); return;
         }
 
+        if (editor.DiagnosticType != DiagnosticTestRouting.Pathology) editor.NeedsBlood = false;
         var isNew = editor.ID == 0;
         if (isNew)
         {
@@ -1090,6 +1274,7 @@
             if (entity is null) { Fail(I18n.T("Test was not found.")); return; }
             entity.Name = editor.Name; entity.CategoryID = editor.CategoryID; entity.SaleRate = editor.SaleRate; entity.DiagnosticType = editor.DiagnosticType; entity.DeliveryHours = editor.DeliveryHours;
             entity.DiscountType = editor.DiscountType; entity.DiscountValue = editor.DiscountValue; entity.DiscountStart = editor.DiscountStart; entity.DiscountEnd = editor.DiscountEnd;
+            entity.NeedsBlood = editor.NeedsBlood;
         }
         await db.SaveChangesAsync();
 

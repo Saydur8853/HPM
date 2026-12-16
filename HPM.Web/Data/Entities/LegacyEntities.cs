@@ -87,6 +87,11 @@ public sealed class CashMemoDInvestigation
     public DateTime TransDate { get; set; } = DateTime.Now;
     [StringLength(11)] public string? PatientID { get; set; }
     public int? DoctorID { get; set; }
+    /// <summary>
+    /// Referring doctor typed by hand when they are not in the doctors list (e.g. from another hospital).
+    /// Used only when DoctorID is empty; such a referral earns no commission.
+    /// </summary>
+    [StringLength(100)] public string? ReferredByName { get; set; }
     public int? ModuleID { get; set; }
     public int EnteredBy { get; set; } = 1;
     public long? EncounterID { get; set; }
@@ -225,6 +230,10 @@ public sealed class Service
     public decimal? DiscountValue { get; set; }
     public DateTime? DiscountStart { get; set; }
     public DateTime? DiscountEnd { get; set; }
+    /// <summary>A pathology test whose sample is blood: adding it to an OPD bill adds the auto needle.</summary>
+    public bool NeedsBlood { get; set; }
+    /// <summary>The one service (a Material) that OPD diagnostic bills add once when a blood test is on the bill.</summary>
+    public bool IsAutoNeedle { get; set; }
 }
 
 /// <summary>Doctor categories (Permanent, Visiting, ...) managed on the Doctors Directory; a doctor keeps the name in Attachment.</summary>
