@@ -13,6 +13,8 @@ COPY --from=build --chown=app:app /out ./
 RUN mkdir /app/keys /app/logs && chown app:app /app/keys /app/logs
 
 USER app
+# Bills, collections and reports are stamped with DateTime.Now: keep it on Bangladesh time, not the container's UTC.
+ENV TZ=Asia/Dhaka
 ENV ASPNETCORE_HTTP_PORTS=8080
 EXPOSE 8080
 ENTRYPOINT ["dotnet", "HPM.Web.dll"]
