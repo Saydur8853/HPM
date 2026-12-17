@@ -60,8 +60,10 @@ public static class DiagnosticTestRouting
     /// <summary>Discount_Type value that excludes a test from every bill-level discount.</summary>
     public const string DiscountNotApplicable = "NotApplicable";
 
+    /// <summary>No discount on this item: a test set to "Not Applicable", or a material (needle, tube, pot), which is billed at cost.</summary>
     public static bool IsDiscountExcluded(Service? service) =>
-        service is not null && string.Equals(service.DiscountType, DiscountNotApplicable, StringComparison.OrdinalIgnoreCase);
+        service is not null && (string.Equals(service.DiscountType, DiscountNotApplicable, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(service.DiagnosticType, Material, StringComparison.OrdinalIgnoreCase));
 
     public sealed record TestDiscountInfo(decimal OriginalRate, decimal DiscountAmount, decimal EffectiveRate, bool IsActive, bool IsExpired, bool IsScheduled);
 
