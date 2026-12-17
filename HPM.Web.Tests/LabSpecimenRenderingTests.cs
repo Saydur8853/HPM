@@ -105,6 +105,44 @@ public sealed class LabSpecimenRenderingTests
     }
 
     [Fact]
+    public async Task Department_report_prints_no_title_over_a_single_line_test()
+    {
+        var factory = await LabSpecimenWorkflowTests.SeedAsync();
+        await using (var db = factory.CreateDbContext())
+        {
+            // "FREE T4" with its one line "Serum Free T4 (FT4)": the line already names the test.
+            (await db.LabTestParameters.SingleAsync(x => x.ID == 1)).ParameterName = "Serum Free T4 (FT4)";
+            (await db.LabTestParameters.SingleAsync(x => x.ID == 2)).ParameterName = "Serum TSH";
+            (await db.Services.SingleAsync(x => x.ID == 41)).Name = "FREE T4";
+            (await db.Services.SingleAsync(x => x.ID == 42)).Name = "TSH";
+            db.Services.AddRange(new Service { ID = 45, Name = "Thyroid Panel", DiagnosticType = "Pathology" }, new Service { ID = 46, Name = "HBsAg", DiagnosticType = "Pathology" });
+            db.EmergencyMemoItems.AddRange(new CashMemoSubDInvestigation { ID = 16, MemoID = 5201, TestID = 45 }, new CashMemoSubDInvestigation { ID = 17, MemoID = 5201, TestID = 46 });
+            db.LabTestParameters.AddRange(
+                new LabTestParameter { ID = 7, ServiceID = 45, ParameterName = "Serum T3", SortOrder = 1 },
+                new LabTestParameter { ID = 8, ServiceID = 45, ParameterName = "Serum T4", SortOrder = 2 },
+                new LabTestParameter { ID = 9, ServiceID = 46, ParameterName = "Result" });
+            foreach (var id in new[] { 41, 42, 45, 46 }) db.LabReportSettings.Add(new LabReportSetting { ServiceID = id, Department = "Immunoassay" });
+            await db.SaveChangesAsync();
+        }
+        var services = new ServiceCollection(); services.AddLogging(); services.AddMemoryCache();
+        services.AddSingleton<IDbContextFactory<HpmDbContext>>(factory);
+        services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
+        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton<LabSpecimenService>(); services.AddSingleton<LabReportReleaseService>();
+        services.AddSingleton(new LabSpecimenPreferences(Path.Combine(AppContext.BaseDirectory, "specimen-preview", "fixture-container-defaults.json")));
+        services.AddSingleton<AuthenticationStateProvider, Auth>(); services.AddSingleton<IJSRuntime, NoJs>();
+        services.AddSingleton<NavigationManager, Nav>(); services.AddSingleton<IComponentActivator, FixtureActivator>();
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
+        var html = await renderer.Dispatcher.InvokeAsync(async () => (await renderer.RenderComponentAsync<LabDepartmentReports>()).ToHtmlString());
+
+        var titles = System.Text.RegularExpressions.Regex.Matches(html, "<tr class=\"delta-test-separator-row\"><td colspan=\"\\d+\">([^<]+)")
+            .Select(m => m.Groups[1].Value.Trim()).ToList();
+        Assert.Equal(["Thyroid Panel", "HBsAg"], titles); // two lines keep their title; a bare "Result" keeps it too
+        Assert.Contains("Serum Free T4 (FT4)", html);
+        Assert.Contains("Serum TSH", html);
+    }
+
+    [Fact]
     public async Task Machine_copy_prints_raw_analyzer_values_and_excludes_edits_and_signatures()
     {
         var services = new ServiceCollection(); services.AddLogging(); services.AddMemoryCache();
