@@ -33,6 +33,10 @@ public static class PatientQueryExtensions
             Email = x.Email,
             Occupation = x.Occupation,
             EnteredBy = x.EnteredBy,
-            TransDate = x.TransDate
+            TransDate = x.TransDate,
+            IsDeleted = x.IsDeleted,
+            DeletedAt = x.DeletedAt,
+            DeletedBy = x.DeletedBy,
+            DeleteReason = x.DeleteReason
         });
 }

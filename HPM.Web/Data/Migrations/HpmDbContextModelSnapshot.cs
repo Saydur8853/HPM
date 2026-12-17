@@ -4842,6 +4842,21 @@ namespace HPM.Web.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.NumberCounter", b =>
+                {
+                    b.Property<string>("Name")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<long>("LastValue")
+                        .HasColumnType("bigint")
+                        .HasColumnName("Last_Value");
+
+                    b.HasKey("Name");
+
+                    b.ToTable("Number_Counter", (string)null);
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.OPDTicket", b =>
                 {
                     b.Property<long>("ID")
@@ -6312,6 +6327,20 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("datetime")
                         .HasColumnName("Date_Of_Birth");
 
+                    b.Property<string>("DeleteReason")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)")
+                        .HasColumnName("Delete_Reason");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("datetime")
+                        .HasColumnName("Deleted_At");
+
+                    b.Property<string>("DeletedBy")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Deleted_By");
+
                     b.Property<string>("Email")
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
@@ -6324,6 +6353,10 @@ namespace HPM.Web.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)")
                         .HasColumnName("Father_Name");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit")
+                        .HasColumnName("Is_Deleted");
 
                     b.Property<string>("MotherName")
                         .HasMaxLength(100)

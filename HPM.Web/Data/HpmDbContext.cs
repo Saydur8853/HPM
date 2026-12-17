@@ -24,6 +24,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     }
 
     public DbSet<Registration> Registrations => Set<Registration>();
+    public DbSet<NumberCounter> NumberCounters => Set<NumberCounter>();
     public DbSet<DoctorAppointment> DoctorAppointments => Set<DoctorAppointment>();
     public DbSet<OPDTicket> OPDTickets => Set<OPDTicket>();
     public DbSet<PatientEncounter> PatientEncounters => Set<PatientEncounter>();
@@ -626,6 +627,17 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         e.HasIndex(x => x.Contact);
         e.HasIndex(x => x.Name);
         e.HasIndex(x => x.TransDate);
+        e.Property(x => x.IsDeleted).HasColumnName("Is_Deleted");
+        e.Property(x => x.DeletedAt).HasColumnName("Deleted_At").HasColumnType("datetime");
+        e.Property(x => x.DeletedBy).HasColumnName("Deleted_By").HasMaxLength(100);
+        e.Property(x => x.DeleteReason).HasColumnName("Delete_Reason").HasMaxLength(300);
+        e.HasQueryFilter(x => !x.IsDeleted);
+
+        var counter = b.Entity<NumberCounter>();
+        counter.ToTable("Number_Counter");
+        counter.HasKey(x => x.Name);
+        counter.Property(x => x.Name).HasMaxLength(50);
+        counter.Property(x => x.LastValue).HasColumnName("Last_Value");
     }
 
     private static void ConfigureClinicalEncounters(ModelBuilder b)

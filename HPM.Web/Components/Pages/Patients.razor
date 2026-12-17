@@ -413,12 +413,25 @@
                 }
                 else
                 {
-                    <p>This will permanently delete the patient profile. This action cannot be undone.</p>
+                    <p>The patient will be removed from all lists and searches. The record and its Patient ID are kept as deleted, with your name and the reason, and the number is never given to anyone else.</p>
                     <div class="patient-action-record">
                         <strong>@editor.Name</strong>
                         <span>Patient ID: @editor.PatientID</span>
                         <small>No dependent records remain.</small>
                     </div>
+
+                    <label class="patient-action-reason-label" for="patient-delete-reason-preset">Reason <span>*</span></label>
+                    <select id="patient-delete-reason-preset" class="classic-input patient-action-password" @bind="deleteReasonPreset">
+                        <option value="">Select a reason</option>
+                        @foreach (var reason in PatientDeleteReasons.Presets)
+                        {
+                            <option value="@reason">@reason</option>
+                        }
+                    </select>
+                    <label class="patient-action-reason-label" for="patient-delete-reason-note">Details @if (deleteReasonPreset == PatientDeleteReasons.Other) { <span>*</span> }</label>
+                    <textarea id="patient-delete-reason-note" class="patient-action-reason" rows="2" maxlength="200"
+                              @bind="deleteReasonNote" @bind:event="oninput"
+                              placeholder="@(deleteReasonPreset == PatientDeleteReasons.Other ? "Write the reason" : "Optional: add more detail")"></textarea>
 
                     <label class="patient-action-reason-label" for="patient-delete-password">Your password <span>*</span></label>
                     <input id="patient-delete-password" type="password" class="classic-input patient-action-password"
@@ -438,7 +451,7 @@
                     <button type="button" class="btn patient-action-confirm"
                             disabled="@(deletingDependency
                                         || (pendingDependency is not null && DependencyRequiresReason(pendingDependency) && string.IsNullOrWhiteSpace(actionDialogReason))
-                                        || (confirmingProfileDeletion && string.IsNullOrEmpty(deletePassword)))"
+                                        || (confirmingProfileDeletion && (string.IsNullOrEmpty(deletePassword) || PatientDeleteReasons.Compose(deleteReasonPreset, deleteReasonNote) is null)))"
                             @onclick="ConfirmPatientActionAsync">
                         @(deletingDependency ? "Deleting..." : "Yes, Delete")
                     </button>
@@ -877,6 +890,8 @@
     private string actionDialogReason = string.Empty;
     private string actionDialogError = string.Empty;
     private string deletePassword = string.Empty;
+    private string deleteReasonPreset = string.Empty;
+    private string deleteReasonNote = string.Empty;
     private DotNetObjectReference<Patients>? shortcutReference;
 
     // Snapshot of the loaded patient as last loaded/updated, used to detect unsaved edits.
@@ -1554,6 +1569,13 @@
             var patient = await db.Registrations.AsNoTracking()
                 .FirstOrDefaultAsync(x => x.PatientID == term);
 
+            // 1a. Running serial typed without its leading zeros: 25 or P25 finds P0000000025.
+            if (patient == null && PatientIdGenerator.FromShortSerial(term) is { } serialId && serialId != term)
+            {
+                patient = await db.Registrations.AsNoTracking()
+                    .FirstOrDefaultAsync(x => x.PatientID == serialId);
+            }
+
             // 1b. Prefix fallback: support lookup with or without 'P'
             if (patient == null && !term.StartsWith("P", StringComparison.OrdinalIgnoreCase))
             {
@@ -1855,9 +1877,9 @@
         pendingDependency = null;
         actionDialogReason = string.Empty;
         actionDialogError = string.Empty;
-        deletePassword = string.Empty;
+        deletePassword = string.Empty; deleteReasonPreset = string.Empty; deleteReasonNote = string.Empty;
         confirmingProfileDeletion = true;
-        focusAfterRenderId = "patient-delete-password";
+        focusAfterRenderId = "patient-delete-reason-preset";
     }
 
     private async Task<bool> VerifyCurrentUserPasswordAsync(string password)
@@ -1888,22 +1910,34 @@
             dependencyMessage = "New dependent records were found. Delete every listed record before deleting the patient profile.";
             showDependencyModal = true;
             confirmingProfileDeletion = false;
-            deletePassword = string.Empty;
+            deletePassword = string.Empty; deleteReasonPreset = string.Empty; deleteReasonNote = string.Empty;
             return;
         }
 
+        var reason = PatientDeleteReasons.Compose(deleteReasonPreset, deleteReasonNote);
+        if (reason is null)
+        {
+            actionDialogError = "Select a reason for deleting this patient.";
+            return;
+        }
+
+        // Soft delete: the row and its Patient ID stay, so the gap in the running serial is accounted for.
+        var deletedBy = (await AuthStateProvider.GetAuthenticationStateAsync()).User.Identity?.Name;
         await using var db = await DbFactory.CreateDbContextAsync();
         var entity = await db.Registrations.FindAsync(editor.ID);
         if (entity is not null)
         {
-            db.Registrations.Remove(entity);
+            entity.IsDeleted = true;
+            entity.DeletedAt = DateTime.Now;
+            entity.DeletedBy = string.IsNullOrWhiteSpace(deletedBy) ? "Unknown user" : deletedBy.Trim()[..Math.Min(deletedBy.Trim().Length, 100)];
+            entity.DeleteReason = reason;
             await db.SaveChangesAsync();
         }
 
         var deletedId = editor.PatientID;
         showDependencyModal = false;
         confirmingProfileDeletion = false;
-        deletePassword = string.Empty;
+        deletePassword = string.Empty; deleteReasonPreset = string.Empty; deleteReasonNote = string.Empty;
         Reset();
         messageClass = "success";
         message = $"Patient profile {deletedId} deleted.";
@@ -2097,7 +2131,7 @@
         confirmingProfileDeletion = false;
         actionDialogReason = string.Empty;
         actionDialogError = string.Empty;
-        deletePassword = string.Empty;
+        deletePassword = string.Empty; deleteReasonPreset = string.Empty; deleteReasonNote = string.Empty;
     }
 
     private async Task HandleDeletePasswordKeyDown(KeyboardEventArgs e)
