@@ -6492,6 +6492,10 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("Buy_Rate");
 
+                    b.Property<int?>("AutoMaterialID")
+                        .HasColumnType("int")
+                        .HasColumnName("Auto_Material_ID");
+
                     b.Property<int?>("CategoryID")
                         .HasColumnType("int")
                         .HasColumnName("Category_ID");

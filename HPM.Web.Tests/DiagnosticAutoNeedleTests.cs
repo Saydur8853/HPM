@@ -129,6 +129,84 @@ public sealed class DiagnosticAutoNeedleTests
         Assert.False(needle.IsAutoRow(items.Single(x => x.TestID == NeedleId)));
     }
 
+    private const int Lipid = 13, Creatinine = 14, TubeRed = 90, TubeBlue = 91, UrinePot = 92;
+
+    private static DiagnosticAutoNeedle WithMaterials()
+    {
+        var needle = NewNeedle();
+        needle.Materials = new[] { (TubeRed, "Tube Red"), (TubeBlue, "Tube Blue"), (UrinePot, "Urine Pot") }
+            .ToDictionary(x => x.Item1, x => new Service { ID = x.Item1, Name = x.Item2, SaleRate = 20m, DiagnosticType = DiagnosticTestRouting.Material });
+        return needle;
+    }
+
+    private static readonly Dictionary<int, int?> MaterialOf = new()
+    {
+        [Cbc] = TubeBlue, [Esr] = TubeBlue, [Lipid] = TubeRed, [Creatinine] = TubeRed, [Urine] = UrinePot
+    };
+
+    private static bool SyncAll(DiagnosticAutoNeedle needle, List<CashMemoSubDInvestigation> items, bool isOpd = true) =>
+        needle.Sync(items, isNewBill: true, isOpd, BloodTests.Contains, MaterialOf.GetValueOrDefault);
+
+    [Fact]
+    public void Each_material_is_added_once_after_the_tests_with_the_needle_first()
+    {
+        var needle = WithMaterials();
+        var items = new List<CashMemoSubDInvestigation> { Row(Cbc), Row(Lipid), Row(Esr), Row(Creatinine), Row(Urine) };
+
+        Assert.True(SyncAll(needle, items));
+        Assert.False(SyncAll(needle, items));
+
+        Assert.Equal([Cbc, Lipid, Esr, Creatinine, Urine, NeedleId, TubeBlue, TubeRed, UrinePot], items.Select(x => x.TestID));
+        Assert.Equal(Enumerable.Range(1, 9), items.Select(x => x.SLNo));
+        Assert.All(items.Skip(5), x => { Assert.True(needle.IsAutoRow(x)); Assert.Equal(1, x.Quantity); Assert.Equal(20m, x.Rate); });
+    }
+
+    [Fact]
+    public void A_material_goes_with_its_last_test_and_new_tests_stay_above_the_materials()
+    {
+        var needle = WithMaterials();
+        var items = new List<CashMemoSubDInvestigation> { Row(Lipid), Row(Creatinine) };
+        SyncAll(needle, items);
+        items.RemoveAll(x => x.TestID == Lipid);
+        Assert.False(SyncAll(needle, items));
+        Assert.Contains(items, x => x.TestID == TubeRed);
+
+        items.Add(Row(Urine));
+        Assert.True(SyncAll(needle, items));
+        Assert.Equal([Creatinine, Urine, TubeRed, UrinePot], items.Select(x => x.TestID));
+
+        items.RemoveAll(x => x.TestID == Creatinine);
+        Assert.True(SyncAll(needle, items));
+        Assert.Equal([Urine, UrinePot], items.Select(x => x.TestID));
+    }
+
+    [Fact]
+    public void A_material_removed_by_hand_or_on_the_bill_already_is_left_alone()
+    {
+        var needle = WithMaterials();
+        var items = new List<CashMemoSubDInvestigation> { Row(TubeRed), Row(Lipid), Row(Urine) };
+        Assert.True(SyncAll(needle, items));
+        Assert.Single(items, x => x.TestID == TubeRed);
+        Assert.False(needle.IsAutoRow(items[0]));
+
+        var pot = items.Single(x => x.TestID == UrinePot);
+        needle.NoteRemoved(pot);
+        items.Remove(pot);
+        Assert.False(SyncAll(needle, items));
+        Assert.DoesNotContain(items, x => x.TestID == UrinePot);
+    }
+
+    [Fact]
+    public void Ipd_bills_and_package_tests_add_no_material()
+    {
+        var needle = WithMaterials();
+        var ipd = new List<CashMemoSubDInvestigation> { Row(Lipid) };
+        Assert.False(SyncAll(needle, ipd, isOpd: false));
+        var package = new List<CashMemoSubDInvestigation> { Row(Lipid, packageId: 3) };
+        Assert.False(SyncAll(needle, package));
+        Assert.Single(package);
+    }
+
     [Fact]
     public void No_needle_chosen_in_setup_means_nothing_is_added()
     {

@@ -972,6 +972,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         service.Property(x => x.DiscountEnd).HasColumnName("Discount_End");
         service.Property(x => x.NeedsBlood).HasColumnName("Needs_Blood");
         service.Property(x => x.IsAutoNeedle).HasColumnName("Is_Auto_Needle");
+        service.Property(x => x.AutoMaterialID).HasColumnName("Auto_Material_ID");
         service.HasIndex(x => new { x.CategoryID, x.Name });
         service.HasIndex(x => new { x.CategoryID, x.Sku }).IsUnique().HasFilter("[SKU] IS NOT NULL AND [SKU] <> ''");
         service.HasIndex(x => new { x.CategoryID, x.GenericID });

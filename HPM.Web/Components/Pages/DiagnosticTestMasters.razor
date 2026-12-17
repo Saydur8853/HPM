@@ -127,6 +127,20 @@
                         <button type="button" class="btn btn-secondary btn-sm" @onclick="() => SetBulkNeedsBloodAsync(false)" disabled="@editorBusy">
                             @I18n.T("No blood", "রক্ত লাগে না")
                         </button>
+                        <span class="dtm-bulk-material">
+                            <select class="classic-input tickets-select" @bind="bulkMaterialChoice" disabled="@editorBusy" aria-label="@(I18n.IsBangla ? "অটো Material" : "Auto material")">
+                                <option value="-1">@(I18n.IsBangla ? "অটো Material বাছুন…" : "Auto material…")</option>
+                                <option value="0">@(I18n.IsBangla ? "কিছু না" : "None")</option>
+                                @foreach (var material in materialOptions)
+                                {
+                                    <option value="@material.ID">@material.Name</option>
+                                }
+                            </select>
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="SetBulkAutoMaterialAsync" disabled="@(editorBusy || bulkMaterialChoice < 0)"
+                                    title="@(I18n.IsBangla ? "এগুলোর যেকোনোটা OPD বিলে যোগ করলে এই Material একবার যোগ হবে।" : "Adding any of these to an OPD bill adds this material once.")">
+                                @(I18n.IsBangla ? "সেট করুন" : "Set")
+                            </button>
+                        </span>
                         }
                         @if (canEditPrices)
                         {
@@ -181,6 +195,10 @@
                                             var state = LayoutState(service.ID);
                                             @if (DepartmentOf(service.ID) is { } dept) { <span class="dtm-dept-pill">@dept</span> }
                                             @if (service.NeedsBlood) { <span class="dtm-blood-pill" title="@I18n.T("Needs a blood sample: adds the needle to OPD bills", "রক্তের নমুনা লাগে: OPD বিলে নিডল যোগ হবে")">🩸 @I18n.T("Blood", "রক্ত")</span> }
+                                            @if (service.AutoMaterialID is int autoMaterial && MaterialName(autoMaterial) is { } autoMaterialName)
+                                            {
+                                                <span class="dtm-material-pill" title="@(I18n.IsBangla ? "OPD বিলে এই Material একবার যোগ হবে" : "Adds this material once to OPD bills")">🧪 @autoMaterialName</span>
+                                            }
                                             <span class="dtm-layout-pill @state" title="@(reportSettings.GetValueOrDefault(service.ID)?.LayoutNote)">@LayoutStateLabel(state)</span>
                                         }
                                         @if (svcParams.Count > 0)
@@ -329,6 +347,16 @@
                                     <label class="dtm-layout-check dtm-blood-check">
                                         <input type="checkbox" @bind="editor.NeedsBlood" />
                                         <span>@I18n.T("Needs a blood sample (adds the needle to OPD bills)", "রক্তের নমুনা লাগে (OPD বিলে নিডল যোগ হবে)")</span>
+                                    </label>
+                                    <label class="dtm-auto-material">
+                                        <span>@(I18n.IsBangla ? "অটো Material (টিউব, পট): OPD বিলে একবার যোগ হবে" : "Auto material (tube, pot): added once to OPD bills")</span>
+                                        <InputSelect class="classic-input tickets-select" @bind-Value="editor.AutoMaterialID">
+                                            <option value="">@(I18n.IsBangla ? "কিছু না" : "None")</option>
+                                            @foreach (var material in materialOptions)
+                                            {
+                                                <option value="@material.ID">@material.Name (@I18n.FormatCurrency(material.SaleRate ?? 0))</option>
+                                            }
+                                        </InputSelect>
                                     </label>
                                 }
                                 @if (editor.ID != 0 && editor.DiagnosticType == DiagnosticTestRouting.Pathology && canEditPrices)
@@ -905,6 +933,58 @@
         }
     }
 
+    private List<Service> materialOptions = [];
+    private int bulkMaterialChoice = -1;
+
+    private string? MaterialName(int id) => materialOptions.FirstOrDefault(x => x.ID == id)?.Name;
+
+    // The selected tests add this material (a tube, a urine pot) once to an OPD bill; 0 clears it.
+    private async Task SetBulkAutoMaterialAsync()
+    {
+        if (editorBusy || selectedServiceIds.Count == 0 || bulkMaterialChoice < 0 || !await CanLeaveEditorAsync()) return;
+        int? materialId = bulkMaterialChoice == 0 ? null : bulkMaterialChoice;
+        if (materialId is int id && MaterialName(id) is null) { Fail(I18n.IsBangla ? "এই Material আর নেই।" : "This material no longer exists."); return; }
+        editorBusy = true;
+        try
+        {
+            var auth = await AuthStateProvider.GetAuthenticationStateAsync();
+            var appUser = await UserManager.GetUserAsync(auth.User);
+            var targetIds = selectedServiceIds.ToList();
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var entities = await db.Services
+                .Where(s => EF.Constant(targetIds).Contains(s.ID) && s.DiagnosticType != DiagnosticTestRouting.Material).ToListAsync();
+            foreach (var e in entities) e.AutoMaterialID = materialId;
+            var name = materialId is int m ? MaterialName(m) : "None";
+            db.AuditLogs.Add(new AuditLog
+            {
+                UserID = appUser?.Id,
+                UserName = appUser?.GetEffectiveName() ?? auth.User.Identity?.Name ?? "system",
+                Action = "BulkAutoMaterial",
+                EntityName = "Service",
+                EntityID = string.Join(",", entities.Take(20).Select(e => e.ID)),
+                ChangedFields = $"Auto material set to {name} for {entities.Count} investigation(s)",
+                EventTime = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+            HospitalMasterCacheService.InvalidateGlobalCache();
+            ClearSelection();
+            ResetEditor(clearMessage: false);
+            bulkMaterialChoice = -1;
+            Success(I18n.IsBangla
+                ? (materialId is null ? $"{entities.Count}টি ইনভেস্টিগেশন থেকে অটো Material সরানো হয়েছে।" : $"{entities.Count}টি ইনভেস্টিগেশনে অটো Material: {name}।")
+                : (materialId is null ? $"Auto material cleared on {entities.Count} investigation(s)." : $"{entities.Count} investigation(s) now add {name}."));
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Fail(I18n.T("Could not update: ") + ex.GetBaseException().Message);
+        }
+        finally
+        {
+            editorBusy = false;
+        }
+    }
+
     private async Task SetBulkNeedsBloodAsync(bool needsBlood)
     {
         if (editorBusy || selectedServiceIds.Count == 0 || !await CanLeaveEditorAsync()) return;
@@ -1285,6 +1365,8 @@
                 .GroupBy(s => s.CategoryID!.Value).Select(g => new { g.Key, Count = g.Count() })
                 .ToDictionaryAsync(x => x.Key, x => x.Count);
             await LoadGroupSummaryAsync(db);
+            materialOptions = await db.Services.AsNoTracking()
+                .Where(s => s.DiagnosticType == DiagnosticTestRouting.Material).OrderBy(s => s.Name).ToListAsync();
         }
         await LoadPageAsync();
     }
@@ -1408,7 +1490,7 @@
             DeliveryHours = service.DeliveryHours,
             DiscountType = service.DiscountType, DiscountValue = service.DiscountValue,
             DiscountStart = service.DiscountStart, DiscountEnd = service.DiscountEnd,
-            NeedsBlood = service.NeedsBlood, IsAutoNeedle = service.IsAutoNeedle
+            NeedsBlood = service.NeedsBlood, IsAutoNeedle = service.IsAutoNeedle, AutoMaterialID = service.AutoMaterialID
         };
         editorParams = (pageParameters.GetValueOrDefault(service.ID) ?? [])
             .OrderBy(p => p.SortOrder)
@@ -1486,7 +1568,7 @@
             Fail(I18n.T("Discount end date must be after start date.")); return;
         }
 
-        if (editor.DiagnosticType != DiagnosticTestRouting.Pathology) editor.NeedsBlood = false;
+        if (editor.DiagnosticType != DiagnosticTestRouting.Pathology) { editor.NeedsBlood = false; editor.AutoMaterialID = null; }
         var isNew = editor.ID == 0;
         if (isNew)
         {
@@ -1500,6 +1582,7 @@
             entity.Name = editor.Name; entity.CategoryID = editor.CategoryID; entity.SaleRate = editor.SaleRate; entity.DiagnosticType = editor.DiagnosticType; entity.DeliveryHours = editor.DeliveryHours;
             entity.DiscountType = editor.DiscountType; entity.DiscountValue = editor.DiscountValue; entity.DiscountStart = editor.DiscountStart; entity.DiscountEnd = editor.DiscountEnd;
             entity.NeedsBlood = editor.NeedsBlood;
+            entity.AutoMaterialID = editor.AutoMaterialID;
         }
         await db.SaveChangesAsync();
 
@@ -1684,6 +1767,7 @@
             }
             entity.DiagnosticType = DiagnosticTestRouting.Material;
             entity.NeedsBlood = false;
+            entity.AutoMaterialID = null;
             var auth = await AuthStateProvider.GetAuthenticationStateAsync();
             var appUser = await UserManager.GetUserAsync(auth.User);
             db.AuditLogs.Add(new AuditLog

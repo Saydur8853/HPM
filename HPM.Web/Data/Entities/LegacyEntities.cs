@@ -247,6 +247,8 @@ public sealed class Service
     public bool NeedsBlood { get; set; }
     /// <summary>The one service (a Material) that OPD diagnostic bills add once when a blood test is on the bill.</summary>
     public bool IsAutoNeedle { get; set; }
+    /// <summary>A material (a tube, a urine pot) that a new OPD diagnostic bill adds once when this test is on it.</summary>
+    public int? AutoMaterialID { get; set; }
 }
 
 /// <summary>Doctor categories (Permanent, Visiting, ...) managed on the Doctors Directory; a doctor keeps the name in Attachment.</summary>
