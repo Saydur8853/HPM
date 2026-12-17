@@ -1,0 +1,306 @@
+@* A diagnostic bill barcode scanned on any page (Diagnostic Billing included):
+   - paid and every lab report published → the report opens here and the print dialog opens by itself;
+   - paid, some published → asks whether to print only those;
+   - paid, nothing published → "Not published yet" (lab staff go to result entry instead);
+   - money due → the bill opens in Diagnostic Billing as before (lab staff go to result entry, with a due warning).
+   The decision is BillScanRules.Decide. *@
+@implements IAsyncDisposable
+@using HPM.Web.Components.Pages
+@inject IJSRuntime JS
+@inject BillScanService BillScan
+@inject LabPrintPreferences PrintPreferences
+@inject AuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Nav
+@inject ILogger<GlobalBillScanHandler> Logger
+
+@if (popup is not null)
+{
+    var info = popup.Info;
+    <div class="bsh-backdrop" @onclick="Close">
+        <section class="bsh-dialog bsh-@popup.Tone" role="dialog" aria-modal="true" aria-labelledby="bsh-title" tabindex="-1"
+                 @ref="dialogRef" @onclick:stopPropagation="true" @onkeydown="OnDialogKey">
+            <header class="bsh-head">
+                <span class="bsh-icon" aria-hidden="true">@(popup.Tone switch { "ok" => "✓", "warn" => "!", "error" => "✕", _ => "i" })</span>
+                <div class="bsh-head-text">
+                    <h2 id="bsh-title">@popup.Title</h2>
+                    <p>
+                        <span class="bsh-bill">B@(popup.BillId.ToString("D8"))</span>
+                        @if (!string.IsNullOrWhiteSpace(info?.PatientName)) { <span>@info!.PatientName</span> }
+                    </p>
+                </div>
+                <button type="button" class="bsh-x" aria-label="@I18n.T("Close")" title="@I18n.T("Close")" @onclick="Close">✕</button>
+            </header>
+            <div class="bsh-body">
+                @if (!string.IsNullOrWhiteSpace(popup.Message)) { <p class="bsh-message">@popup.Message</p> }
+                @if (info is not null && info.HasLabTests)
+                {
+                    <dl class="bsh-tests">
+                        @if (info.Ready.Count > 0)
+                        {
+                            <dt>@I18n.T("Ready", "প্রস্তুত")</dt>
+                            <dd>@foreach (var t in info.Ready) { <span class="bsh-chip bsh-chip-ready">@t.Name</span> }</dd>
+                        }
+                        @if (info.Pending.Count > 0)
+                        {
+                            <dt>@I18n.T("Pending", "বাকি")</dt>
+                            <dd>@foreach (var t in info.Pending) { <span class="bsh-chip bsh-chip-pending">@t.Name</span> }</dd>
+                        }
+                    </dl>
+                }
+            </div>
+            <footer class="bsh-actions">
+                @if (popup.Step == BillScanStep.AskPrintReady)
+                {
+                    <button type="button" class="btn btn-primary" @onclick="PrintReady" data-bsh-primary>
+                        @I18n.T($"Yes, print {ReadyNames(info!)}", $"হ্যাঁ, {ReadyNames(info!)} প্রিন্ট করুন")
+                    </button>
+                }
+                @if (roles.Lab && info is not null && info.Pending.Count > 0)
+                {
+                    <button type="button" class="btn btn-secondary" @onclick="() => OpenResults(info)">@I18n.T("Open result entry", "রেজাল্ট এন্ট্রি খুলুন")</button>
+                }
+                <button type="button" class="btn @(popup.Step == BillScanStep.AskPrintReady ? "btn-light" : "btn-primary")" @onclick="Close"
+                        data-bsh-primary="@(popup.Step != BillScanStep.AskPrintReady)">
+                    @(popup.Step == BillScanStep.AskPrintReady ? I18n.T("No", "না") : I18n.T("OK", "ঠিক আছে"))
+                </button>
+            </footer>
+        </section>
+    </div>
+}
+
+@if (print is not null)
+{
+    <div class="bsh-backdrop bsh-print-backdrop" @onclick="ClosePrint">
+        <section class="tickets-modal report-preview-modal bsh-print" role="dialog" aria-modal="true" tabindex="-1"
+                 @ref="dialogRef" @onclick:stopPropagation="true" @onkeydown="OnDialogKey">
+            <div class="report-preview-head no-print">
+                <div class="report-preview-top">
+                    <div class="report-preview-title-group">
+                        <h3>@I18n.T("Report Print", "রিপোর্ট প্রিন্ট")</h3>
+                        <span class="report-preview-bill-badge">B@(print.Info.BillID.ToString("D8"))</span>
+                        <span class="report-preview-patient">@print.Info.PatientName</span>
+                    </div>
+                    <div class="report-preview-actions">
+                        <label class="report-preview-pad-toggle">
+                            <input type="checkbox" checked="@usePad" @onchange="OnPadChangedAsync" />
+                            <span>@I18n.T("Pre-printed Pad")</span>
+                        </label>
+                        <button type="button" class="btn btn-primary btn-sm report-preview-action-btn" @onclick="PrintAgainAsync">@I18n.T("Print")</button>
+                        <button type="button" class="btn btn-secondary btn-sm report-preview-action-btn" @onclick="ClosePrint">@I18n.T("Close")</button>
+                    </div>
+                </div>
+                @if (usePad)
+                {
+                    <div class="report-preview-pad-bar">
+                        <LabPadHeaderGap Enabled="usePad" GapChanged="gap => padHeaderGapCm = gap" />
+                        <LabPadHeaderGap Enabled="usePad" Footer="true" GapChanged="gap => padFooterGapCm = gap" />
+                    </div>
+                }
+                <p class="bsh-print-note">
+                    @I18n.T($"Printing: {string.Join(", ", print.Info.Ready.Where(t => print.ServiceIds.Contains(t.ServiceID)).Select(t => t.Name))}",
+                            $"প্রিন্ট হচ্ছে: {string.Join(", ", print.Info.Ready.Where(t => print.ServiceIds.Contains(t.ServiceID)).Select(t => t.Name))}")
+                    @if (print.Info.Pending.Count > 0)
+                    {
+                        <span class="bsh-print-pending">· @I18n.T($"Not published: {string.Join(", ", print.Info.Pending.Select(t => t.Name))}", $"পাবলিশ হয়নি: {string.Join(", ", print.Info.Pending.Select(t => t.Name))}")</span>
+                    }
+                </p>
+            </div>
+            <div class="tickets-modal-body report-preview-body">
+                <LabDepartmentReports @key="print.Key"
+                                      PreviewBillId="print.Info.BillID"
+                                      PreviewServiceIds="print.ServiceIds"
+                                      Embedded="true"
+                                      FinalPreview="true"
+                                      AutoPrint="true"
+                                      UsePreprintedPad="usePad"
+                                      PadHeaderGapCm="padHeaderGapCm"
+                                      PadFooterGapCm="padFooterGapCm"
+                                      @ref="report" />
+            </div>
+        </section>
+    </div>
+}
+
+@code {
+    private sealed record Popup(long BillId, BillScanStep Step, string Tone, string Title, string? Message, BillScanInfo? Info);
+    private sealed record PrintJob(BillScanInfo Info, int[] ServiceIds, string Key);
+
+    private const string PadPreferenceKey = "hpm.labReport.prePrintedPad";
+    private readonly SemaphoreSlim oneAtATime = new(1, 1);
+    private DotNetObjectReference<GlobalBillScanHandler>? selfRef;
+    private ElementReference dialogRef;
+    private LabDepartmentReports? report;
+    private BillScanRoles roles = new(false, false, false, false);
+    private Popup? popup;
+    private PrintJob? print;
+    private bool registered, focusDialog, usePad;
+    private decimal padHeaderGapCm = LabPrintPreferences.DefaultHeaderGapCm, padFooterGapCm;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusDialog)
+        {
+            focusDialog = false;
+            try { await JS.InvokeVoidAsync("hpmBillScan.focus", dialogRef); }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+        }
+        if (!firstRender) return;
+        var user = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        bool In(params string[] names) => names.Any(user.IsInRole);
+        // Staff only: a patient signed in to the portal keeps the old behaviour.
+        if (!In(RoleNames.All.Where(x => x != RoleNames.Patient).ToArray())) return;
+        var admin = In(RoleNames.Administrator);
+        roles = new BillScanRoles(
+            Admin: admin,
+            Lab: admin || In(RoleNames.LabTechnician, RoleNames.Biochemist),
+            Billing: admin || In(RoleNames.Cashier, RoleNames.Reception),
+            CanPrint: admin || In(RoleNames.LabTechnician, RoleNames.Biochemist, RoleNames.Doctor, RoleNames.Cashier, RoleNames.Reception));
+        selfRef = DotNetObjectReference.Create(this);
+        try
+        {
+            await JS.InvokeVoidAsync("hpmLabScanner.registerBillScanHandler", selfRef);
+            registered = true;
+        }
+        catch (JSDisconnectedException) { }
+        catch (JSException ex) { Logger.LogDebug(ex, "This browser has an older app.js without the bill scan handler."); }
+    }
+
+    // "billing": open the bill in Diagnostic Billing as before. "handled": done here.
+    [JSInvokable]
+    public async Task<string> HandleBillScanAsync(long billId)
+    {
+        if (billId <= 0) return "billing";
+        await oneAtATime.WaitAsync();
+        try
+        {
+            var info = await BillScan.LoadAsync(billId);
+            var step = BillScanRules.Decide(info, roles);
+            if (step == BillScanStep.OpenBilling) return "billing";
+            print = null;
+            popup = null;
+            switch (step)
+            {
+                case BillScanStep.Print:
+                    await StartPrintAsync(info!, info!.Ready.Select(x => x.ServiceID).ToArray());
+                    break;
+                case BillScanStep.OpenResults:
+                    await BeepAsync(info!.Paid ? "opened" : "error");
+                    OpenResults(info);
+                    break;
+                case BillScanStep.NotFound:
+                    Show(billId, step, "error", I18n.T("Bill not found", "বিল পাওয়া যায়নি"),
+                        I18n.T("Check the barcode and scan again.", "বারকোড দেখে আবার স্ক্যান করুন।"), null);
+                    await BeepAsync("error");
+                    break;
+                case BillScanStep.AskPrintReady:
+                    Show(billId, step, "warn", I18n.T("Some reports are ready", "কিছু রিপোর্ট প্রস্তুত"),
+                        I18n.T($"Do you want to print only {ReadyNames(info!)}?", $"শুধু {ReadyNames(info!)} প্রিন্ট করবেন?"), info);
+                    await BeepAsync("opened");
+                    break;
+                case BillScanStep.NotPublished:
+                    Show(billId, step, "warn", I18n.T("Not published yet", "রিপোর্ট এখনো পাবলিশ হয়নি"),
+                        I18n.T("The lab has not published this report yet.", "ল্যাব এখনো এই রিপোর্ট পাবলিশ করেনি।"), info);
+                    await BeepAsync("error");
+                    break;
+                case BillScanStep.ShowDue:
+                    Show(billId, step, "error", I18n.T($"Due Tk {info!.Due:N0}", $"বকেয়া {info!.Due:N0} টাকা"),
+                        I18n.T("The report is given after payment.", "টাকা পরিশোধের পর রিপোর্ট দেওয়া হবে।"), info);
+                    await BeepAsync("error");
+                    break;
+                case BillScanStep.NoLabReport:
+                    Show(billId, step, "info", I18n.T("No lab report on this bill", "এই বিলে ল্যাবের কোনো রিপোর্ট নেই"),
+                        I18n.T("Imaging and other reports are printed from their own pages.", "ইমেজিং ও অন্যান্য রিপোর্ট নিজ নিজ পেজ থেকে প্রিন্ট হয়।"), info);
+                    await BeepAsync("error");
+                    break;
+                default: // ShowStatus
+                    Show(billId, step, info!.Pending.Count == 0 ? "ok" : "warn",
+                        info.Pending.Count == 0 ? I18n.T("Report ready", "রিপোর্ট প্রস্তুত") : I18n.T("Not published yet", "রিপোর্ট এখনো পাবলিশ হয়নি"),
+                        I18n.T("Ask the lab or reception to print it.", "প্রিন্টের জন্য ল্যাব বা রিসেপশনে বলুন।"), info);
+                    await BeepAsync("opened");
+                    break;
+            }
+            StateHasChanged();
+            return "handled";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Handling scanned bill {BillId} failed; opening it in billing.", billId);
+            return "billing";
+        }
+        finally { oneAtATime.Release(); }
+    }
+
+    private void Show(long billId, BillScanStep step, string tone, string title, string? message, BillScanInfo? info)
+    {
+        popup = new Popup(billId, step, tone, title, message, info);
+        focusDialog = true;
+    }
+
+    private static string ReadyNames(BillScanInfo info) => string.Join(", ", info.Ready.Select(x => x.Name));
+
+    private async Task StartPrintAsync(BillScanInfo info, int[] serviceIds)
+    {
+        try
+        {
+            usePad = await JS.InvokeAsync<string?>("localStorage.getItem", PadPreferenceKey) == "1";
+            var gaps = await PrintPreferences.LoadGapsAsync();
+            padHeaderGapCm = gaps.HeaderGapCm;
+            padFooterGapCm = gaps.FooterGapCm;
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or IOException) { Logger.LogDebug(ex, "Using default report print settings."); }
+        popup = null;
+        print = new PrintJob(info, serviceIds, $"{info.BillID}:{string.Join(',', serviceIds)}:{DateTime.UtcNow.Ticks}");
+        focusDialog = true;
+        await BeepAsync("opened");
+    }
+
+    private async Task PrintReady()
+    {
+        if (popup?.Info is not { } info) return;
+        await StartPrintAsync(info, info.Ready.Select(x => x.ServiceID).ToArray());
+    }
+
+    private Task PrintAgainAsync() => report?.PrintFinalAsync() ?? Task.CompletedTask;
+
+    private async Task OnPadChangedAsync(ChangeEventArgs e)
+    {
+        usePad = e.Value is true;
+        try { await JS.InvokeVoidAsync("localStorage.setItem", PadPreferenceKey, usePad ? "1" : "0"); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    // Result entry for the first unpublished test; the results page shows the due warning.
+    private void OpenResults(BillScanInfo info)
+    {
+        popup = null;
+        var test = info.Pending.Count > 0 ? $"&test={info.Pending[0].ServiceID}" : "";
+        Nav.NavigateTo($"/diagnostic/pathology-results?memoId={info.BillID}&scan=bill{test}&at={DateTime.UtcNow.Ticks}");
+    }
+
+    private void OnDialogKey(KeyboardEventArgs e)
+    {
+        if (e.Key != "Escape") return;
+        if (print is not null) ClosePrint();
+        else Close();
+    }
+
+    private void Close() => popup = null;
+    private void ClosePrint() => print = null;
+
+    private async Task BeepAsync(string kind)
+    {
+        try { await JS.InvokeVoidAsync("hpmLabScanner.playBeep", kind); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (registered)
+        {
+            try { await JS.InvokeVoidAsync("hpmLabScanner.unregisterBillScanHandler"); }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException or TaskCanceledException) { }
+        }
+        selfRef?.Dispose();
+        oneAtATime.Dispose();
+    }
+}

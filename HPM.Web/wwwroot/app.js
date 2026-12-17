@@ -2247,8 +2247,21 @@ document.addEventListener('keydown', function (e) {
 // Hands-free USB/HID barcode scanner listener for Pathology & Lab Results.
 // Captures rapid scanner input anywhere on the page (no need to click an input box)
 // while safely ignoring normal typing inside form controls or open modals.
+// The scanned-bill popup: focus its main button (Enter answers it, Esc closes it).
+window.hpmBillScan = {
+    focus: function (dialog) {
+        if (!dialog) return;
+        const target = dialog.querySelector('[data-bsh-primary]') || dialog;
+        try { target.focus({ preventScroll: true }); } catch (_) { target.focus(); }
+    }
+};
+
 window.hpmLabScanner = (function () {
     let dotNetRef = null;
+    // Lab staff only: receives tube barcodes scanned on pages that do not handle scans themselves.
+    let tubeReceiverRef = null;
+    // Every signed-in user: decides what a scanned bill barcode does (print, popup, results or billing).
+    let billScanRef = null;
     let handler = null;
     let buffer = '';
     let firstKeyAt = 0;
@@ -2285,6 +2298,11 @@ window.hpmLabScanner = (function () {
         return match ? Number(match[1]) : 0;
     }
 
+    // Same rule as LabSampleCode.IsTubeBarcode: 10 or 12 digits, not starting with 0.
+    function isTubeCode(code) {
+        return /^[1-9](?:\d{9}|\d{11})$/.test(code);
+    }
+
     function onBillingPage() {
         return /^\/diagnostic\/billing\/?$/i.test(location.pathname);
     }
@@ -2296,20 +2314,35 @@ window.hpmLabScanner = (function () {
         else location.href = url;
     }
 
+    // The server answers "billing" when the bill should open in Diagnostic Billing as before
+    // (money due, or no lab report); anything else it has handled itself.
+    function handleBill(billId, code) {
+        billScanRef.invokeMethodAsync('HandleBillScanAsync', billId)
+            .catch(() => 'billing')
+            .then(function (answer) {
+                if (answer !== 'billing') return;
+                if (!onBillingPage()) openBill(billId);
+                else if (dotNetRef) dotNetRef.invokeMethodAsync('HandleBarcodeScanAsync', code).catch(() => {});
+            });
+    }
+
     // True when the code was taken (by the page or by opening a bill).
     function dispatchCode(code) {
         const trimmed = (code || '').trim();
         clearState();
         if (trimmed.length < 6) return false;
         const billId = billIdFromCode(trimmed);
-        if (!billId && !dotNetRef) return false;
-        if (billId && onBillingPage() && !dotNetRef) return false;
+        const tube = !billId && !dotNetRef && Boolean(tubeReceiverRef) && isTubeCode(trimmed);
+        if (!billId && !dotNetRef && !tube) return false;
+        if (billId && onBillingPage() && !dotNetRef && !billScanRef) return false;
         const now = Date.now();
         // A scanner held over a barcode repeats it; each repeat keeps the window open.
         if (trimmed === lastDispatchedCode && now - lastDispatchedAt < 1200) { lastDispatchedAt = now; return true; }
         lastDispatchedCode = trimmed;
         lastDispatchedAt = now;
-        if (billId && !onBillingPage()) openBill(billId);
+        if (billId && billScanRef) handleBill(billId, trimmed);
+        else if (billId && !onBillingPage()) openBill(billId);
+        else if (tube) tubeReceiverRef.invokeMethodAsync('HandleTubeScanAsync', trimmed).catch(() => {});
         else dotNetRef.invokeMethodAsync('HandleBarcodeScanAsync', trimmed).catch(() => {});
         return true;
     }
@@ -2384,9 +2417,9 @@ window.hpmLabScanner = (function () {
         return false;
     }
 
-    // Wanted: a page listens for scans, or the code may be a bill barcode.
+    // Wanted: a page listens for scans, the code may be a bill barcode, or (for lab staff) a tube barcode.
     function wanted(code) {
-        return Boolean(dotNetRef) || /^B\d*$/i.test(code);
+        return Boolean(dotNetRef) || /^B\d*$/i.test(code) || (Boolean(tubeReceiverRef) && /^\d{1,12}$/.test(code));
     }
 
     // Installed once for every page, so a bill barcode works wherever the user is.
@@ -2449,6 +2482,22 @@ window.hpmLabScanner = (function () {
         unregister: function () {
             dotNetRef = null;
             clearState();
+        },
+
+        registerTubeReceiver: function (ref) {
+            tubeReceiverRef = ref;
+        },
+
+        unregisterTubeReceiver: function () {
+            tubeReceiverRef = null;
+        },
+
+        registerBillScanHandler: function (ref) {
+            billScanRef = ref;
+        },
+
+        unregisterBillScanHandler: function () {
+            billScanRef = null;
         },
 
         playBeep: function (kind) {

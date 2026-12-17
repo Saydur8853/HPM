@@ -46,7 +46,7 @@ public sealed class LabSpecimenRenderingTests
         var services = new ServiceCollection(); services.AddLogging(); services.AddMemoryCache();
         services.AddSingleton<IDbContextFactory<HpmDbContext>>(factory);
         services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
-        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton(specimens); services.AddSingleton(gateway);
+        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton(specimens); services.AddSingleton(gateway); services.AddSingleton<BillScanService>();
         services.AddSingleton<IWebHostEnvironment, RenderingEnvironment>();
         services.AddSingleton<AuthenticationStateProvider, Auth>(); services.AddSingleton<IJSRuntime, NoJs>();
         services.AddSingleton<NavigationManager, PathologyNav>(); services.AddSingleton<IComponentActivator, FixtureActivator>();

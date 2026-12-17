@@ -7,6 +7,11 @@ namespace HPM.Web.Services;
 
 public sealed record LabOrderSelection(long ItemID, int Occurrence);
 
+public enum TubeScanResult { Received, CollectedAndReceived, AlreadyReceived, Unusable, NotFound }
+
+public sealed record TubeScanOutcome(TubeScanResult Result, string Barcode, long MemoID, long SpecimenID, string Status,
+    DateTime? ReceivedAt, int? ReceivedBy, IReadOnlyList<int> ServiceIDs);
+
 public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
 {
     public Task<long> CreateAsync(long billId, string type, IReadOnlyList<LabOrderSelection> selected, int user,
@@ -79,60 +84,88 @@ public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
         ResilientTransaction.ExecuteAsync(factory, async db =>
         {
             var tube = await db.LabSpecimens.Include(x => x.Tests).SingleAsync(x => x.ID == id, ct);
-            var now = DateTime.Now;
-            if (action == "Collect" && tube.Status == "Pending")
-            { tube.Status = "Collected"; tube.CollectedAt = now; tube.CollectedBy = user; }
-            else if (action == "Receive" && tube.Status == "Collected")
-            {
-                if (!await AncestorsUsableAsync(db, tube, ct)) throw new InvalidOperationException("Parent specimen was rejected or replaced.");
-                tube.Status = "Received"; tube.ReceivedAt = now; tube.ReceivedBy = user;
-            }
-            else if (action == "Reject" && tube.Status is "Pending" or "Collected" or "Received")
-            {
-                if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("Enter the rejection reason.");
-                var services = tube.Tests.Select(x => x.ServiceID).ToArray();
-                if (await db.LabTestResults.AnyAsync(x => x.MemoID == tube.MemoID && services.Contains(x.ServiceID) && x.IsVerified, ct))
-                    throw new InvalidOperationException("A linked report is verified. Rejection requires the amendment workflow.");
-                var descendants = new HashSet<long> { id };
-                var frontier = new[] { id };
-                while (frontier.Length > 0)
-                {
-                    var children = await db.LabSpecimens.Where(x => x.ParentID != null && frontier.Contains(x.ParentID.Value)).Select(x => x.ID).ToArrayAsync(ct);
-                    frontier = children.Where(x => descendants.Add(x)).ToArray();
-                }
-                if (await db.LabTestResults.AnyAsync(x => x.SpecimenID != null && descendants.Contains(x.SpecimenID.Value) && x.ResultValue != "", ct))
-                    throw new InvalidOperationException("Results from this tube have been imported. Reconcile them before rejecting the specimen.");
-                tube.Status = "Rejected";
-                foreach (var child in await db.LabSpecimens.Where(x => descendants.Contains(x.ID) && x.ID != id && x.Status != "Rejected" && x.Status != "Replaced").ToListAsync(ct))
-                {
-                    child.Status = "Rejected";
-                    db.LabSpecimenEvents.Add(new() { SpecimenID = child.ID, Action = "Parent rejected", UserID = user, Reason = "See rejection of parent tube " + tube.Barcode, At = now });
-                }
-            }
-            else if (action == "Label print requested")
-            {
-                if (tube.Status is "Rejected" or "Replaced") throw new InvalidOperationException("A rejected or replaced barcode cannot be reprinted for use.");
-                if (!await db.EmergencyMemos.AnyAsync(x => x.ID == tube.MemoID && x.PatientID == tube.PatientID, ct))
-                    throw new InvalidOperationException("Patient identity changed. Reconcile the bill before reprinting.");
-            }
-            else throw new InvalidOperationException("This specimen cannot advance using that action. Refresh its status.");
-            if (action is "Collect" or "Receive")
-            {
-                foreach (var service in tube.Tests.Select(x => x.ServiceID).Distinct())
-                {
-                    var tracking = await db.LabSampleCollections.SingleOrDefaultAsync(x => x.MemoID == tube.MemoID && x.ServiceID == service, ct);
-                    if (tracking == null) { tracking = new() { MemoID = tube.MemoID, ServiceID = service }; db.LabSampleCollections.Add(tracking); }
-                    if (tracking.Status != "Completed")
-                    {
-                        tracking.Status = tube.Status; tracking.SpecimenType = tube.SpecimenType;
-                        tracking.CollectedAt = tube.CollectedAt; tracking.CollectedBy = tube.CollectedBy;
-                        if (action == "Receive") { tracking.ReceivedAt = now; tracking.ReceivedBy = user; }
-                    }
-                }
-            }
-            db.LabSpecimenEvents.Add(new() { SpecimenID = id, Action = action, UserID = user, Reason = Clean(reason) });
-            await db.SaveChangesAsync(ct); return true;
+            await ApplyTransitionAsync(db, tube, action, user, reason, ct);
+            return true;
         }, IsolationLevel.Serializable, ct);
+
+    // A scanned tube is received in the lab. A tube not collected yet is collected and received together,
+    // by the person scanning. A received tube is left as it is. Nothing changes for a rejected or replaced tube.
+    public Task<TubeScanOutcome> ScanReceiveAsync(string barcode, int user, CancellationToken ct = default) =>
+        ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            var code = barcode.Trim();
+            var tube = await db.LabSpecimens.Include(x => x.Tests).SingleOrDefaultAsync(x => x.Barcode == code, ct);
+            if (tube == null) return new TubeScanOutcome(TubeScanResult.NotFound, code, 0, 0, "", null, null, []);
+            var result = tube.Status switch
+            {
+                "Pending" => TubeScanResult.CollectedAndReceived,
+                "Collected" => TubeScanResult.Received,
+                "Received" or "Completed" => TubeScanResult.AlreadyReceived,
+                _ => TubeScanResult.Unusable
+            };
+            if (result == TubeScanResult.CollectedAndReceived) await ApplyTransitionAsync(db, tube, "Collect", user, "Collected and received by scan", ct);
+            if (result is TubeScanResult.Received or TubeScanResult.CollectedAndReceived) await ApplyTransitionAsync(db, tube, "Receive", user, "", ct);
+            return new TubeScanOutcome(result, tube.Barcode, tube.MemoID, tube.ID, tube.Status, tube.ReceivedAt, tube.ReceivedBy,
+                tube.Tests.Select(x => x.ServiceID).Distinct().ToList());
+        }, IsolationLevel.Serializable, ct);
+
+    private static async Task ApplyTransitionAsync(HpmDbContext db, LabSpecimen tube, string action, int user, string reason, CancellationToken ct)
+    {
+        var id = tube.ID;
+        var now = DateTime.Now;
+        if (action == "Collect" && tube.Status == "Pending")
+        { tube.Status = "Collected"; tube.CollectedAt = now; tube.CollectedBy = user; }
+        else if (action == "Receive" && tube.Status == "Collected")
+        {
+            if (!await AncestorsUsableAsync(db, tube, ct)) throw new InvalidOperationException("Parent specimen was rejected or replaced.");
+            tube.Status = "Received"; tube.ReceivedAt = now; tube.ReceivedBy = user;
+        }
+        else if (action == "Reject" && tube.Status is "Pending" or "Collected" or "Received")
+        {
+            if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("Enter the rejection reason.");
+            var services = tube.Tests.Select(x => x.ServiceID).ToArray();
+            if (await db.LabTestResults.AnyAsync(x => x.MemoID == tube.MemoID && services.Contains(x.ServiceID) && x.IsVerified, ct))
+                throw new InvalidOperationException("A linked report is verified. Rejection requires the amendment workflow.");
+            var descendants = new HashSet<long> { id };
+            var frontier = new[] { id };
+            while (frontier.Length > 0)
+            {
+                var children = await db.LabSpecimens.Where(x => x.ParentID != null && frontier.Contains(x.ParentID.Value)).Select(x => x.ID).ToArrayAsync(ct);
+                frontier = children.Where(x => descendants.Add(x)).ToArray();
+            }
+            if (await db.LabTestResults.AnyAsync(x => x.SpecimenID != null && descendants.Contains(x.SpecimenID.Value) && x.ResultValue != "", ct))
+                throw new InvalidOperationException("Results from this tube have been imported. Reconcile them before rejecting the specimen.");
+            tube.Status = "Rejected";
+            foreach (var child in await db.LabSpecimens.Where(x => descendants.Contains(x.ID) && x.ID != id && x.Status != "Rejected" && x.Status != "Replaced").ToListAsync(ct))
+            {
+                child.Status = "Rejected";
+                db.LabSpecimenEvents.Add(new() { SpecimenID = child.ID, Action = "Parent rejected", UserID = user, Reason = "See rejection of parent tube " + tube.Barcode, At = now });
+            }
+        }
+        else if (action == "Label print requested")
+        {
+            if (tube.Status is "Rejected" or "Replaced") throw new InvalidOperationException("A rejected or replaced barcode cannot be reprinted for use.");
+            if (!await db.EmergencyMemos.AnyAsync(x => x.ID == tube.MemoID && x.PatientID == tube.PatientID, ct))
+                throw new InvalidOperationException("Patient identity changed. Reconcile the bill before reprinting.");
+        }
+        else throw new InvalidOperationException("This specimen cannot advance using that action. Refresh its status.");
+        if (action is "Collect" or "Receive")
+        {
+            foreach (var service in tube.Tests.Select(x => x.ServiceID).Distinct())
+            {
+                var tracking = await db.LabSampleCollections.SingleOrDefaultAsync(x => x.MemoID == tube.MemoID && x.ServiceID == service, ct);
+                if (tracking == null) { tracking = new() { MemoID = tube.MemoID, ServiceID = service }; db.LabSampleCollections.Add(tracking); }
+                if (tracking.Status != "Completed")
+                {
+                    tracking.Status = tube.Status; tracking.SpecimenType = tube.SpecimenType;
+                    tracking.CollectedAt = tube.CollectedAt; tracking.CollectedBy = tube.CollectedBy;
+                    if (action == "Receive") { tracking.ReceivedAt = now; tracking.ReceivedBy = user; }
+                }
+            }
+        }
+        db.LabSpecimenEvents.Add(new() { SpecimenID = id, Action = action, UserID = user, Reason = Clean(reason) });
+        await db.SaveChangesAsync(ct);
+    }
 
     internal static async Task<bool> AncestorsUsableAsync(HpmDbContext db, LabSpecimen tube, CancellationToken ct)
     {

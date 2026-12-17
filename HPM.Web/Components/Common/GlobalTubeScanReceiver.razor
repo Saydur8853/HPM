@@ -1,0 +1,197 @@
+@* Lab staff can scan a tube barcode on any page: the tube is received in the lab without leaving the page.
+   A tube not collected yet is collected and received together; one already received opens its results.
+   Pages with their own scan handling (Pathology Results, Diagnostic Billing, Patients) keep it. *@
+@implements IAsyncDisposable
+@using System.Security.Claims
+@inject IJSRuntime JS
+@inject LabSpecimenService Specimens
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject AuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Nav
+@inject ILogger<GlobalTubeScanReceiver> Logger
+
+@if (scans.Count > 0)
+{
+    <aside class="tsr" aria-label="@I18n.T("Tube scans", "টিউব স্ক্যান")">
+        <header class="tsr-head">
+            <strong>@I18n.T("Tube scans", "টিউব স্ক্যান")</strong>
+            @if (receivedCount > 0)
+            {
+                <span class="tsr-count">@receivedCount @I18n.T("received", "রিসিভ")</span>
+            }
+            <button type="button" class="tsr-close" aria-label="@I18n.T("Close")" title="@I18n.T("Close")" @onclick="Clear">✕</button>
+        </header>
+        <ul class="tsr-list" role="status" aria-live="polite">
+            @foreach (var scan in scans)
+            {
+                <li class="tsr-item tsr-@scan.Kind" @key="scan.Id">
+                    <span class="tsr-icon" aria-hidden="true">@(scan.Kind switch { "ok" => "✓", "info" => "→", _ => "!" })</span>
+                    <div class="tsr-text">
+                        <strong>@scan.Title</strong>
+                        @if (!string.IsNullOrWhiteSpace(scan.Detail)) { <small>@scan.Detail</small> }
+                    </div>
+                </li>
+            }
+        </ul>
+    </aside>
+}
+
+@code {
+    private sealed record ScanLine(int Id, string Kind, string Title, string? Detail);
+
+    private const int MaxLines = 5;
+    private static readonly TimeSpan HideAfter = TimeSpan.FromSeconds(15);
+    private readonly List<ScanLine> scans = [];
+    private readonly SemaphoreSlim oneAtATime = new(1, 1);
+    private DotNetObjectReference<GlobalTubeScanReceiver>? selfRef;
+    private CancellationTokenSource? hideTimer;
+    private int receivedCount, nextId, userId;
+    private bool registered;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        var user = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        var canReceive = user.IsInRole(RoleNames.Administrator) || user.IsInRole(RoleNames.LabTechnician) || user.IsInRole(RoleNames.Biochemist);
+        if (!canReceive || !int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out userId)) return;
+        Nav.LocationChanged += OnLocationChanged;
+        selfRef = DotNetObjectReference.Create(this);
+        try
+        {
+            await JS.InvokeVoidAsync("hpmLabScanner.registerTubeReceiver", selfRef);
+            registered = true;
+        }
+        catch (JSDisconnectedException) { }
+        catch (JSException ex) { Logger.LogDebug(ex, "This browser has an older app.js without the tube scan receiver."); }
+    }
+
+    [JSInvokable]
+    public async Task HandleTubeScanAsync(string rawCode)
+    {
+        var code = rawCode?.Trim() ?? "";
+        if (!LabTubeCode.IsTubeCode(code)) return;
+        await oneAtATime.WaitAsync();
+        try
+        {
+            var outcome = await Specimens.ScanReceiveAsync(code, userId);
+            await ShowAsync(outcome);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            await AddAsync("error", I18n.T($"Tube {code} was not received", $"টিউব {code} রিসিভ হয়নি"), ex.Message, "error");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Receiving scanned tube {Tube} failed.", code);
+            await AddAsync("error", I18n.T($"Tube {code} was not received", $"টিউব {code} রিসিভ হয়নি"),
+                I18n.T("Please try again, or receive it in Pathology Results.", "আবার চেষ্টা করুন, অথবা Pathology Results থেকে রিসিভ করুন।"), "error");
+        }
+        finally { oneAtATime.Release(); }
+    }
+
+    private async Task ShowAsync(TubeScanOutcome outcome)
+    {
+        var bill = $"B{outcome.MemoID:D8}";
+        switch (outcome.Result)
+        {
+            case TubeScanResult.NotFound:
+                await AddAsync("error", I18n.T($"Tube {outcome.Barcode} not found", $"টিউব {outcome.Barcode} পাওয়া যায়নি"),
+                    I18n.T("Check the label and scan again.", "লেবেল দেখে আবার স্ক্যান করুন।"), "error");
+                break;
+            case TubeScanResult.Received or TubeScanResult.CollectedAndReceived:
+            {
+                receivedCount++;
+                var collected = outcome.Result == TubeScanResult.CollectedAndReceived;
+                var title = collected
+                    ? I18n.T($"Collected and received: {bill}", $"কালেক্ট ও রিসিভ হয়েছে: {bill}")
+                    : I18n.T($"Received in lab: {bill}", $"ল্যাবে রিসিভ হয়েছে: {bill}");
+                await AddAsync("ok", title, await DescribeAsync(outcome), "received");
+                break;
+            }
+            case TubeScanResult.AlreadyReceived:
+            {
+                var by = await UserNameAsync(outcome.ReceivedBy);
+                var when = outcome.ReceivedAt?.ToString("dd MMM, hh:mm tt");
+                var detail = I18n.T($"Received {when}{(by is null ? "" : $" by {by}")}. Opening results…",
+                    $"রিসিভ: {when}{(by is null ? "" : $", {by}")}। রেজাল্ট খোলা হচ্ছে…");
+                await AddAsync("info", I18n.T($"Already received: {bill} ({outcome.Barcode})", $"আগেই রিসিভ করা: {bill} ({outcome.Barcode})"), detail, null);
+                // The results page beeps and shows the result entry for this tube.
+                Nav.NavigateTo($"/diagnostic/pathology-results?tube={Uri.EscapeDataString(outcome.Barcode)}");
+                break;
+            }
+            default:
+                await AddAsync("error", I18n.T($"Tube {outcome.Barcode} cannot be received", $"টিউব {outcome.Barcode} রিসিভ করা যাবে না"),
+                    I18n.T($"{bill} · status {outcome.Status}.", $"{bill} · অবস্থা {outcome.Status}।"), "error");
+                break;
+        }
+    }
+
+    // "Patient name · tube · tests" for the line under a received tube.
+    private async Task<string> DescribeAsync(TubeScanOutcome outcome)
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var patient = await db.EmergencyMemos.AsNoTracking().Where(x => x.ID == outcome.MemoID).Select(x => x.PatientName).SingleOrDefaultAsync();
+        var ids = outcome.ServiceIDs.ToList();
+        var tests = await db.Services.AsNoTracking().Where(x => EF.Constant(ids).Contains(x.ID)).Select(x => x.Name).ToListAsync();
+        var testText = tests.Count switch { 0 => "", 1 => tests[0], _ => $"{tests[0]} +{tests.Count - 1}" };
+        return string.Join(" · ", new[] { patient, outcome.Barcode, testText }.Where(x => !string.IsNullOrWhiteSpace(x)));
+    }
+
+    private async Task<string?> UserNameAsync(int? id)
+    {
+        if (id is null) return null;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var user = await db.Users.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.DisplayName, x.UserName }).SingleOrDefaultAsync();
+        return user is null ? null : new HPM.Web.Security.AppUser { DisplayName = user.DisplayName, UserName = user.UserName }.GetEffectiveName();
+    }
+
+    private async Task AddAsync(string kind, string title, string? detail, string? beep)
+    {
+        scans.Insert(0, new ScanLine(++nextId, kind, title, detail));
+        if (scans.Count > MaxLines) scans.RemoveRange(MaxLines, scans.Count - MaxLines);
+        RestartHideTimer();
+        await InvokeAsync(StateHasChanged);
+        if (beep is not null)
+        {
+            try { await JS.InvokeVoidAsync("hpmLabScanner.playBeep", beep); }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+        }
+    }
+
+    // The panel closes 15 seconds after the last scan, and the "received" count starts again.
+    private void RestartHideTimer()
+    {
+        hideTimer?.Cancel();
+        hideTimer = new CancellationTokenSource();
+        var token = hideTimer.Token;
+        _ = Task.Delay(HideAfter, token).ContinueWith(_ => InvokeAsync(Clear), token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+    }
+
+    // Pathology Results shows its own scan messages, and this panel would cover its Save buttons.
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        if (scans.Count > 0 && Nav.ToBaseRelativePath(e.Location).StartsWith("diagnostic/pathology-results", StringComparison.OrdinalIgnoreCase))
+            _ = InvokeAsync(Clear);
+    }
+
+    private void Clear()
+    {
+        hideTimer?.Cancel();
+        scans.Clear();
+        receivedCount = 0;
+        StateHasChanged();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        hideTimer?.Cancel();
+        Nav.LocationChanged -= OnLocationChanged;
+        if (registered)
+        {
+            try { await JS.InvokeVoidAsync("hpmLabScanner.unregisterTubeReceiver"); }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException or TaskCanceledException) { }
+        }
+        selfRef?.Dispose();
+        oneAtATime.Dispose();
+    }
+}
