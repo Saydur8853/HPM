@@ -646,6 +646,10 @@
                                                                 }
                                                             </div>
                                                         }
+                                                        @if (IsPathologyMode && LabCalculation.NoteFor(row, secRows) is { } calcNote)
+                                                        {
+                                                            <div class="results-calc-note @(calcNote.IsWarning ? "is-warning" : "")">@calcNote.Text</div>
+                                                        }
                                                     }
                                                 </td>
                                                 @if (!IsImagingMode)
@@ -812,6 +816,13 @@
                         @if (IsPathologyMode)
                         {
                             <button class="btn btn-secondary tickets-btn" type="button" @onclick="PrintMachineCopyAsync" disabled="@(isAutoSaving || loadingMachineDraft)" title="@I18n.T("Print the values on this page (draft or saved) as an unsigned machine copy", "এই পাতার মান (ড্রাফট বা সেভ করা) সই ছাড়া মেশিন কপি হিসেবে প্রিন্ট")">@I18n.T("Print Machine Copy")</button>
+                        }
+                        @if (IsPathologyMode && VerifiedOrderTestIds.Count > 0)
+                        {
+                            <button class="btn btn-secondary tickets-btn" type="button" @onclick="PrintPublishedAsync" disabled="@(isAutoSaving || loadingMachineDraft)"
+                                    title="@I18n.T("Print the published report again (no need to publish again)", "পাবলিশ হওয়া রিপোর্ট আবার প্রিন্ট করুন (আবার পাবলিশ লাগবে না)")">
+                                🖨 @I18n.T("Print", "প্রিন্ট")
+                            </button>
                         }
                         <button class="btn btn-secondary tickets-btn" type="button" @onclick="CloseResultEntryAsync" disabled="@isAutoSaving">
                             @I18n.T("Close")
@@ -987,7 +998,13 @@
                                                 }
                                             </button>
                                         }
-                                        @if (o.OverallStatus == "Verified") { <button type="button" class="btn btn-primary" disabled="@openingPreview" @onclick="() => OpenPublishedPreviewAsync(o.ID)">Preview / Print</button> }
+                                        @if (o.OverallStatus == "Verified" || (IsPathologyMode && o.VerifiedTests > 0))
+                                        {
+                                            <button type="button" class="btn btn-primary" disabled="@openingPreview" @onclick="() => OpenPublishedPreviewAsync(o.ID)"
+                                                    title="@(o.VerifiedTests < o.TotalTests ? I18n.T("Prints the published tests only", "শুধু পাবলিশ হওয়া টেস্ট প্রিন্ট হবে") : null)">
+                                                Preview / Print@(o.VerifiedTests < o.TotalTests ? $" ({o.VerifiedTests}/{o.TotalTests})" : "")
+                                            </button>
+                                        }
                                     </div></td>
                                 </tr>
                             }
@@ -3312,9 +3329,9 @@
             ? I18n.IsBangla
                 ? $"{bill}: Due Tk {info.Due:N0} — টাকা পরিশোধের পর রিপোর্ট প্রিন্ট হবে।"
                 : $"{bill}: Due Tk {info.Due:N0} — print the report after payment."
-            : I18n.IsBangla
-                ? $"{bill}: রিপোর্ট এখনো পাবলিশ হয়নি।"
-                : $"{bill}: report not published yet.";
+            : info is { Pending.Count: > 0 }
+                ? I18n.IsBangla ? $"{bill}: রিপোর্ট এখনো পাবলিশ হয়নি।" : $"{bill}: report not published yet."
+                : null;
         await PlayScanBeepAsync(info is { Paid: false } ? "error" : "opened");
     }
 
@@ -3683,6 +3700,9 @@
             ResultValue = x.ResultValue
         }).ToList();
         draftSnapshot = BuildDraftSnapshot();
+        // Values from the analyzer (or saved before these rules): fill the empty worked-out rows. Shown as an unsaved change.
+        if (IsPathologyMode && !isVerified && !openingPreview)
+            foreach (var calculated in LabCalculation.FillMissing(currentTestResults)) ReflagCalculated(calculated);
         if (IsPathologyMode && !openingPreview && !loadingSheet) await LoadSheetAroundAsync(testId);
     }
 
@@ -3817,10 +3837,13 @@
     {
         if (selectedMemo == null || activeTestId <= 0 || isAutoSaving || loadingMachineDraft) return;
         var focus = activeTestId;
+        // The technician's Check By is shown on every test of the page, but it is stored only when a test is saved.
+        // Save every test that has results and no saved Check By yet, not only the edited ones; otherwise the
+        // consultant later finds Check By empty on the tests the technician only looked at, and cannot publish them.
         var dirty = sheetMemoId == selectedMemo.ID
-            ? sheetSections.Values.Where(s => s.TestId != activeTestId && IsSectionDirty(s)).Select(s => s.TestId).ToList()
+            ? sheetSections.Values.Where(s => s.TestId != activeTestId && (IsSectionDirty(s) || CheckByNotSaved(s))).Select(s => s.TestId).ToList()
             : [];
-        if (ActiveTestHasUnsavedChanges || dirty.Count == 0) dirty.Insert(0, focus);
+        if (ActiveTestHasUnsavedChanges || dirty.Count == 0 || CheckByNotSaved(CaptureActiveSection())) dirty.Insert(0, focus);
         foreach (var id in dirty)
         {
             ActivateSection(id);
@@ -3828,6 +3851,13 @@
         }
         ActivateSection(focus);
     }
+
+    // Check By is on screen (the signed-in technician's name) but not stored for this test, which has results.
+    private static bool CheckByNotSaved(TestSection s) =>
+        !s.IsVerified && s.Sample != null
+        && !string.IsNullOrWhiteSpace(s.Technologist)
+        && string.IsNullOrWhiteSpace(s.Sample?.Technologist)
+        && s.Results.Any(r => !string.IsNullOrWhiteSpace(r.ResultValue) && !string.Equals(r.Flag, "Header", StringComparison.OrdinalIgnoreCase));
 
     private async Task<bool> SaveDraftActiveAsync()
     {
@@ -3843,6 +3873,7 @@
             if (saved)
             {
                 isVerified = false;
+                if (currentSample != null) currentSample.Technologist = CleanTechnologist();
                 lastDraftSavedAt = DateTime.Now;
                 draftSnapshot = BuildDraftSnapshot();
                 Success(I18n.IsBangla ? "ড্রাফট হিসেবে সংরক্ষিত হয়েছে (প্রকাশিত হয়নি)।" : "Saved as draft (not published).");
@@ -3863,6 +3894,20 @@
     {
         row.ResultValue = newVal ?? "";
         AutoEvaluateFlag(row);
+        RecalculateDerived(row);
+    }
+
+    // Worked-out rows follow the measured ones: lipid profile (Friedewald), LFT, HbA1c (eAG), iron profile, PSA ratio.
+    private void RecalculateDerived(LabTestResult row)
+    {
+        if (!IsPathologyMode || !currentTestResults.Contains(row)) return;
+        foreach (var calculated in LabCalculation.Recalculate(currentTestResults, row)) ReflagCalculated(calculated);
+    }
+
+    private void ReflagCalculated(LabTestResult row)
+    {
+        if (string.IsNullOrWhiteSpace(row.ResultValue)) row.Flag = "Normal";
+        else AutoEvaluateFlag(row);
     }
 
     private void AutoEvaluateFlag(LabTestResult row)
@@ -4615,7 +4660,14 @@
         if (loadingMachineDraft || isAutoSaving) return;
         var focus = activeTestId;
         var targets = sheet.Where(id => { var s = SectionView(id); return !s.IsVerified || IsSectionDirty(s); }).ToList();
-        if (targets.Count == 0) targets = sheet; // all published already: re-sign them like the single-test button does
+        if (targets.Count == 0)
+        {
+            // Every test here is published and nothing changed: print it, without signing it again,
+            // so the report keeps its signer and delivery time.
+            if (OpenPublishedForPrint())
+                Success(I18n.IsBangla ? "আগেই পাবলিশ করা, কিছু বদলায়নি। প্রিন্টের জন্য খোলা হলো।" : "Already published and nothing changed. Opened for printing.");
+            return;
+        }
         // Tests with nothing typed yet stay pending; the rest of the department is published.
         bool HasValues(int id) => SectionView(id).Results.Any(r => !IsGroupHeaderRow(r) && !IsClinicalCommentRow(r) && !string.IsNullOrWhiteSpace(r.ResultValue));
         var skipped = targets.Where(id => !HasValues(id)).ToList();
@@ -4754,6 +4806,11 @@
     {
         publishFailureVisible = false; publishRecoveryUrl = null;
         if (loadingMachineDraft) return;
+        if (IsPathologyMode && isVerified && !ActiveTestHasUnsavedChanges && OpenPublishedForPrint())
+        {
+            Success(I18n.IsBangla ? "আগেই পাবলিশ করা, কিছু বদলায়নি। প্রিন্টের জন্য খোলা হলো।" : "Already published and nothing changed. Opened for printing.");
+            return;
+        }
         if (IsPathologyMode && selectedMemo != null && activeTestId > 0)
         {
             // Pathology: publishing needs Check By and Finalize By. Until both are there, the work is kept with Save Draft.
@@ -4875,6 +4932,30 @@
         .ToList();
     private Task PrintMachineReportAsync() => machineReportPreview?.PrintFinalAsync() ?? Task.CompletedTask;
 
+    // Opens the A4 preview of the published tests of this bill (only those) for printing again.
+    private bool OpenPublishedForPrint()
+    {
+        var ids = VerifiedOrderTestIds;
+        if (!IsPathologyMode || selectedMemo == null || ids.Count == 0) return false;
+        showResultEntryModal = false;
+        showReportPreview = false;
+        printMode = "all";
+        machinePreviewServiceIds = ids.ToArray();
+        showMachineReportPreview = true;
+        return true;
+    }
+
+    private Task PrintPublishedAsync()
+    {
+        if (HasUnsavedChanges)
+        {
+            Fail(I18n.IsBangla ? "এই পাতায় সংরক্ষণ না করা পরিবর্তন আছে। আগে Save Draft বা Publish করুন, তারপর প্রিন্ট দিন।" : "This page has unsaved changes. Save or publish them first, then print.");
+            return Task.CompletedTask;
+        }
+        OpenPublishedForPrint();
+        return Task.CompletedTask;
+    }
+
     private async Task PublishMachineReportAsync()
     {
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
@@ -4966,6 +5047,7 @@
         if (row.MachineValue == null) return;
         row.ResultValue = row.MachineValue;
         if (!string.IsNullOrWhiteSpace(row.MachineFlag)) row.Flag = row.MachineFlag; else AutoEvaluateFlag(row);
+        RecalculateDerived(row);
     }
 
     // Saves typed values on a test whose results came from the analyzer. The analyzer's own value stays in MachineValue;
@@ -5310,7 +5392,9 @@
             await SelectOrder(id);
             if (selectedMemo?.ID != id) return;
             printMode = "all";
-            var allTestIds = orderItems.Select(x => x.TestID).Distinct().ToArray();
+            // Pathology prints what is published; a test still waiting never appears in the report.
+            var allTestIds = IsPathologyMode ? VerifiedOrderTestIds.ToArray() : orderItems.Select(x => x.TestID).Distinct().ToArray();
+            if (allTestIds.Length == 0) throw new InvalidOperationException(I18n.IsBangla ? "এই বিলের কোনো টেস্ট এখনো পাবলিশ হয়নি।" : "No test of this bill is published yet.");
             await using var db = await DbFactory.CreateDbContextAsync();
             await LabReportReleaseService.ValidateAsync(db, id, allTestIds, true);
             showResultEntryModal = false;
@@ -5920,6 +6004,10 @@
 
     private async Task FailSignoffAsync(string error, string? technologist)
     {
+        if (string.IsNullOrWhiteSpace(technologist) && !CanPickSignoff)
+            error += I18n.IsBangla
+                ? " ল্যাব টেকনিশিয়ান এই টেস্টে নিজের নাম সংরক্ষণ করেননি: তিনি টেস্টটি খুলে Save Draft দিলে Check By জমা হবে (অথবা Administrator Check By বেছে দিতে পারেন)।"
+                : " The lab technician's name was never saved on this test: they should open it and press Save Draft (or an administrator can choose Check By).";
         publishDependencyTarget = string.IsNullOrWhiteSpace(technologist) ? "publish-technologist" : "publish-verifier";
         Fail(error);
         publishFailureVisible = true;

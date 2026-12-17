@@ -21,6 +21,43 @@ namespace HPM.Web.Tests;
 public sealed class LabSpecimenRenderingTests
 {
     [Fact]
+    public async Task Opening_a_lipid_profile_fills_ldl_vldl_and_ratio()
+    {
+        var factory = await LabSpecimenWorkflowTests.SeedAsync();
+        var specimens = new LabSpecimenService(factory);
+        var tubeId = await specimens.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await specimens.TransitionAsync(tubeId, "Collect", 7);
+        await specimens.TransitionAsync(tubeId, "Receive", 7);
+        await using (var db = factory.CreateDbContext())
+        {
+            // A saved draft: TC, TG and HDL entered, LDL, VLDL and the ratio still empty.
+            foreach (var (name, unit, value) in new[] { ("Total Cholesterol", "mg/dL", "200"), ("Triglycerides", "mg/dL", "150"), ("HDL Cholesterol", "mg/dL", "45"),
+                         ("LDL Cholesterol", "mg/dL", ""), ("VLDL Cholesterol", "mg/dL", ""), ("Total Cholesterol / HDL Ratio", "Ratio", "") })
+                db.LabTestResults.Add(new() { MemoID = 5201, ServiceID = 41, ParameterName = name, Unit = unit, ResultValue = value });
+            await db.SaveChangesAsync();
+        }
+
+        var services = new ServiceCollection(); services.AddLogging(); services.AddMemoryCache();
+        services.AddSingleton<IDbContextFactory<HpmDbContext>>(factory);
+        services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
+        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton(specimens); services.AddSingleton(new LabGatewayService(factory)); services.AddSingleton<BillScanService>();
+        services.AddSingleton<IWebHostEnvironment, RenderingEnvironment>();
+        services.AddSingleton<AuthenticationStateProvider, Auth>(); services.AddSingleton<IJSRuntime, NoJs>();
+        services.AddSingleton<NavigationManager, PathologyNav>(); services.AddSingleton<IComponentActivator, FixtureActivator>();
+        services.AddSingleton(sp => new LabCatalogService(Path.Combine(AppContext.BaseDirectory, "missing-lab-catalog.json"), sp, sp.GetRequiredService<ILogger<LabCatalogService>>()));
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
+        var html = System.Net.WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(async () => (await renderer.RenderComponentAsync<DiagnosticResults>()).ToHtmlString()));
+
+        Assert.Contains("value=\"125\"", html);  // LDL = 200 − 45 − 150 ÷ 5
+        Assert.Contains("value=\"30\"", html);   // VLDL = 150 ÷ 5
+        Assert.Contains("value=\"4.44\"", html); // 200 ÷ 45
+        Assert.Contains("Auto: TC − HDL − TG ÷ 5", html);
+        await using var check = factory.CreateDbContext(); // shown as an unsaved change, nothing written yet
+        Assert.Equal("", (await check.LabTestResults.SingleAsync(x => x.ParameterName == "LDL Cholesterol")).ResultValue);
+    }
+
+    [Fact]
     public async Task Opening_pathology_report_renders_arrival_indicator_and_prefilled_machine_value()
     {
         var factory = await LabSpecimenWorkflowTests.SeedAsync();
