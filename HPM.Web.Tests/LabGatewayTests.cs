@@ -106,6 +106,43 @@ public sealed class LabGatewayTests
     }
 
     [Fact]
+    public async Task Unused_gateway_is_deleted_with_its_mappings_and_other_gateways_are_kept()
+    {
+        var factory = await SeedAsync();
+        var unused = Guid.NewGuid();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.LabGatewayClients.Add(new() { ID = unused, Name = "Lab PC", TokenHash = new string('B', 64) });
+            db.LabGatewayMappings.Add(new() { GatewayID = unused, DeviceID = "BC760", TestCode = "HGB", ParameterID = 7, ServiceID = 32, ExpectedUnit = "g/dL" });
+            await db.SaveChangesAsync();
+        }
+
+        var outcome = await new LabGatewayService(factory).DeleteUnusedGatewayAsync(unused);
+
+        Assert.Equal(1, outcome.MappingsRemoved);
+        await using var verify = factory.CreateDbContext();
+        Assert.Equal(GatewayId, (await verify.LabGatewayClients.SingleAsync()).ID);
+        Assert.Equal(GatewayId, (await verify.LabGatewayMappings.SingleAsync()).GatewayID);
+    }
+
+    [Fact]
+    public async Task Gateway_that_sent_results_cannot_be_deleted()
+    {
+        var factory = await SeedAsync();
+        var service = new LabGatewayService(factory);
+        await service.ReceiveAsync(GatewayId, Payload());
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.DeleteUnusedGatewayAsync(GatewayId));
+
+        Assert.Contains("Disable it instead", error.Message);
+        await using var verify = factory.CreateDbContext();
+        Assert.Single(verify.LabGatewayClients);
+        Assert.Single(verify.LabGatewayIncomingResults);
+        Assert.False(LabGatewayService.CanDeleteGateway(DateTime.UtcNow, hasReceivedResults: false));
+        Assert.True(LabGatewayService.CanDeleteGateway(null, hasReceivedResults: false));
+    }
+
+    [Fact]
     public async Task Result_is_matched_to_bill_and_parameter_and_imported_unverified_only_once()
     {
         var factory = await SeedAsync(); var service = new LabGatewayService(factory); var payload = Payload(); payload.Flag = "H^^A^^^^";
