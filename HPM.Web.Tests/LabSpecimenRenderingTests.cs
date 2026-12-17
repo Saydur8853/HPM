@@ -46,7 +46,7 @@ public sealed class LabSpecimenRenderingTests
         var services = new ServiceCollection(); services.AddLogging(); services.AddMemoryCache();
         services.AddSingleton<IDbContextFactory<HpmDbContext>>(factory);
         services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
-        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton(specimens); services.AddSingleton(gateway);
+        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton(specimens); services.AddSingleton(gateway); services.AddSingleton<BillScanService>();
         services.AddSingleton<IWebHostEnvironment, RenderingEnvironment>();
         services.AddSingleton<AuthenticationStateProvider, Auth>(); services.AddSingleton<IJSRuntime, NoJs>();
         services.AddSingleton<NavigationManager, PathologyNav>(); services.AddSingleton<IComponentActivator, FixtureActivator>();
@@ -270,6 +270,25 @@ public sealed class LabSpecimenRenderingTests
         Assert.Contains(browser.Calls, call => call.Identifier == "hpm.printLabA4"
             && Equals(call.Args?[0], "department-reports-print"));
         File.WriteAllText(Path.Combine(folder, "department-published-inline.html"), "<!doctype html><meta charset=\"utf-8\"><link rel=\"stylesheet\" href=\"/app.css\">" + inline);
+
+        // Eye closed in result entry: WBC keeps its value but leaves the report, and the report still prints.
+        await using (var db = factory.CreateDbContext())
+        {
+            var wbc = await db.LabTestResults.SingleAsync(x => x.ParameterName == "WBC");
+            wbc.Status = LabReportRules.HiddenStatus;
+            await db.SaveChangesAsync();
+        }
+        var withHidden = await renderer.Dispatcher.InvokeAsync(async () => (await renderer.RenderComponentAsync<LabDepartmentReports>(ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(LabDepartmentReports.PreviewBillId)] = 5201L, [nameof(LabDepartmentReports.Embedded)] = true, [nameof(LabDepartmentReports.FinalPreview)] = true
+        }))).ToHtmlString());
+        Assert.DoesNotContain(">WBC<", withHidden);
+        Assert.Contains(">Rh Factor<", withHidden);
+        Assert.DoesNotContain("PENDING", withHidden);
+        var hiddenReport = ((FixtureActivator)provider.GetRequiredService<IComponentActivator>()).DepartmentReport!;
+        var printsBefore = browser.Calls.Count(call => call.Identifier == "hpm.printLabA4");
+        await renderer.Dispatcher.InvokeAsync(hiddenReport.PrintFinalAsync);
+        Assert.Equal(printsBefore + 1, browser.Calls.Count(call => call.Identifier == "hpm.printLabA4"));
     }
 
     private sealed class FixtureActivator : IComponentActivator

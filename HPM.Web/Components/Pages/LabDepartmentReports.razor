@@ -114,7 +114,9 @@
                                     { <span> · Sample @occurrence · @string.Join(", ", result.Where(x => x.SpecimenID != null).Select(x => TubeCode(x.SpecimenID!.Value)).Distinct())</span> }
                                 </td></tr>
                             }
-                            var layout = parameters.Where(x => x.ServiceID == item.TestID).OrderBy(x => x.SortOrder).ToList();
+                            // Results hidden in result entry (eye closed) leave their line out of the report.
+                            var hiddenHere = ForOccurrence(item, occurrence, hidden: true);
+                            var layout = parameters.Where(x => x.ServiceID == item.TestID && !hiddenHere.Any(h => LabReportRules.SameParameter(x, h))).OrderBy(x => x.SortOrder).ToList();
                             var reportOnlyExtras = result.Where(x => x.ParameterID == null
                                 && !commentRows.Contains(x)
                                 && !string.Equals(x.Flag, "Header", StringComparison.OrdinalIgnoreCase)
@@ -285,6 +287,9 @@
     [Parameter] public string? MethodNote { get; set; }
     // When set (embedded preview after publishing), only these tests are shown and validated.
     [Parameter] public int[]? PreviewServiceIds { get; set; }
+    // Opens the print dialog by itself once the report has loaded (a published bill scanned at the counter).
+    [Parameter] public bool AutoPrint { get; set; }
+    private bool autoPrinted;
     // Technologist saved with this department's tests; else the name typed in the result editor.
     private string GroupTechnologist(int[] tests) =>
         sampleCollections.Where(x => tests.Contains(x.ServiceID)).Select(x => x.Technologist).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x))
@@ -292,7 +297,7 @@
     private string query = "", department = "All", message = "";
     private bool busy, finalOutput, training;
     private CashMemoDInvestigation? bill;
-    private List<LabTestResult> results = [];
+    private List<LabTestResult> results = [], hiddenResults = [];
     private List<LabTestParameter> parameters = [];
     private List<DoctorsProfile> doctors = [];
     private List<LabConsultant> consultants = [];
@@ -313,6 +318,12 @@
         try { await JS.InvokeVoidAsync("hpm.fitLabA4Preview", ReportDocumentId); }
         catch (JSDisconnectedException) { }
         catch (JSException ex) { Logger.LogWarning(ex, "Could not fit the lab report preview for bill {BillId}.", bill.ID); }
+        if (AutoPrint && !autoPrinted && !busy)
+        {
+            autoPrinted = true;
+            await PrintFinalAsync();
+            StateHasChanged();
+        }
     }
 
     protected override async Task OnInitializedAsync()
@@ -357,6 +368,8 @@
             .ToList();
         if (department != "All" && !groups.Any(x => x.Key == department)) department = "All";
         results = await db.LabTestResults.AsNoTracking().Include(x => x.MachineSourceResult).Where(x => x.MemoID == id).ToListAsync();
+        hiddenResults = results.Where(LabReportRules.IsHidden).ToList();
+        results = results.Where(x => !LabReportRules.IsHidden(x)).ToList();
         specimens = await db.LabSpecimens.AsNoTracking().Include(x => x.Tests).Where(x => x.MemoID == id).ToListAsync();
         sampleCollections = await db.LabSampleCollections.AsNoTracking().Where(x => x.MemoID == id).ToListAsync();
         technologists = await db.LabTechnologists.AsNoTracking().OrderByDescending(x => x.Is_Active).ToListAsync();
@@ -471,10 +484,10 @@
     }
     private IEnumerable<KeyValuePair<string, int[]>> SelectedGroups() => groups.Where(x => department == "All" || x.Key == department);
     private int[] SelectedServices() => SelectedGroups().SelectMany(x => x.Value).Distinct().ToArray();
-    private List<LabTestResult> ForOccurrence(CashMemoSubDInvestigation item, int n)
+    private List<LabTestResult> ForOccurrence(CashMemoSubDInvestigation item, int n, bool hidden = false)
     {
         var repeated = bill!.Items.Where(x => x.TestID == item.TestID).Sum(x => x.Quantity) > 1;
-        return results.Where(x => x.ServiceID == item.TestID && ((x.MemoItemID == item.ID && x.Occurrence == n) || (!repeated && x.MemoItemID == null))).ToList();
+        return (hidden ? hiddenResults : results).Where(x => x.ServiceID == item.TestID && ((x.MemoItemID == item.ID && x.Occurrence == n) || (!repeated && x.MemoItemID == null))).ToList();
     }
     private Task PrintDraftAsync() => RunAsync(async () =>
     {

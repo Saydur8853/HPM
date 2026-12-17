@@ -521,7 +521,8 @@
                                         var row = secRows[idx];
                                         if (IsPathologyMode && IsClinicalCommentRow(row)) continue;
                                         var isHeaderRow = IsGroupHeaderRow(row);
-                                        <tr class="@(isHeaderRow ? "results-row-header" : "")">
+                                        var rowHidden = !isHeaderRow && LabReportRules.IsHidden(row);
+                                        <tr class="@(isHeaderRow ? "results-row-header" : "") @(rowHidden ? "results-row-hidden" : "")">
                                             @if (showRowNo) { <td style="text-align:center; color:#64748b; font-size:11px;">@(++resultNumber)</td> }
                                             <td>
                                                 @if (ShowParameterTools)
@@ -530,7 +531,24 @@
                                                 }
                                                 else
                                                 {
+                                                    @if (IsPathologyMode && !isHeaderRow)
+                                                    {
+                                                        <button type="button" class="results-eye @(rowHidden ? "is-closed" : "")" aria-pressed="@(rowHidden ? "true" : "false")"
+                                                                title="@(rowHidden ? I18n.T("Hidden from the report. Click to show it again.", "রিপোর্টে দেখাবে না। আবার দেখাতে ক্লিক করুন।") : I18n.T("Shown in the report. Click to leave it out (the value is kept).", "রিপোর্টে দেখাবে। বাদ দিতে ক্লিক করুন (মান থেকে যাবে)।"))"
+                                                                aria-label="@(rowHidden ? I18n.T("Show in report", "রিপোর্টে দেখান") : I18n.T("Hide from report", "রিপোর্ট থেকে বাদ দিন"))"
+                                                                @onclick="() => ToggleHiddenResult(row, secTestId)">
+                                                            @if (rowHidden)
+                                                            {
+                                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.1A9.8 9.8 0 0 1 12 5c5 0 9 4.5 10 7a12.6 12.6 0 0 1-3.1 4.2M6.1 6.1C3.9 7.6 2.5 9.8 2 12c1 2.5 5 7 10 7a9.9 9.9 0 0 0 4.4-1"/></svg>
+                                                            }
+                                                            else
+                                                            {
+                                                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12c1-2.5 5-7 10-7s9 4.5 10 7c-1 2.5-5 7-10 7S3 14.5 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                                                            }
+                                                        </button>
+                                                    }
                                                     <span class="results-parameter-label">@row.ParameterName</span>
+                                                    @if (rowHidden) { <span class="results-hidden-badge">@I18n.T("Not in report", "রিপোর্টে নেই")</span> }
                                                     @if (multiSheet && secEntryRows == 1 && secVerified) { <span class="results-sheet-pill is-done" title="@I18n.T("Published")">&#10003;</span> }
                                                     @if (!isHeaderRow && row.ID > 0 && row.ParameterID == null && row.MachineSourceResultId != null)
                                                     {
@@ -1274,7 +1292,7 @@
                             <LabPadHeaderGap Enabled="usePreprintedPad" Footer="true" GapChanged="gap => padFooterGapCm = gap" />
                         </div>
                     }
-                    @if (orderItems.Count > 1)
+                    @if (orderItems.Count > 1 && !IsPathologyMode)
                     {
                         <div class="report-preview-tests-bar" role="tablist" aria-label="@I18n.T("Tests in report")">
                             <button type="button"
@@ -1414,7 +1432,7 @@
                                 </div>
                             </div>
 
-                            @foreach (var res in currentTestResults.Where(x => !string.IsNullOrWhiteSpace(x.ResultValue) || !string.IsNullOrWhiteSpace(x.ParameterName)))
+                            @foreach (var res in currentTestResults.Where(x => !LabReportRules.IsHidden(x) && (!string.IsNullOrWhiteSpace(x.ResultValue) || !string.IsNullOrWhiteSpace(x.ParameterName))))
                             {
                                 <div class="delta-imaging-section">
                                     <div class="delta-imaging-section-title">@res.ParameterName.ToUpperInvariant():</div>
@@ -1436,7 +1454,7 @@
                                 @foreach (var testId in grp.TestIds)
                                 {
                                     var testResults = (testId == activeTestId ? currentTestResults : allResults.Where(r => r.ServiceID == testId).ToList())
-                                        .Where(r => !string.IsNullOrWhiteSpace(r.ParameterName))
+                                        .Where(r => !string.IsNullOrWhiteSpace(r.ParameterName) && !LabReportRules.IsHidden(r))
                                         .ToList();
                                     @if (grp.TestIds.Count > 1)
                                     {
@@ -1831,6 +1849,12 @@
     [Inject] private LabCatalogService? LabCatalog { get; set; }
     [SupplyParameterFromQuery] public long? memoId { get; set; }
     [SupplyParameterFromQuery] public string? patientId { get; set; }
+    // A tube scanned on another page that was already received opens its results here.
+    [SupplyParameterFromQuery] public string? tube { get; set; }
+    // A bill scanned by lab staff opens result entry (scan=bill), on this test when given.
+    [SupplyParameterFromQuery] public string? scan { get; set; }
+    [SupplyParameterFromQuery] public int? test { get; set; }
+    [Inject] private BillScanService BillScan { get; set; } = default!;
 
     private string searchQuery = "";
     private bool searching;
@@ -2039,15 +2063,39 @@
             searchQuery = memoId.Value.ToString();
             searchMemoId = memoId.Value;
             await LoadMemoAsync();
+            if (IsBillScanLink)
+            {
+                handledScanUri = Navigation.Uri;
+                if (selectedMemo?.ID == memoId.Value) await OpenScannedBillAsync(memoId.Value);
+            }
         }
         else if (!string.IsNullOrWhiteSpace(patientId))
         {
             searchQuery = patientId;
             await ExecuteSearchAsync();
         }
+        else if (IsPathologyMode && LabTubeCode.IsTubeCode(tube?.Trim()))
+        {
+            await ProcessTubeBarcodeScanAsync(tube!.Trim(), fromSearchBox: false);
+        }
     }
 
-    protected override async Task OnParametersSetAsync() => await SyncRouteModeAsync();
+    protected override async Task OnParametersSetAsync()
+    {
+        await SyncRouteModeAsync();
+        // A bill scanned while this page is already open: the link changes (it carries the scan time), the page stays.
+        if (initialized && IsBillScanLink && memoId is long id && Navigation.Uri != handledScanUri)
+        {
+            handledScanUri = Navigation.Uri;
+            searchQuery = id.ToString();
+            searchMemoId = id;
+            await LoadMemoAsync();
+            if (selectedMemo?.ID == id) await OpenScannedBillAsync(id);
+        }
+    }
+
+    private string? handledScanUri;
+    private bool IsBillScanLink => IsPathologyMode && memoId > 0 && string.Equals(scan, "bill", StringComparison.OrdinalIgnoreCase);
 
     private DotNetObjectReference<DiagnosticResults>? hotkeyRef;
     private bool handlingEscape;
@@ -2111,69 +2159,57 @@
         scanModalNotice = null;
         try
         {
-            await using var db = await DbFactory.CreateDbContextAsync();
-            var tube = await db.LabSpecimens.AsNoTracking()
-                .Include(x => x.Tests)
-                .SingleOrDefaultAsync(x => x.Barcode == tubeCode);
-
-            if (tube == null)
+            var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            if (!int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
+                throw new InvalidOperationException("Please sign in again.");
+            // Pending tubes are collected and received together; received ones are only opened.
+            var outcome = await Specimens.ScanReceiveAsync(tubeCode, userId);
+            var billDisplay = $"B{outcome.MemoID:D8}";
+            switch (outcome.Result)
             {
-                Fail(I18n.IsBangla ? $"টিউব বারকোড {tubeCode} পাওয়া যায়নি।" : $"Tube barcode {tubeCode} not found.");
-                await PlayScanBeepAsync("error");
-                return;
-            }
-
-            var billDisplay = $"B{tube.MemoID:D8}";
-            if (tube.Status == "Collected")
-            {
-                receivingOrderId = tube.MemoID;
-                try
+                case TubeScanResult.NotFound:
+                    Fail(I18n.IsBangla ? $"টিউব বারকোড {tubeCode} পাওয়া যায়নি।" : $"Tube barcode {tubeCode} not found.");
+                    await PlayScanBeepAsync("error");
+                    break;
+                case TubeScanResult.Received or TubeScanResult.CollectedAndReceived:
                 {
-                    var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
-                    if (!int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
-                        throw new InvalidOperationException("Please sign in again.");
-                    await Specimens.TransitionAsync(tube.ID, "Receive", userId);
                     if (fromSearchBox) searchQuery = "";
                     await using var refreshDb = await DbFactory.CreateDbContextAsync();
                     await LoadRecentOrdersAsync(refreshDb);
+                    var collected = outcome.Result == TubeScanResult.CollectedAndReceived;
                     Success(I18n.IsBangla
-                        ? $"ল্যাবে অটো রিসিভ হয়েছে: {billDisplay} ({tube.Barcode})"
-                        : $"Sample received in lab: {billDisplay} ({tube.Barcode})");
+                        ? $"{(collected ? "কালেক্ট ও " : "")}ল্যাবে অটো রিসিভ হয়েছে: {billDisplay} ({outcome.Barcode})"
+                        : $"Sample {(collected ? "collected and " : "")}received in lab: {billDisplay} ({outcome.Barcode})");
                     await PlayScanBeepAsync("received");
+                    break;
                 }
-                finally
+                case TubeScanResult.AlreadyReceived:
                 {
-                    receivingOrderId = null;
-                }
-            }
-            else if (tube.Status is "Received" or "Completed")
-            {
-                if (fromSearchBox) searchQuery = "";
-                var alreadyMsg = I18n.IsBangla
-                    ? $"আগেই রিসিভ করা হয়েছে: {billDisplay} ({tube.Barcode}) — রেজাল্ট ওপেন করা হয়েছে।"
-                    : $"Already received: {billDisplay} ({tube.Barcode}) — opened results.";
-                await SelectOrder(tube.MemoID);
-                if (selectedMemo?.ID == tube.MemoID)
-                {
-                    var tubeTestId = tube.Tests
-                        .Select(t => t.ServiceID)
-                        .FirstOrDefault(sid => orderItems.Any(i => i.TestID == sid));
-                    if (tubeTestId > 0 && tubeTestId != activeTestId)
+                    if (fromSearchBox) searchQuery = "";
+                    var alreadyMsg = I18n.IsBangla
+                        ? $"আগেই রিসিভ করা হয়েছে: {billDisplay} ({outcome.Barcode}) — রেজাল্ট ওপেন করা হয়েছে।"
+                        : $"Already received: {billDisplay} ({outcome.Barcode}) — opened results.";
+                    await SelectOrder(outcome.MemoID);
+                    if (selectedMemo?.ID == outcome.MemoID)
                     {
-                        await SwitchActiveTest(tubeTestId);
+                        var tubeTestId = outcome.ServiceIDs.FirstOrDefault(sid => orderItems.Any(i => i.TestID == sid));
+                        if (tubeTestId > 0 && tubeTestId != activeTestId)
+                        {
+                            await SwitchActiveTest(tubeTestId);
+                        }
+                        showResultEntryModal = true;
+                        scanModalNotice = alreadyMsg;
                     }
-                    showResultEntryModal = true;
-                    scanModalNotice = alreadyMsg;
+                    Success(alreadyMsg);
+                    await PlayScanBeepAsync("opened");
+                    break;
                 }
-                Success(alreadyMsg);
-                await PlayScanBeepAsync("opened");
-            }
-            else
-            {
-                Fail(I18n.IsBangla
-                    ? $"টিউব {tube.Barcode} ({billDisplay}) বর্তমানে '{tube.Status}' অবস্থায় আছে — রিসিভ করা যাবে না।"
-                    : $"Tube {tube.Barcode} ({billDisplay}) is '{tube.Status}' and cannot be received.");
-                await PlayScanBeepAsync("error");
+                default:
+                    Fail(I18n.IsBangla
+                        ? $"টিউব {outcome.Barcode} ({billDisplay}) বর্তমানে '{outcome.Status}' অবস্থায় আছে — রিসিভ করা যাবে না।"
+                        : $"Tube {outcome.Barcode} ({billDisplay}) is '{outcome.Status}' and cannot be received.");
+                    await PlayScanBeepAsync("error");
+                    break;
             }
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
@@ -3220,7 +3256,8 @@
             x.Unit,
             x.ReferenceRange,
             x.Flag,
-            x.Interpretation
+            x.Interpretation,
+            Hidden = LabReportRules.IsHidden(x)
         })
     });
 
@@ -3258,6 +3295,34 @@
         foreach (var id in tests) sheetSections.Remove(id);
         await SwitchActiveTest(target);
         showResultEntryModal = true;
+    }
+
+    // Lab staff scanned this bill on another page: open result entry on the first unpublished test,
+    // and say when money is still due (the report is printed after payment).
+    private async Task OpenScannedBillAsync(long billId)
+    {
+        var info = await BillScan.LoadAsync(billId);
+        var testId = test is int t && orderItems.Any(i => i.TestID == t) ? t
+            : info?.Pending.Select(x => x.ServiceID).FirstOrDefault(id => orderItems.Any(i => i.TestID == id)) ?? 0;
+        if (testId == 0) testId = orderItems.Select(i => i.TestID).FirstOrDefault();
+        if (testId == 0) return;
+        await OpenTestAsync(testId);
+        var bill = $"B{billId:D8}";
+        scanModalNotice = info is { Paid: false }
+            ? I18n.IsBangla
+                ? $"{bill}: Due Tk {info.Due:N0} — টাকা পরিশোধের পর রিপোর্ট প্রিন্ট হবে।"
+                : $"{bill}: Due Tk {info.Due:N0} — print the report after payment."
+            : I18n.IsBangla
+                ? $"{bill}: রিপোর্ট এখনো পাবলিশ হয়নি।"
+                : $"{bill}: report not published yet.";
+        await PlayScanBeepAsync(info is { Paid: false } ? "error" : "opened");
+    }
+
+    // Eye button: the value stays saved, but this patient's report leaves the line out (decided by the lab).
+    private void ToggleHiddenResult(LabTestResult row, int sectionTestId)
+    {
+        ActivateSection(sectionTestId);
+        row.Status = LabReportRules.IsHidden(row) ? "Active" : LabReportRules.HiddenStatus;
     }
 
     private async Task OpenTestAsync(int testId)
@@ -3737,7 +3802,8 @@
             x.Unit,
             x.ReferenceRange,
             x.Flag,
-            x.Interpretation
+            x.Interpretation,
+            Hidden = LabReportRules.IsHidden(x)
         })
     });
 
@@ -4451,7 +4517,7 @@
                         ReportedAt = verify ? now : null,
                         ReportedBy = selectedDoctorId != 0 ? selectedDoctorId : null,
                         IsVerified = verify,
-                        Status = "Active"
+                        Status = LabReportRules.IsHidden(r) ? LabReportRules.HiddenStatus : "Active"
                     });
                 }
 
@@ -4754,13 +4820,20 @@
         lastDraftSavedAt = DateTime.Now;
         printMode = "all";
         showResultEntryModal = false;
-        if (IsPathologyMode && ReportVerified)
+        // Pathology previews only published tests: a test still waiting (Lipid Profile while CBC is published)
+        // never shows its department header or draft values in the report.
+        if (IsPathologyMode && VerifiedOrderTestIds.Contains(activeTestId))
         {
             machinePreviewServiceIds = VerifiedOrderTestIds.ToArray();
             showReportPreview = false;
             showMachineReportPreview = true;
         }
-        else showReportPreview = true;
+        else
+        {
+            // Saved but not signed: the draft preview shows this test alone, never the rest of the bill.
+            if (IsPathologyMode) printMode = "active";
+            showReportPreview = true;
+        }
         if (canVerify)
             { Success(I18n.IsBangla ? "রিপোর্ট প্রকাশিত হয়েছে। প্রিন্ট করার আগে A4 প্রিভিউ দেখুন।" : "Report published. Review the A4 preview before printing."); ShowPublishToast(true); }
         else // saved but not signed: say so, so staff do not think the patient already has it
@@ -4950,7 +5023,8 @@
                     {
                         MemoID = selectedMemo.ID, ServiceID = activeTestId, ParameterID = parameter?.ID, ParameterName = row.ParameterName.Trim(),
                         SpecimenID = tubeRow.SpecimenID, MemoItemID = tubeRow.MemoItemID, Occurrence = tubeRow.Occurrence,
-                        Unit = unitValue ?? parameter?.Unit, ReferenceRange = parameter?.ReferenceRange ?? row.ReferenceRange, Status = "Active",
+                        Unit = unitValue ?? parameter?.Unit, ReferenceRange = parameter?.ReferenceRange ?? row.ReferenceRange,
+                        Status = LabReportRules.IsHidden(row) ? LabReportRules.HiddenStatus : "Active",
                         IsVerified = !forceDraft && stored.Count > 0 && stored.All(x => x.IsVerified),
                         ReportedBy = forceDraft ? (selectedDoctorId != 0 ? selectedDoctorId : tubeRow.ReportedBy) : tubeRow.ReportedBy,
                         ReportedAt = forceDraft ? null : tubeRow.ReportedAt
@@ -4959,7 +5033,8 @@
                 }
                 else if (string.Equals(target.ResultValue?.Trim() ?? "", value, StringComparison.Ordinal)
                     && string.Equals(target.Flag ?? "Normal", flag, StringComparison.Ordinal)
-                    && string.Equals(target.Unit?.Trim() ?? "", unitValue ?? "", StringComparison.Ordinal))
+                    && string.Equals(target.Unit?.Trim() ?? "", unitValue ?? "", StringComparison.Ordinal)
+                    && LabReportRules.IsHidden(target) == LabReportRules.IsHidden(row))
                     continue;
 
                 if (!forceDraft && target.IsVerified && (target.ID > 0 || (IsPathologyMode && IsClinicalCommentRow(row))))
@@ -4989,6 +5064,7 @@
                 }
 
                 target.ResultValue = value;
+                target.Status = LabReportRules.IsHidden(row) ? LabReportRules.HiddenStatus : "Active";
                 if (unitValue != null) target.Unit = unitValue;
                 if (target.MachineValue != null && string.Equals(target.MachineValue.Trim(), value, StringComparison.Ordinal))
                 {

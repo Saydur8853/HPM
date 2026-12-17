@@ -10,6 +10,12 @@ public static class LabReportRules
 {
     public static readonly string[] Departments = ["Hematology", "Biochemistry", "Immunoassay", "Clinical Pathology", "Microbiology", "Serology", "Histopathology"];
     public const string ClinicalCommentName = "Clinical Comment";
+    // A result the lab keeps but leaves out of this patient's report (eye closed in result entry):
+    // its value stays saved; reports, the patient portal and the completeness check skip it.
+    public const string HiddenStatus = "Hidden";
+    public static bool IsHidden(LabTestResult row) => string.Equals(row.Status, HiddenStatus, StringComparison.OrdinalIgnoreCase);
+    public static bool SameParameter(LabTestParameter parameter, LabTestResult row) =>
+        row.ParameterID == parameter.ID || (row.ParameterID == null && row.ParameterName.Trim() == parameter.ParameterName.Trim());
 
     public static bool IsClinicalComment(string name, string? unit, string? range) =>
         string.IsNullOrWhiteSpace(unit) && string.IsNullOrWhiteSpace(range)
@@ -28,8 +34,11 @@ public static class LabReportRules
     /// so a later change of the parameter setup must not block reprinting it.</param>
     public static string? CheckComplete(IEnumerable<LabTestParameter> parameters, IEnumerable<LabTestResult> results, bool checkUnits = true)
     {
-        var rows = results.Where(x => !string.Equals(x.Flag, "Header", StringComparison.OrdinalIgnoreCase)).ToList();
-        var expected = parameters.Where(x => !x.IsHeading).ToList();
+        var all = results.ToList();
+        var rows = all.Where(x => !string.Equals(x.Flag, "Header", StringComparison.OrdinalIgnoreCase) && !IsHidden(x)).ToList();
+        // A parameter left out of the report is not required.
+        var expected = parameters.Where(x => !x.IsHeading && !all.Any(r => IsHidden(r) && SameParameter(x, r))).ToList();
+        if (expected.Count == 0 && parameters.Any(x => !x.IsHeading)) return "Every result is hidden from the report. Show at least one (eye button).";
         if (expected.Count == 0) return "No report parameters are set up for this test. Add them in Test setup / Edit report layout.";
         foreach (var parameter in expected)
         {

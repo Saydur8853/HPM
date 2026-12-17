@@ -48,9 +48,13 @@ public sealed class ConnectionLogCircuitHandler(
 
     public override Task OnCircuitClosedAsync(Circuit circuit, CancellationToken cancellationToken)
     {
-        if (downSince is { } since)
-            logger.LogInformation("Session ended for {UserName} after being disconnected {Minutes:0.#} min (circuit {CircuitId})",
-                userName, (DateTime.UtcNow - since).TotalMinutes, circuit.Id);
+        // Closed within seconds of losing the connection: the browser said goodbye (tab closed, page reloaded,
+        // signed out, or the browser froze the tab). Closed later: the server gave up waiting for the tab.
+        if (downSince is { } since && DateTime.UtcNow - since < TimeSpan.FromSeconds(30))
+            logger.LogInformation("Tab closed or reloaded by {UserName} (circuit {CircuitId})", userName, circuit.Id);
+        else if (downSince is { } lostAt)
+            logger.LogInformation("Session expired for {UserName} after being disconnected {Minutes:0.#} min (circuit {CircuitId})",
+                userName, (DateTime.UtcNow - lostAt).TotalMinutes, circuit.Id);
         else
             logger.LogInformation("Connection closed for {UserName} (circuit {CircuitId})", userName, circuit.Id);
         return Task.CompletedTask;
