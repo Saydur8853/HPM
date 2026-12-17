@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.RegularExpressions;
 using HPM.Web.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -191,9 +192,56 @@ public sealed partial class LabGatewayService
 
     public sealed record Bc760MappingOutcome(int Added, int AlreadyMapped, IReadOnlyList<string> NeedsReview);
 
+    public sealed record CbcParameterCopyOutcome(int Added, int AlreadyPresent, int SkippedEsr);
+
+    /// <summary>
+    /// Any CBC-family report the BC-760 can fill: "CBC", "CBC, ESR", "CBC, ESR with Blood Film", "Complete Blood Count ...".
+    /// Several of them may map the same analyzer codes; an import only uses the test actually ordered on the tube.
+    /// </summary>
     public static bool IsBc760CbcReport(string? name) =>
-        string.Equals(name?.Trim(), "CBC, ESR", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(name?.Trim(), "Complete Blood Count (CBC) with ESR", StringComparison.OrdinalIgnoreCase);
+        !string.IsNullOrWhiteSpace(name) &&
+        (Regex.IsMatch(name, @"\bCBC\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+         || name.Contains("Complete Blood Count", StringComparison.OrdinalIgnoreCase));
+
+    private static bool MentionsEsr(string? text) =>
+        !string.IsNullOrWhiteSpace(text) && Regex.IsMatch(text, @"\bESR\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Gives a CBC report the report parameters of another CBC report (names, units, ranges, headings, order).
+    /// Only adds what is missing; existing parameters and results are never changed. ESR rows are left out when the
+    /// target test's name does not include ESR.
+    /// </summary>
+    public Task<CbcParameterCopyOutcome> CopyCbcParametersAsync(int fromServiceId, int toServiceId, CancellationToken ct = default) =>
+        ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            if (fromServiceId == toServiceId) throw new ArgumentException("Choose two different CBC reports.");
+            var names = await db.Services.AsNoTracking().Where(x => x.ID == fromServiceId || x.ID == toServiceId)
+                .ToDictionaryAsync(x => x.ID, x => x.Name, ct);
+            if (!names.TryGetValue(fromServiceId, out var fromName) || !IsBc760CbcReport(fromName)
+                || !names.TryGetValue(toServiceId, out var toName) || !IsBc760CbcReport(toName))
+                throw new ArgumentException("Select CBC reports for both the source and the target.");
+            var source = await db.LabTestParameters.AsNoTracking().Where(x => x.ServiceID == fromServiceId)
+                .OrderBy(x => x.SortOrder).ThenBy(x => x.ID).ToListAsync(ct);
+            if (source.Count == 0) throw new ArgumentException("The source CBC report has no parameters to copy.");
+            var target = await db.LabTestParameters.Where(x => x.ServiceID == toServiceId).ToListAsync(ct);
+            var keepEsr = MentionsEsr(toName);
+            int added = 0, present = 0, skippedEsr = 0;
+            foreach (var p in source)
+            {
+                if (!keepEsr && MentionsEsr(p.ParameterName)) { skippedEsr++; continue; }
+                if (target.Any(x => DiagnosticStarterCatalogService.SameParameter(x.ParameterName, p.ParameterName))) { present++; continue; }
+                var copy = new HPM.Web.Data.Entities.LabTestParameter
+                {
+                    ServiceID = toServiceId, ParameterName = p.ParameterName, Unit = p.Unit, ReferenceRange = p.ReferenceRange,
+                    SortOrder = p.SortOrder, IsHeading = p.IsHeading, IsOptional = p.IsOptional
+                };
+                db.LabTestParameters.Add(copy);
+                target.Add(copy);
+                added++;
+            }
+            await db.SaveChangesAsync(ct);
+            return new CbcParameterCopyOutcome(added, present, skippedEsr);
+        }, IsolationLevel.Serializable, ct);
 
     public Task<Bc760MappingOutcome> AddBc760CbcMappingsAsync(Guid gatewayId, int serviceId, CancellationToken ct = default) =>
         ResilientTransaction.ExecuteAsync(factory, async db =>
@@ -229,12 +277,6 @@ public sealed partial class LabGatewayService
                     alreadyMapped++;
                     continue;
                 }
-                if (mappings.Any(x => string.Equals(x.TestCode, entry.Code, StringComparison.OrdinalIgnoreCase)))
-                {
-                    needsReview.Add(entry.Name);
-                    continue;
-                }
-
                 db.LabGatewayMappings.Add(new()
                 {
                     GatewayID = gatewayId,
