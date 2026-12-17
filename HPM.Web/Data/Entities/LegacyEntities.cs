@@ -28,6 +28,19 @@ public sealed class Registration
     [StringLength(50)] public string? Occupation { get; set; }
     public int EnteredBy { get; set; } = 1;
     public DateTime TransDate { get; set; } = DateTime.Now;
+    // A deleted patient keeps its row and Patient ID so the gap in the running serial stays explained.
+    // A global query filter hides these rows; the deleted-ID list reads them with IgnoreQueryFilters.
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
+    [StringLength(100)] public string? DeletedBy { get; set; }
+    [StringLength(300)] public string? DeleteReason { get; set; }
+}
+
+/// <summary>A running number that only moves forward, so a number once issued is never handed out again.</summary>
+public sealed class NumberCounter
+{
+    [Required, StringLength(50)] public string Name { get; set; } = string.Empty;
+    public long LastValue { get; set; }
 }
 
 public sealed class DoctorAppointment

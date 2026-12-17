@@ -40,16 +40,7 @@ public static class WalkInPatientRegistration
 
         // Shares the same lock and numbering format as Patient Registration.
         if (db.Database.IsSqlServer()) await SqlServerConcurrency.AcquireTransactionLockAsync(db, "HPM:PatientID", ct);
-        var prefix = $"P{DateTime.Today:yyMMdd}";
-        var last = await db.Registrations.Where(x => x.PatientID.StartsWith(prefix))
-            .OrderByDescending(x => x.PatientID).Select(x => x.PatientID).FirstOrDefaultAsync(ct);
-        var localLast = db.Registrations.Local.Where(x => x.PatientID.StartsWith(prefix))
-            .OrderByDescending(x => x.PatientID).Select(x => x.PatientID).FirstOrDefault();
-        if (string.CompareOrdinal(localLast, last) > 0) last = localLast;
-        var sequence = 1;
-        if (last is { Length: 11 } && int.TryParse(last[7..], out var previous)) sequence = previous + 1;
-        if (sequence > 9999) throw new InvalidOperationException("Patient number capacity has been reached for today.");
-        var patientId = $"{prefix}{sequence:0000}";
+        var patientId = await PatientIdGenerator.NextAsync(db, ct);
         db.Registrations.Add(new Registration
         {
             PatientID = patientId, Name = name, Contact = contact, Sex = sex,

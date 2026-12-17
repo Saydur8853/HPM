@@ -25,6 +25,8 @@ public partial class BulkUploadWidget
     [Parameter] public EventCallback OnImported { get; set; }
     [Parameter] public bool ShowFullPageGuide { get; set; }
     [Parameter] public bool ShowExport { get; set; } = true;
+    /// <summary>For the "patient" type: the patient list filter the export follows.</summary>
+    [Parameter] public PatientListFilter? PatientFilter { get; set; }
 
     private const long MaxFileBytes = MedicineCatalogueFiles.MaxFileBytes;
     private const int MaxRows = MedicineCatalogueFiles.MaxRows;
@@ -130,7 +132,14 @@ public partial class BulkUploadWidget
             "ECG, Echo, EEG, ETT, Endoscopy & functional investigations. Category must already exist in Diagnostic Investigation Master. Key: InvestigationName + Category.",
             "ইসিজি, ইকো, ইইজি, ইটিটি ও এন্ডোস্কোপি ইনভেস্টিগেশন। Category আগে থেকেই Diagnostic Investigation Master-এ থাকতে হবে।",
             DiagnosticColumns("ECG 12 Lead", "ECG")),
+        new("patient", "Patient", "রোগী", "🧑", null,
+            "Patient information as CSV. Blank PatientID = new patient with the next running ID; an existing PatientID updates that patient, and a blank cell keeps the current value.",
+            "রোগীর তথ্য CSV ফাইলে। PatientID ফাঁকা = নতুন রোগী (পরের running ID পাবে); বিদ্যমান PatientID দিলে সেই রোগীর তথ্য update হবে, ফাঁকা ঘর আগের মান রেখে দেবে।",
+            PatientCsv.Columns.Select(c => new ColumnDef(c.Name, c.Required, c.Hint, c.Example)).ToArray()),
     ];
+
+    private bool IsCsvType => selected?.Key == "patient";
+    private string FileExt => IsCsvType ? ".csv" : ".xlsx";
 
     private static ColumnDef[] DiagnosticColumns(string exampleTest, string exampleCategory) =>
     [
@@ -150,7 +159,9 @@ public partial class BulkUploadWidget
     protected override async Task OnInitializedAsync()
     {
         I18n.OnLanguageChanged += HandleLanguageChanged;
-        enabledModules = await Licenses.EnabledModulesAsync();
+        // Only a type tied to a licensed module needs the license; patients are always available.
+        var requested = UploadTypes.FirstOrDefault(t => string.Equals(t.Key, TypeKey, StringComparison.OrdinalIgnoreCase));
+        if (requested?.Module is not null || requested is null) enabledModules = await Licenses.EnabledModulesAsync();
     }
 
     protected override async Task OnParametersSetAsync()
@@ -180,7 +191,12 @@ public partial class BulkUploadWidget
         inputKey++;
     }
 
-    private void OpenModal(ActiveModalKind kind) => activeModal = kind;
+    private async Task OpenModalAsync(ActiveModalKind kind)
+    {
+        activeModal = kind;
+        // The patient filter changes while the widget stays open, so count again for the export modal.
+        if (kind == ActiveModalKind.Export && selected?.Key == "patient") await LoadLookupHintAsync();
+    }
 
     private void CloseModal()
     {
@@ -218,6 +234,18 @@ public partial class BulkUploadWidget
         dependentInfos = [];
         currentRecordCount = 0;
         if (selected is null) return;
+        if (selected.Key == "patient")
+        {
+            // No lookup tables; the record count is only needed by the export modal, so it is read when that opens.
+            lookupHint = L("PatientID ফাঁকা = নতুন রোগী, বিদ্যমান PatientID = update (ফাঁকা ঘর আগের মান রাখে)। Sex: Male / Female / Other। তারিখ: yyyy-mm-dd। DateOfBirth না থাকলে Age (35, 35Y, 6M, 12D) দিন।",
+                "Blank PatientID = new patient; an existing PatientID = update (blank cells keep the current value). Sex: Male / Female / Other. Dates: yyyy-mm-dd. Without DateOfBirth, give Age (35, 35Y, 6M, 12D).");
+            if (activeModal == ActiveModalKind.Export)
+            {
+                await using var pdb = await DbFactory.CreateDbContextAsync();
+                currentRecordCount = await PatientDocumentService.Filter(pdb.Registrations.AsNoTracking(), PatientFilter).CountAsync();
+            }
+            return;
+        }
         await using var db = await DbFactory.CreateDbContextAsync();
         switch (selected.Key)
         {
@@ -288,6 +316,11 @@ public partial class BulkUploadWidget
         try
         {
             await SetProgressAsync(20, templateOnly ? L("নির্ভরশীল টেবিল লোড হচ্ছে...", "Loading dependent tables...") : L("ডেটাবেস থেকে রেকর্ড আনা হচ্ছে...", "Loading records..."));
+            if (IsCsvType)
+            {
+                await DownloadCsvAsync(templateOnly);
+                return;
+            }
             var headers = selected.Columns.Select(c => c.Name).ToList();
         var dataRows = new List<IReadOnlyList<string>>();
         var lookupSheets = new List<XlsxWorkbookBuilder.SheetSpec>();
@@ -582,6 +615,18 @@ public partial class BulkUploadWidget
         }
     }
 
+    private async Task DownloadCsvAsync(bool templateOnly)
+    {
+        byte[] csv;
+        await using (var db = await DbFactory.CreateDbContextAsync())
+            csv = templateOnly ? PatientCsv.BuildTemplate() : await PatientCsv.BuildExportAsync(db, PatientFilter);
+        await SetProgressAsync(100, L("ডাউনলোড প্রস্তুত", "Download ready"));
+        var name = templateOnly ? $"{selected!.Key}-template.csv" : $"{selected!.Key}-export-{DateTime.Today:yyyyMMdd}.csv";
+        await JS.InvokeVoidAsync("hpm.downloadFile", name, "text/csv;charset=utf-8", Convert.ToBase64String(csv));
+        await Task.Delay(250);
+        activeModal = ActiveModalKind.None;
+    }
+
     // ─────────────────────────── File parsing ───────────────────────────
 
     private async Task OnFileSelectedAsync(InputFileChangeEventArgs e)
@@ -639,7 +684,11 @@ public partial class BulkUploadWidget
             {
                 var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 for (var c = 0; c < header.Length && c < cells.Length; c++)
-                    if (!string.IsNullOrEmpty(header[c])) values[header[c]] = cells[c]?.Trim() ?? string.Empty;
+                    if (!string.IsNullOrEmpty(header[c]))
+                    {
+                        var cell = cells[c]?.Trim() ?? string.Empty;
+                        values[header[c]] = IsCsvType ? PatientCsv.ReadCell(cell) : cell;
+                    }
                 return new ImportRow(i + 2, values);
             }).ToList();
 
@@ -741,6 +790,7 @@ public partial class BulkUploadWidget
             case "pathology": await ProcessDiagnosticAsync(db, commit, DiagnosticTestRouting.Pathology); break;
             case "imaging": await ProcessDiagnosticAsync(db, commit, DiagnosticTestRouting.Imaging); break;
             case "procedure": await ProcessDiagnosticAsync(db, commit, DiagnosticTestRouting.Procedure); break;
+            case "patient": await ProcessPatientsAsync(db, commit); break;
         }
         if (commit)
         {
@@ -1174,6 +1224,153 @@ public partial class BulkUploadWidget
                 existingParam.SortOrder = sortOrder;
             }
         }
+    }
+
+    private static readonly (string Column, int Max)[] PatientTextColumns =
+    [
+        ("Weight", 20), ("Email", 50), ("Occupation", 50), ("FatherName", 100), ("MotherName", 100), ("CareOf", 50),
+        ("PresentVillage", 200), ("PresentPO", 100), ("PresentPS", 100), ("PresentDistrict", 50),
+        ("PermanentVillage", 200), ("PermanentPO", 100), ("PermanentPS", 100), ("PermanentDistrict", 50),
+    ];
+
+    private async Task ProcessPatientsAsync(HpmDbContext db, bool commit)
+    {
+        var today = DateTime.Today;
+        // Patients named in the file, deleted ones included so a deleted ID is reported rather than called unknown.
+        var ids = rows.Select(r => r.Get("PatientID").ToUpperInvariant()).Where(x => x.Length > 0).Distinct().ToList();
+        var existing = new Dictionary<string, Registration>(StringComparer.OrdinalIgnoreCase);
+        foreach (var chunk in ids.Chunk(500))
+            foreach (var p in await db.Registrations.IgnoreQueryFilters().AsNoTracking()
+                         .Where(x => EF.Constant(chunk).Contains(x.PatientID)).SelectWithoutPhoto().ToListAsync())
+                existing[p.PatientID] = p;
+        // Same name and contact as a registered patient: probably the same person, so warn on a new row.
+        var contacts = rows.Where(r => r.Get("PatientID").Length == 0).Select(r => PatientCsv.NormalizeContact(r.Get("Contact")))
+            .Where(x => x.Length > 0).Distinct().ToList();
+        var byContact = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var chunk in contacts.Chunk(500))
+            foreach (var p in await db.Registrations.AsNoTracking().Where(x => x.Contact != null && EF.Constant(chunk).Contains(x.Contact))
+                         .Select(x => new { x.PatientID, x.Name, x.Contact }).ToListAsync())
+                byContact.TryAdd($"{p.Name.Trim()}|{p.Contact!.Trim()}", p.PatientID);
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var toWrite = new List<(ImportRow Row, Registration? Existing)>();
+        foreach (var r in rows)
+        {
+            var id = r.Get("PatientID").ToUpperInvariant();
+            var name = r.Required("Name", 100);
+            r.Label = id.Length > 0 ? $"{id} — {name}" : name;
+            var sexText = r.Get("Sex");
+            if (sexText.Length == 0) r.Error("Sex is required");
+            else if (PatientCsv.NormalizeSex(sexText) is null) r.Error(L($"Sex '{sexText}' সঠিক নয় — Male, Female বা Other দিন", $"Sex '{sexText}' is not valid — use Male, Female or Other"));
+            var dob = r.Date("DateOfBirth");
+            if (dob > today) r.Error(L("DateOfBirth ভবিষ্যতের তারিখ হতে পারে না", "DateOfBirth cannot be in the future"));
+            if (dob is null && r.Optional("Age") is { } age)
+            {
+                PatientCsv.BirthDateFromAge(age, today, out var ageError);
+                if (ageError is not null) r.Error(ageError);
+            }
+            var registered = r.Date("RegisteredOn");
+            if (registered > today) r.Error(L("RegisteredOn ভবিষ্যতের তারিখ হতে পারে না", "RegisteredOn cannot be in the future"));
+            r.MaxLen("Contact", 50);
+            if (r.Optional("BloodGroup") is { } bg && PatientCsv.NormalizeBloodGroup(bg) is null)
+                r.Error(L($"BloodGroup '{bg}' সঠিক নয়", $"BloodGroup '{bg}' is not valid") + " (" + string.Join(", ", PatientCsv.BloodGroups) + ")");
+            foreach (var (column, max) in PatientTextColumns) r.MaxLen(column, max);
+
+            Registration? patient = null;
+            if (id.Length > 0)
+            {
+                if (!existing.TryGetValue(id, out patient))
+                    r.Error(L($"PatientID {id} পাওয়া যায়নি — নতুন রোগীর জন্য ফাঁকা রাখুন", $"PatientID {id} not found — leave it blank for a new patient"));
+                else if (patient.IsDeleted)
+                    r.Error(L($"PatientID {id} মুছে ফেলা হয়েছে — update করা যাবে না", $"PatientID {id} was deleted and cannot be updated"));
+            }
+            else if (name.Length > 0 && PatientCsv.NormalizeContact(r.Get("Contact")) is { Length: > 0 } contact
+                     && byContact.TryGetValue($"{name}|{contact}", out var sameId))
+            {
+                r.Messages.Add(L($"একই নাম ও মোবাইলে রোগী আছে: {sameId} — একই ব্যক্তি হলে PatientID দিন", $"Same name and contact as {sameId} — give that PatientID if it is the same person"));
+            }
+
+            // Two rows for one patient clash; new rows only clash on the same name and contact.
+            var contactKey = PatientCsv.NormalizeContact(r.Get("Contact"));
+            var key = id.Length > 0 ? "ID|" + id : contactKey.Length > 0 ? $"NEW|{name}|{contactKey}" : "ROW|" + r.RowNo;
+            if (!ResolveExisting(r, patient is not null, seen, key)) continue;
+            if (patient is not null)
+            {
+                // Preview applies to the untracked copy, which is never saved; commit attaches it first.
+                if (commit) db.Registrations.Attach(patient);
+                if (!ApplyPatient(r, patient, today))
+                {
+                    r.Status = RowStatus.Skip;
+                    r.Messages.Add(L("কোনো পরিবর্তন নেই", "No changes"));
+                    continue;
+                }
+            }
+            toWrite.Add((r, patient));
+        }
+        if (!commit) return;
+
+        var newRows = toWrite.Where(x => x.Existing is null).ToList();
+        if (newRows.Count == 0) return;
+        var user = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        var userId = int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var uid) ? uid : 1;
+        if (db.Database.IsRelational()) await SqlServerConcurrency.AcquireTransactionLockAsync(db, PatientIdGenerator.LockName);
+        foreach (var (r, _) in newRows)
+        {
+            var patient = new Registration
+            {
+                PatientID = await PatientIdGenerator.NextAsync(db),
+                EnteredBy = userId,
+                TransDate = r.Date("RegisteredOn") is { } on && on.Date < today ? on.Date.AddHours(12) : DateTime.Now
+            };
+            if (patient.PatientID.Length > 11)
+                throw new InvalidOperationException("Patient number capacity has been reached for the current format.");
+            ApplyPatient(r, patient, today);
+            db.Registrations.Add(patient);
+            r.Label = $"{patient.PatientID} — {patient.Name}";
+        }
+    }
+
+    /// <summary>Copies the row onto the patient; a blank optional cell keeps the current value. Returns whether anything changed.</summary>
+    private static bool ApplyPatient(ImportRow r, Registration p, DateTime today)
+    {
+        var changed = false;
+        void Set<T>(T current, T next, Action<T> assign)
+        {
+            if (EqualityComparer<T>.Default.Equals(current, next)) return;
+            assign(next);
+            changed = true;
+        }
+        string? Text(string column, string? current) => r.Optional(column) ?? current;
+
+        Set(p.Name, r.Get("Name"), v => p.Name = v);
+        Set(p.Sex, PatientCsv.NormalizeSex(r.Get("Sex")) ?? p.Sex, v => p.Sex = v);
+        var dob = r.Date("DateOfBirth");
+        if (dob is null && r.Optional("Age") is { } age)
+        {
+            // An age only fills a missing birth date or one that no longer matches the typed age.
+            var fromAge = PatientCsv.BirthDateFromAge(age, today, out _);
+            var currentAge = p.DateOfBirth is { } b ? PatientBirthDate.FormatCompactAge(b, today) : null;
+            PatientBirthDate.TryParseAge(age, out var n, out var unit);
+            if (fromAge is not null && currentAge != $"{n}{unit}") dob = fromAge;
+        }
+        if (dob is not null) Set(p.DateOfBirth?.Date, dob.Value.Date, v => p.DateOfBirth = v);
+        Set(p.Contact, r.Optional("Contact") is { } c ? PatientCsv.NormalizeContact(c) : p.Contact, v => p.Contact = v);
+        Set(p.BloodGroup, PatientCsv.NormalizeBloodGroup(r.Get("BloodGroup")) ?? p.BloodGroup, v => p.BloodGroup = v);
+        Set(p.Weight, Text("Weight", p.Weight), v => p.Weight = v);
+        Set(p.Email, Text("Email", p.Email), v => p.Email = v);
+        Set(p.Occupation, Text("Occupation", p.Occupation), v => p.Occupation = v);
+        Set(p.FatherName, Text("FatherName", p.FatherName), v => p.FatherName = v);
+        Set(p.MotherName, Text("MotherName", p.MotherName), v => p.MotherName = v);
+        Set(p.CareOf, Text("CareOf", p.CareOf), v => p.CareOf = v);
+        Set(p.PresentVillage, Text("PresentVillage", p.PresentVillage), v => p.PresentVillage = v);
+        Set(p.PresentPO, Text("PresentPO", p.PresentPO), v => p.PresentPO = v);
+        Set(p.PresentPS, Text("PresentPS", p.PresentPS), v => p.PresentPS = v);
+        Set(p.PresentDistrict, Text("PresentDistrict", p.PresentDistrict), v => p.PresentDistrict = v);
+        Set(p.PermanentVillage, Text("PermanentVillage", p.PermanentVillage), v => p.PermanentVillage = v);
+        Set(p.PermanentPO, Text("PermanentPO", p.PermanentPO), v => p.PermanentPO = v);
+        Set(p.PermanentPS, Text("PermanentPS", p.PermanentPS), v => p.PermanentPS = v);
+        Set(p.PermanentDistrict, Text("PermanentDistrict", p.PermanentDistrict), v => p.PermanentDistrict = v);
+        return changed;
     }
 
     // ─────────────────────────── Types ───────────────────────────

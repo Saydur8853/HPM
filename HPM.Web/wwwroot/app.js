@@ -673,12 +673,15 @@ window.hpm = {
         this._printWhenReady(printWindow, cleanup);
     },
 
-    _printWhenReady: function (printWindow, cleanup) {
+    _printWhenReady: function (printWindow, cleanup, beforePrint) {
         printWindow.onafterprint = cleanup;
         let printed = false;
         const triggerPrint = () => {
             if (printed) return;
             printed = true;
+            if (beforePrint) {
+                try { beforePrint(); } catch (e) { console.warn('Print layout step failed:', e); }
+            }
             window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
                 printWindow.focus();
                 printWindow.print();
@@ -713,6 +716,42 @@ window.hpm = {
             clearTimeout(fallbackTimer);
             triggerPrint();
         });
+    },
+
+    // A5 diagnostic bill: shrink a long bill (not below 85%) so it stays on one page. A bill too long even then
+    // starts its second page with the bill number and patient name, so a loose page can still be matched.
+    _fitA5Bill: function (printWindow) {
+        const doc = printWindow.document;
+        const sheet = doc.querySelector('.a5-memo-sheet');
+        if (!sheet) return;
+        // The bill is a print-only block; show it on this frame's screen too so it can be measured.
+        doc.head.insertAdjacentHTML('beforeend', '<style>@media screen { .print-document { display: block !important; } }</style>');
+        const mm = 96 / 25.4;
+        const pageHeight = (210 - 10 - 8 - 4) * mm - 6; // A5 less the @page margins, body padding and a little slack
+        const height = sheet.getBoundingClientRect().height;
+        if (height <= pageHeight) return;
+        const minScale = 0.85;
+        if (height * minScale <= pageHeight) {
+            sheet.style.zoom = String(Math.floor(pageHeight / height * 1000) / 1000);
+            return;
+        }
+        const top = sheet.getBoundingClientRect().top;
+        const below = (el) => el.getBoundingClientRect().bottom - top > pageHeight;
+        const billNo = doc.querySelector('.a5-bill-no-date strong')?.textContent?.trim() || '';
+        const name = doc.querySelector('.a5-patient-name')?.textContent?.trim() || '';
+        const label = `<span>Bill No. : <strong>${this._escapeHtml(billNo)}</strong> &bull; ${this._escapeHtml(name)}</span><span>(continued)</span>`;
+        for (const child of [...sheet.children]) {
+            if (!below(child)) continue;
+            const rows = child.matches('table') && child.tBodies[0] ? [...child.tBodies[0].rows] : [];
+            const row = rows.find(below);
+            if (row && row !== rows[0]) {
+                const cols = child.tHead?.rows[0]?.cells.length || 1;
+                row.insertAdjacentHTML('beforebegin', `<tr class="a5-continued-row"><td colspan="${cols}"><div class="a5-continued">${label}</div></td></tr>`);
+            } else {
+                child.insertAdjacentHTML('beforebegin', `<div class="a5-continued">${label}</div>`);
+            }
+            return;
+        }
     },
 
     _fitLabA4Pages: function (source) {
@@ -1335,6 +1374,9 @@ window.hpm = {
             .replace(/'/g, '&#39;');
     },
 
+    // Developer name and contact stay off every printout, like PrintDeveloperFooter (ShowOnPrints). Set true to bring them back.
+    showDeveloperFooterOnPrints: false,
+
     getDeveloperFooterHtml: function (isThermal) {
         const footerEl = document.getElementById('hpm-global-dev-footer');
         const company = footerEl?.dataset?.devCompany?.trim() || 'AsoftPro';
@@ -1455,10 +1497,18 @@ window.hpm = {
         const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || elementId === 'ticket-thermal-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt, .thermal-sheet'))));
         const isA5 = !isTubeLabel && ((source && (source.classList.contains('a5-memo-sheet') || source.classList.contains('print-a5-sheet'))) || (elementId === 'diagnostic-print' && source && !source.classList.contains('print-a4-sheet')));
         const isLabReport = elementId === 'lab-report-print' || elementId === 'lab-machine-copy-print';
+        const fitsA5Bill = isA5 && elementId === 'diagnostic-print';
+        if (fitsA5Bill) {
+            // Lay the bill out at its printed width (off screen) so its height can be measured before printing.
+            frame.style.right = 'auto';
+            frame.style.left = '-10000px';
+            frame.style.width = '148mm';
+            frame.style.height = '210mm';
+        }
         const isPadReport = !!source.querySelector('.delta-pad-mode');
         const padFooterGapCm = isPadReport ? Math.min(5, Math.max(0,
             parseFloat(getComputedStyle(source.querySelector('.delta-pad-mode')).getPropertyValue('--lab-pad-footer-gap')) || 0)) : 0;
-        const needsDevFooter = !isTubeLabel && !source.hasAttribute('data-hide-developer-footer')
+        const needsDevFooter = this.showDeveloperFooterOnPrints && !isTubeLabel && !source.hasAttribute('data-hide-developer-footer')
             && !source.querySelector('.print-dev-brand-footer');
         const devFooterHtml = needsDevFooter ? this.getDeveloperFooterHtml(isThermal) : '';
         const appCssHref = document.querySelector('link[rel="stylesheet"][href*="app.css"]')?.href || '/app.css';
@@ -1666,7 +1716,7 @@ window.hpm = {
                 }
             } catch (e) {}
         };
-        this._printWhenReady(printWindow, cleanup);
+        this._printWhenReady(printWindow, cleanup, fitsA5Bill ? () => this._fitA5Bill(printWindow) : null);
     },
 
     downloadFile: function (fileName, contentType, base64Data) {

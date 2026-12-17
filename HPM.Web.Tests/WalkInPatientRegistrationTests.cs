@@ -12,16 +12,17 @@ public sealed class WalkInPatientRegistrationTests
         .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning)).Options);
 
     [Fact]
-    public async Task Walk_in_gets_a_standard_patient_id_and_bill_and_registration_save_together()
+    public async Task Walk_in_gets_the_next_running_patient_id_and_bill_and_registration_save_together()
     {
         await using var db = Database();
-        var prefix = $"P{DateTime.Today:yyMMdd}";
-        db.Registrations.Add(new() { PatientID = prefix + "0003", Name = "Earlier patient", Sex = "Female" });
+        // An old date-format patient, and a deleted patient who still holds running number 1.
+        db.Registrations.Add(new() { PatientID = "P2612170003", Name = "Earlier patient", Sex = "Female" });
+        db.Registrations.Add(new() { PatientID = PatientIdGenerator.Format(1), Name = "Deleted patient", Sex = "Female", IsDeleted = true });
         await db.SaveChangesAsync();
         var bill = new CashMemoDInvestigation { PatientName = " Walk-in Patient ", Contact = "01700000000", Sex = "Male", Age = "30 Y", ModuleID = 2 };
         await WalkInPatientRegistration.EnsureAsync(db, bill, 7);
-        Assert.Equal(prefix + "0004", bill.PatientID);
-        Assert.Equal(1, await db.Registrations.CountAsync()); // No independent save inside the helper.
+        Assert.Equal("P0000000002", bill.PatientID); // number 1 is never given out again
+        Assert.Equal(1, await db.Registrations.CountAsync()); // No independent save inside the helper; deleted rows are hidden.
         await WalkInPatientRegistration.EnsureAsync(db, bill, 7); // Same unsaved bill must not allocate again.
         db.EmergencyMemos.Add(bill);
         await db.SaveChangesAsync();

@@ -87,6 +87,7 @@ builder.Services.AddScoped<I18nService>();
 builder.Services.AddScoped<PatientSelectionState>();
 builder.Services.AddScoped<PublicAppointmentBooking>();
 builder.Services.AddScoped<PatientDocumentService>();
+builder.Services.AddScoped<SampleCollectorLog>();
 builder.Services.AddSingleton(sp => new LabPrintPreferences(Path.Combine(
     sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", "lab-print-preferences.json")));
 builder.Services.AddSingleton(sp => new LabSpecimenPreferences(Path.Combine(

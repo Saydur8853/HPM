@@ -1,0 +1,235 @@
+@inject SampleCollectorLog Log
+@inject ILogger<SampleCollectorHistoryModal> Logger
+@implements IDisposable
+
+<div class="sch-backdrop" @onclick="CloseAsync">
+    <section class="sch-modal" role="dialog" aria-modal="true" aria-labelledby="sch-title" @onclick:stopPropagation @onkeydown="HandleKeyAsync">
+        <header class="sch-header">
+            <div class="sch-title">
+                <h2 id="sch-title">@I18n.T("Collection History")</h2>
+                <p>@I18n.T("Who collected or received which sample tubes. Latest first.")</p>
+            </div>
+            <div class="sch-switch" role="group" aria-label="@I18n.T("Step")">
+                <button type="button" aria-pressed="@(step == SampleCollectorLog.Collected ? "true" : "false")" @onclick="() => SetStepAsync(SampleCollectorLog.Collected)">@I18n.T("Collected")</button>
+                <button type="button" aria-pressed="@(step == SampleCollectorLog.Received ? "true" : "false")" @onclick="() => SetStepAsync(SampleCollectorLog.Received)">@I18n.T("Received")</button>
+            </div>
+            <button type="button" class="sch-close" aria-label="@I18n.T("Close")" @onclick="CloseAsync">×</button>
+        </header>
+
+        <div class="sch-toolbar">
+            <div class="sch-switch" role="group" aria-label="@I18n.T("Date")">
+                @foreach (var range in Ranges)
+                {
+                    <button type="button" aria-pressed="@(ActiveRange == range ? "true" : "false")" @onclick="() => SetRangeAsync(range)">@I18n.T(RangeLabel(range))</button>
+                }
+            </div>
+            <label>@I18n.T("From")<input type="date" @bind="from" @bind:after="ReloadAllAsync" /></label>
+            <label>@I18n.T("To")<input type="date" @bind="to" @bind:after="ReloadAllAsync" /></label>
+            <label class="sch-search"><span class="sch-sr-only">@I18n.T("Search")</span><input type="search" placeholder="@I18n.T("Sample ID / Bill / PID / Name")" @bind="search" @bind:event="oninput" @bind:after="SearchChangedAsync" /></label>
+        </div>
+
+        @if (error is not null) { <p class="sch-error" role="alert">@I18n.T(error)</p> }
+
+        <div class="sch-body">
+            <nav class="sch-users" aria-label="@I18n.T("Users")">
+                <button type="button" class="sch-user @(selectedUser is null && !selectedNoUser ? "on" : "")" @onclick="() => SelectUserAsync(null, false)">
+                    <span>@I18n.T("All users")</span><b>@counts.Sum(x => x.Count)</b>
+                </button>
+                @foreach (var c in counts)
+                {
+                    var row = c;
+                    var on = row.UserId is null ? selectedNoUser : selectedUser == row.UserId;
+                    <button type="button" class="sch-user @(on ? "on" : "")" @onclick="() => SelectUserAsync(row.UserId, row.UserId is null)">
+                        <span>@(row.UserId is null ? I18n.T(row.UserName) : row.UserName)</span><b>@row.Count</b>
+                    </button>
+                }
+                @if (countsLoading) { <p class="sch-muted"><span class="sch-spinner" aria-hidden="true"></span>@I18n.T("Loading...")</p> }
+                else if (counts.Count == 0) { <p class="sch-muted">@I18n.T(step == SampleCollectorLog.Received ? "No samples received in this period." : "No samples collected in this period.")</p> }
+            </nav>
+
+            <div class="sch-list">
+                <div class="sch-list-title">
+                    <strong>@SelectedLabel</strong>
+                    <span>@listTotal @I18n.T("samples")</span>
+                </div>
+                <div class="sch-table-wrap" aria-busy="@(listLoading ? "true" : "false")">
+                    <table class="sch-table">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>@I18n.T("Sample ID")</th>
+                                <th>@I18n.T("Bill No.")</th>
+                                <th>@I18n.T("Patient")</th>
+                                <th>@I18n.T("Specimen")</th>
+                                <th>@I18n.T("Status")</th>
+                                <th>@I18n.T(step == SampleCollectorLog.Received ? "Received at" : "Collected at")</th>
+                                <th>@I18n.T(step == SampleCollectorLog.Received ? "Received by" : "Collected by")</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @for (var i = 0; i < rows.Count; i++)
+                            {
+                                var r = rows[i];
+                                <tr>
+                                    <td class="sch-serial">@((listPage - 1) * listPageSize + i + 1)</td>
+                                    <td class="sch-code">@r.Barcode</td>
+                                    <td>B@(r.MemoId.ToString("D8"))</td>
+                                    <td><span class="sch-name">@(r.PatientName ?? "—")</span><small>@r.PatientId</small></td>
+                                    <td>@r.SpecimenType</td>
+                                    <td><span class="sch-status sch-status-@r.Status.ToLowerInvariant()">@I18n.T(r.Status)</span></td>
+                                    <td class="sch-nowrap">@r.At.ToString("dd-MMM-yy hh:mm tt", System.Globalization.CultureInfo.InvariantCulture)</td>
+                                    <td>@(r.UserId is null ? I18n.T(r.UserName) : r.UserName)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                    @if (listLoading && rows.Count == 0) { <p class="sch-muted sch-center"><span class="sch-spinner" aria-hidden="true"></span>@I18n.T("Loading...")</p> }
+                    else if (!listLoading && rows.Count == 0) { <p class="sch-muted sch-center">@I18n.T("No samples found.")</p> }
+                </div>
+                <PhxPager Page="listPage" PageChanged="GoToPageAsync" PageSize="listPageSize" PageSizeChanged="SetPageSize" Total="listTotal" PageSizes="pageSizes" />
+            </div>
+        </div>
+
+    </section>
+</div>
+
+@code {
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private static readonly int[] pageSizes = [20, 50, 100];
+    private string step = SampleCollectorLog.Collected;
+    private DateTime? from = DateTime.Today, to = DateTime.Today;
+    private string search = "";
+    private int? selectedUser;
+    private bool selectedNoUser;
+    private List<SampleCollectorCount> counts = [];
+    private List<SampleCollectorRow> rows = [];
+    private int listPage = 1, listPageSize = 20, listTotal;
+    private bool countsLoading, listLoading;
+    private string? error;
+    private int countsVersion, listVersion;
+    private readonly CancellationTokenSource cancellation = new();
+    private CancellationTokenSource? searchDelay;
+
+    // Quick date ranges; any other From/To pair is a custom range and lights none of them.
+    private enum DateRange { Today, Yesterday, Last7Days, ThisMonth }
+    private static readonly DateRange[] Ranges = [DateRange.Today, DateRange.Yesterday, DateRange.Last7Days, DateRange.ThisMonth];
+    private static string RangeLabel(DateRange range) => range switch
+    {
+        DateRange.Yesterday => "Yesterday",
+        DateRange.Last7Days => "Last 7 Days",
+        DateRange.ThisMonth => "This Month",
+        _ => "Today"
+    };
+    private static (DateTime From, DateTime To) RangeDates(DateRange range, DateTime today) => range switch
+    {
+        DateRange.Yesterday => (today.AddDays(-1), today.AddDays(-1)),
+        DateRange.Last7Days => (today.AddDays(-6), today),
+        DateRange.ThisMonth => (new DateTime(today.Year, today.Month, 1), today),
+        _ => (today, today)
+    };
+    private DateRange? ActiveRange
+    {
+        get
+        {
+            var (a, b) = Range();
+            foreach (var range in Ranges)
+                if (RangeDates(range, DateTime.Today) == (a, b)) return range;
+            return null;
+        }
+    }
+    private string SelectedLabel => selectedNoUser ? I18n.T("Not recorded")
+        : selectedUser is int id ? counts.FirstOrDefault(x => x.UserId == id)?.UserName ?? I18n.T("User")
+        : I18n.T("All users");
+
+    protected override Task OnInitializedAsync() => ReloadAllAsync();
+
+    private (DateTime From, DateTime To) Range()
+    {
+        var a = (from ?? DateTime.Today).Date;
+        var b = (to ?? DateTime.Today).Date;
+        return a <= b ? (a, b) : (b, a);
+    }
+
+    private async Task ReloadAllAsync()
+    {
+        listPage = 1;
+        await Task.WhenAll(LoadCountsAsync(), LoadListAsync());
+    }
+
+    private Task SetStepAsync(string value)
+    {
+        if (step == value) return Task.CompletedTask;
+        step = value; selectedUser = null; selectedNoUser = false;
+        return ReloadAllAsync();
+    }
+
+    private Task SetRangeAsync(DateRange range)
+    {
+        (var a, var b) = RangeDates(range, DateTime.Today);
+        from = a; to = b;
+        return ReloadAllAsync();
+    }
+
+    private Task SelectUserAsync(int? userId, bool noUser)
+    {
+        selectedUser = userId; selectedNoUser = noUser; listPage = 1;
+        return LoadListAsync();
+    }
+
+    private Task GoToPageAsync(int page) { listPage = page; return LoadListAsync(); }
+    private void SetPageSize(int size) => listPageSize = size; // PhxPager follows this with PageChanged(1).
+
+    private async Task SearchChangedAsync()
+    {
+        searchDelay?.Cancel(); searchDelay?.Dispose();
+        searchDelay = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+        try { await Task.Delay(300, searchDelay.Token); }
+        catch (OperationCanceledException) { return; }
+        listPage = 1;
+        await LoadListAsync();
+    }
+
+    private async Task LoadCountsAsync()
+    {
+        var version = ++countsVersion;
+        countsLoading = true;
+        try
+        {
+            var (a, b) = Range();
+            var result = await Log.CountsAsync(step, a, b, cancellation.Token);
+            if (version == countsVersion) { counts = result; error = null; }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception ex) { Logger.LogError(ex, "Unable to load sample collector counts"); if (version == countsVersion) error = "Collection history could not be loaded. Please try again."; }
+        finally { if (version == countsVersion) countsLoading = false; }
+    }
+
+    private async Task LoadListAsync()
+    {
+        var version = ++listVersion;
+        listLoading = true;
+        try
+        {
+            var (a, b) = Range();
+            var (result, total) = await Log.PageAsync(step, a, b, selectedUser, selectedNoUser, search, listPage, listPageSize, cancellation.Token);
+            if (version == listVersion)
+            {
+                rows = result; listTotal = total; error = null;
+                listPage = Math.Clamp(listPage, 1, Math.Max(1, (int)Math.Ceiling(total / (double)listPageSize)));
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception ex) { Logger.LogError(ex, "Unable to load sample collection history"); if (version == listVersion) error = "Collection history could not be loaded. Please try again."; }
+        finally { if (version == listVersion) listLoading = false; }
+    }
+
+    private Task HandleKeyAsync(KeyboardEventArgs e) => e.Key == "Escape" ? CloseAsync() : Task.CompletedTask;
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    public void Dispose()
+    {
+        searchDelay?.Cancel(); searchDelay?.Dispose();
+        cancellation.Cancel(); cancellation.Dispose();
+    }
+}
