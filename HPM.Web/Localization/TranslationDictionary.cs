@@ -1367,7 +1367,7 @@ namespace HPM.Web.Localization
             ["No samples received in this period."] = "এই সময়ে কোনো নমুনা গ্রহণ হয়নি।", ["Loading..."] = "লোড হচ্ছে...",
             ["Sample ID / Bill / PID / Name"] = "নমুনা আইডি / বিল / পিআইডি / নাম",
             ["Collection history could not be loaded. Please try again."] = "সংগ্রহের ইতিহাস লোড করা যায়নি। আবার চেষ্টা করুন।",
-            ["All Time"] = "সব সময়", ["Last 7 Days"] = "গত ৭ দিন", ["This Month"] = "এই মাস",
+            ["All Time"] = "সব সময়", ["Last 7 Days"] = "গত ৭ দিন", ["This Month"] = "এই মাস", ["Yesterday"] = "গতকাল",
             ["Deleted IDs"] = "মুছে ফেলা আইডি", ["Patient list"] = "রোগীর তালিকা", ["Deleted on"] = "মোছার সময়", ["Deleted by"] = "মুছেছেন",
             ["Reason"] = "কারণ", ["No deleted patients found."] = "কোনো মুছে ফেলা রোগী নেই।",
             ["Documents"] = "ডকুমেন্ট", ["All patients"] = "সব রোগী", ["Loading patients..."] = "রোগীর তালিকা লোড হচ্ছে...",
