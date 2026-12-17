@@ -680,6 +680,7 @@ else if (showCollectionModal && modalBill != null)
     var modalIsPaid = !modalIsIpd && modalDue <= 0;
     var activeModalChoices = modalReplacesTubeId != null ? modalReplacesChoices : modalUnallocatedChoices;
     var selectedModalCount = activeModalChoices.Count(x => x.Selected);
+    var modalAutoPlan = modalReplacesTubeId == null ? BuildModalAutoPlan() : null;
 
     <div class="diag-modal-backdrop" @onclick="CloseCollectionModal" style="z-index: 2050;">
         <div class="sample-collection-modal-dialog" @onclick:stopPropagation="true">
@@ -720,12 +721,48 @@ else if (showCollectionModal && modalBill != null)
                     @RenderModalTubesCard()
                 }
 
+                @if (modalAutoPlan is { Tubes.Count: > 0 })
+                {
+                    <section class="sample-modal-card sample-auto-tubes">
+                        <div class="sample-modal-card-head">
+                            <div>
+                                <h4>@(I18n.IsBangla ? "অটো টিউব" : "Auto tubes")</h4>
+                                <small>@(I18n.IsBangla ? "প্রতিটা টেস্টে সেট করা টিউব অনুযায়ী এক ক্লিকে সব টিউব তৈরি হবে, তারপর লেবেল প্রিন্ট।" : "One click creates every tube from each test's set tube, then prints the labels.")</small>
+                            </div>
+                        </div>
+                        <ul class="sample-auto-tube-list">
+                            @foreach (var plannedTube in modalAutoPlan.Tubes)
+                            {
+                                <li>
+                                    <span class="sample-auto-tube-type">@plannedTube.SpecimenType</span>
+                                    <span class="sample-auto-tube-body">
+                                        <span class="sample-auto-tube-name">@plannedTube.MaterialName@(plannedTube.Occurrence > 1 ? $" · {I18n.T("Sample")} {plannedTube.Occurrence}" : "")</span>
+                                        <span class="sample-auto-tube-tests">@string.Join(", ", plannedTube.Orders.Select(o => o.Name))</span>
+                                    </span>
+                                </li>
+                            }
+                        </ul>
+                        @if (modalAutoPlan.Manual.Count > 0)
+                        {
+                            <div class="sample-auto-tube-manual">
+                                @(I18n.IsBangla ? "এগুলোর টিউব সেট নেই, নিচে হাতে বানান" : "No tube set for these, create them below"):
+                                <strong>@string.Join(", ", modalAutoPlan.Manual.Select(o => o.Name).Distinct())</strong>
+                            </div>
+                        }
+                        <div class="sample-modal-create-actions">
+                            <button type="button" class="btn btn-primary tickets-btn" disabled="@modalBusy" @onclick="AutoCreateTubesInModalAsync">
+                                @(I18n.IsBangla ? $"{modalAutoPlan.Tubes.Count}টি টিউব তৈরি ও লেবেল প্রিন্ট" : $"Create {modalAutoPlan.Tubes.Count} tube{(modalAutoPlan.Tubes.Count == 1 ? "" : "s")} & print labels")
+                            </button>
+                        </div>
+                    </section>
+                }
+
                 @if (activeModalChoices.Count > 0)
                 {
                     <section class="sample-modal-card">
                         <div class="sample-modal-card-head">
                             <div>
-                                <h4>@(modalReplacesTubeId != null ? $"{I18n.T("Recollect")} ({(modalTubes.FirstOrDefault(x => x.ID == modalReplacesTubeId)?.Barcode ?? "")})" : I18n.T("Create tube"))</h4>
+                                <h4>@(modalReplacesTubeId != null ? $"{I18n.T("Recollect")} ({(modalTubes.FirstOrDefault(x => x.ID == modalReplacesTubeId)?.Barcode ?? "")})" : modalAutoPlan is { Tubes.Count: > 0 } ? (I18n.IsBangla ? "হাতে টিউব তৈরি" : "Create tube by hand") : I18n.T("Create tube"))</h4>
                                 <small>@I18n.T("Select tests and sample type, then create the tube. Collect it in the next step.")</small>
                             </div>
                             @if (modalReplacesTubeId != null)
@@ -1123,7 +1160,10 @@ else if (showCollectionModal && modalBill != null)
         return string.Join(" | ", parts);
     }
 
-    private async Task OpenBulkLabelModalAsync(CollectionItem item)
+    private Task OpenBulkLabelModalAsync(CollectionItem item) => OpenBulkLabelModalAsync(item.MemoID);
+
+    // select: the tubes to tick (all when null), e.g. only the tubes just created.
+    private async Task OpenBulkLabelModalAsync(long memoId, IReadOnlySet<long>? select = null)
     {
         showBulkLabelModal = true;
         bulkLabelBusy = true;
@@ -1134,12 +1174,12 @@ else if (showCollectionModal && modalBill != null)
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
-            bulkLabelBill = await db.EmergencyMemos.AsNoTracking().SingleOrDefaultAsync(x => x.ID == item.MemoID && x.ModuleID == 2);
+            bulkLabelBill = await db.EmergencyMemos.AsNoTracking().SingleOrDefaultAsync(x => x.ID == memoId && x.ModuleID == 2);
             if (bulkLabelBill == null) throw new InvalidOperationException(I18n.T("Bill not found."));
             var tubes = await db.LabSpecimens.AsNoTracking().Include(x => x.Tests)
-                .Where(x => x.MemoID == item.MemoID && x.Status != "Rejected" && x.Status != "Replaced")
+                .Where(x => x.MemoID == memoId && x.Status != "Rejected" && x.Status != "Replaced")
                 .OrderBy(x => x.ID).ToListAsync();
-            bulkLabelChoices = tubes.Select(x => new BulkTubeLabelChoice { Tube = x, Selected = true }).ToList();
+            bulkLabelChoices = tubes.Select(x => new BulkTubeLabelChoice { Tube = x, Selected = select?.Contains(x.ID) ?? true }).ToList();
             if (bulkLabelChoices.Count == 0)
             {
                 bulkLabelMessage = I18n.T("This bill has no printable tube labels.");
@@ -1325,6 +1365,14 @@ else if (showCollectionModal && modalBill != null)
                 }
             }
 
+            // With auto tubes on offer, the by-hand card ticks only the tests that have no tube set.
+            var autoPlan = BuildModalAutoPlan();
+            if (autoPlan.Tubes.Count > 0)
+            {
+                var manual = autoPlan.Manual.Select(o => (o.ItemID, o.Occurrence)).ToHashSet();
+                foreach (var c in modalUnallocatedChoices) c.Selected = manual.Contains((c.ItemID, c.Occurrence));
+            }
+
             if (recollectTubeId is { } repId)
             {
                 var source = modalTubes.SingleOrDefault(x => x.ID == repId);
@@ -1464,6 +1512,75 @@ else if (showCollectionModal && modalBill != null)
         {
             modalBusy = false;
         }
+    }
+
+    private LabAutoTubePlan.Plan BuildModalAutoPlan() => LabAutoTubePlan.Build(
+        modalUnallocatedChoices.Select(x => new LabAutoTubePlan.Order(x.ItemID, x.ServiceID, x.Occurrence, x.Name)),
+        id => cachedServices.GetValueOrDefault(id)?.AutoMaterialID,
+        id => cachedServices.GetValueOrDefault(id)?.Name);
+
+    // One tube per auto material (and per sample number), then the label sheet opens with the new tubes ticked.
+    private async Task AutoCreateTubesInModalAsync()
+    {
+        if (modalBusy || modalBill == null || modalReplacesTubeId != null) return;
+        var plan = BuildModalAutoPlan();
+        if (plan.Tubes.Count == 0) return;
+        var billId = modalBill.ID;
+        var created = new List<long>();
+        string? error = null;
+        modalBusy = true;
+        modalMessage = "";
+        modalMessageIsError = false;
+        try
+        {
+            var user = await GetCurrentUserIdAsync();
+            foreach (var planned in plan.Tubes)
+                created.Add(await Specimens.CreateAsync(billId, planned.SpecimenType,
+                    planned.Orders.Select(o => new LabOrderSelection(o.ItemID, o.Occurrence)).ToList(), user));
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { error = ex.Message; }
+        catch { error = I18n.T("Could not create tube. Refresh and try again."); }
+        finally { modalBusy = false; }
+
+        modalSpecimenType = "";
+        await ReloadModalAsync(billId);
+        await LoadAsync();
+        var codes = string.Join(", ", modalTubes.Where(x => created.Contains(x.ID)).OrderBy(x => x.ID).Select(x => x.Barcode));
+        var made = I18n.IsBangla ? $"{created.Count}টি টিউব তৈরি হয়েছে: {codes}" : $"{created.Count} tube{(created.Count == 1 ? "" : "s")} created: {codes}";
+        modalMessage = error == null ? made : created.Count > 0 ? $"{made}. {error}" : error;
+        modalMessageIsError = error != null;
+        if (created.Count > 0) await OpenBulkLabelModalAsync(billId, created.ToHashSet());
+    }
+
+    private async Task CollectAllPendingInModalAsync()
+    {
+        if (modalBusy || modalBill == null) return;
+        var pending = modalTubes.Where(x => x.Status == "Pending").OrderBy(x => x.ID).ToList();
+        if (pending.Count == 0) return;
+        var billId = modalBill.ID;
+        var done = new List<string>();
+        string? error = null;
+        modalBusy = true;
+        modalMessage = "";
+        modalMessageIsError = false;
+        try
+        {
+            var user = await GetCurrentUserIdAsync();
+            foreach (var tube in pending)
+            {
+                await Specimens.TransitionAsync(tube.ID, "Collect", user);
+                done.Add(tube.Barcode);
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { error = ex.Message; }
+        catch { error = I18n.T("Operation failed. Refresh and try again."); }
+        finally { modalBusy = false; }
+
+        await ReloadModalAsync(billId);
+        await LoadAsync();
+        var collected = $"{I18n.T("Collect")}: {string.Join(", ", done)}";
+        modalMessage = error == null ? collected : done.Count > 0 ? $"{collected}. {error}" : error;
+        modalMessageIsError = error != null;
     }
 
     private async Task TransitionInModalAsync(LabSpecimen tube, string action)
@@ -1609,6 +1726,23 @@ else if (showCollectionModal && modalBill != null)
         <section class="sample-modal-card">
             <div class="sample-modal-card-head">
                 <h4>@I18n.T("Tubes on this bill") (@modalTubes.Count)</h4>
+                @{
+                    var pendingTubes = modalTubes.Count(x => x.Status == "Pending");
+                    var printableTubes = modalTubes.Count(x => x.Status is not ("Rejected" or "Replaced"));
+                }
+                <div class="sample-actions-wrap">
+                    @if (printableTubes > 1)
+                    {
+                        <button type="button" class="btn btn-secondary sample-action-btn" disabled="@modalBusy"
+                                @onclick="() => OpenBulkLabelModalAsync(modalBill!.ID)">@I18n.T("Print all labels") (@printableTubes)</button>
+                    }
+                    @if (pendingTubes > 1)
+                    {
+                        <button type="button" class="btn btn-primary sample-action-btn" disabled="@modalBusy"
+                                title="@(I18n.IsBangla ? "সব Pending টিউব একসাথে Collected করুন" : "Mark every pending tube collected")"
+                                @onclick="CollectAllPendingInModalAsync">@(I18n.IsBangla ? $"সব Collect ({pendingTubes})" : $"Collect all ({pendingTubes})")</button>
+                    }
+                </div>
             </div>
             <div class="sample-modal-tube-list">
                 @foreach (var tube in modalTubes)

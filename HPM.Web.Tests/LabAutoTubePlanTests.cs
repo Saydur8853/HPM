@@ -1,0 +1,51 @@
+using HPM.Web.Services;
+using Xunit;
+
+namespace HPM.Web.Tests;
+
+public class LabAutoTubePlanTests
+{
+    private static readonly Dictionary<int, int?> Material = new() { [1] = 10, [2] = 20, [3] = 20, [4] = 30, [5] = null };
+    private static readonly Dictionary<int, string> Names = new() { [10] = "Tube Purple (EDTA)", [20] = "Tube Red (Serum)", [30] = "Urine Pot" };
+
+    private static LabAutoTubePlan.Plan Plan(params LabAutoTubePlan.Order[] orders) =>
+        LabAutoTubePlan.Build(orders, id => Material.GetValueOrDefault(id), id => Names.GetValueOrDefault(id));
+
+    [Theory]
+    [InlineData("Tube Purple (EDTA)", "EDTA")]
+    [InlineData("Tube Gray (Fluoride)", "Fluoride")]
+    [InlineData("Urine Pot", "Urine")]
+    [InlineData("Stool Container", "Stool")]
+    [InlineData("Tube", "Tube")]
+    public void Specimen_type_comes_from_the_material_name(string material, string expected) =>
+        Assert.Equal(expected, LabAutoTubePlan.SpecimenTypeOf(material));
+
+    [Fact]
+    public void One_tube_per_material_and_tests_without_one_stay_manual()
+    {
+        var plan = Plan(new(100, 1, 1, "CBC"), new(101, 2, 1, "Lipid"), new(102, 3, 1, "TSH"),
+            new(103, 4, 1, "Urine R/M/E"), new(104, 5, 1, "BT, CT"));
+
+        Assert.Equal(["EDTA", "Serum", "Urine"], plan.Tubes.Select(x => x.SpecimenType));
+        Assert.Equal(["Lipid", "TSH"], plan.Tubes[1].Orders.Select(x => x.Name));
+        Assert.Equal("BT, CT", Assert.Single(plan.Manual).Name);
+    }
+
+    [Fact]
+    public void A_test_ordered_twice_gets_a_tube_per_sample()
+    {
+        var plan = Plan(new(100, 2, 1, "Glucose"), new(100, 2, 2, "Glucose"), new(101, 3, 1, "TSH"));
+
+        Assert.Equal(2, plan.Tubes.Count);
+        Assert.Equal([100L, 101L], plan.Tubes[0].Orders.Select(x => x.ItemID));
+        Assert.Equal(2, plan.Tubes[1].Occurrence);
+    }
+
+    [Fact]
+    public void A_missing_material_service_leaves_the_test_manual()
+    {
+        var plan = LabAutoTubePlan.Build([new(100, 1, 1, "CBC")], _ => 99, _ => null);
+        Assert.Empty(plan.Tubes);
+        Assert.Single(plan.Manual);
+    }
+}
