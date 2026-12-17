@@ -233,6 +233,13 @@
                                                     @I18n.T("Recollect")
                                                 </button>
                                             }
+                                            else if (item.Status == "Replaced" && item.TubeID is { } replacedTubeId)
+                                            {
+                                                <button type="button"
+                                                        class="btn btn-secondary sample-action-btn sample-reject-btn"
+                                                        title="@(I18n.IsBangla ? "এই বদলে-ফেলা টিউবটি তালিকা থেকে মুছুন" : "Delete this replaced tube from the list")"
+                                                        @onclick="() => OpenDeleteReplacedAsync(item, replacedTubeId)">@(I18n.IsBangla ? "মুছুন" : "Delete")</button>
+                                            }
                                             <a class="btn btn-secondary sample-action-btn"
                                                href="@item.DetailsUrl"
                                                @onclick:preventDefault="true"
@@ -893,6 +900,7 @@ else if (showCollectionModal && modalBill != null)
     private Dictionary<int, string> modalContainerDefaults = [];
     private long? modalReplacesTubeId;
     private long? modalRejectTubeId;
+    private long? modalDeleteTubeId;
     private long? modalFocusTubeId;
     private LabSpecimen? modalLabelTube;
     private string modalSpecimenType = "";
@@ -1253,6 +1261,7 @@ else if (showCollectionModal && modalBill != null)
         modalMessage = "";
         modalMessageIsError = false;
         modalRejectTubeId = null;
+        modalDeleteTubeId = null;
         modalRejectReason = "";
         modalReplacesTubeId = null;
         modalFocusTubeId = focusTubeId;
@@ -1505,6 +1514,45 @@ else if (showCollectionModal && modalBill != null)
         }
     }
 
+    // Queue row "Delete" on a replaced tube: open the bill's tubes with that tube's confirmation showing.
+    private async Task OpenDeleteReplacedAsync(CollectionItem item, long tubeId)
+    {
+        await OpenCollectionModalAsync(item, focusTubeId: tubeId);
+        modalDeleteTubeId = tubeId;
+    }
+
+    private async Task DeleteReplacedInModalAsync(LabSpecimen tube)
+    {
+        if (modalBusy || modalBill == null) return;
+        modalBusy = true;
+        modalMessage = "";
+        modalMessageIsError = false;
+        try
+        {
+            var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            var barcode = await Specimens.DeleteReplacedAsync(tube.ID, await GetCurrentUserIdAsync(), principal.Identity?.Name ?? "");
+            modalDeleteTubeId = null;
+            if (modalFocusTubeId == tube.ID) modalFocusTubeId = null;
+            await ReloadModalAsync(modalBill.ID, labelTubeId: null);
+            await LoadAsync();
+            modalMessage = I18n.IsBangla ? $"বদলে-ফেলা টিউব {barcode} মুছে ফেলা হয়েছে।" : $"Deleted replaced tube {barcode}.";
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            modalMessage = ex.Message;
+            modalMessageIsError = true;
+        }
+        catch
+        {
+            modalMessage = I18n.T("Operation failed. Refresh and try again.");
+            modalMessageIsError = true;
+        }
+        finally
+        {
+            modalBusy = false;
+        }
+    }
+
     private async Task<int> GetCurrentUserIdAsync()
     {
         var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
@@ -1551,8 +1599,20 @@ else if (showCollectionModal && modalBill != null)
                             {
                                 <button type="button" class="btn btn-secondary sample-action-btn sample-reject-btn" disabled="@modalBusy" @onclick="() => ToggleRejectPrompt(tube.ID)">@I18n.T("Reject")</button>
                             }
+                            else if (tube.Status == "Replaced")
+                            {
+                                <button type="button" class="btn btn-secondary sample-action-btn sample-reject-btn" disabled="@modalBusy" @onclick="() => { modalDeleteTubeId = modalDeleteTubeId == tube.ID ? null : tube.ID; modalRejectTubeId = null; }">@(I18n.IsBangla ? "মুছুন" : "Delete")</button>
+                            }
                         </div>
                     </div>
+                    @if (modalDeleteTubeId == tube.ID)
+                    {
+                        <div class="sample-modal-reject-bar">
+                            <span>@(I18n.IsBangla ? $"বদলে-ফেলা টিউব {tube.Barcode} মুছবেন? নতুন টিউবটি যেমন আছে তেমনই থাকবে।" : $"Delete replaced tube {tube.Barcode}? Its replacement tube stays as it is.")</span>
+                            <button type="button" class="btn sample-action-btn sample-reject-confirm-btn" disabled="@modalBusy" @onclick="() => DeleteReplacedInModalAsync(tube)">@(I18n.IsBangla ? "হ্যাঁ, মুছুন" : "Yes, delete")</button>
+                            <button type="button" class="btn btn-secondary sample-action-btn" disabled="@modalBusy" @onclick="() => modalDeleteTubeId = null">@I18n.T("Cancel")</button>
+                        </div>
+                    }
                     @if (modalRejectTubeId == tube.ID)
                     {
                         <div class="sample-modal-reject-bar">

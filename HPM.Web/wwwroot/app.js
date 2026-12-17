@@ -800,6 +800,7 @@ window.hpm = {
         if (!source) return this._fitLabA4Pages(host);
         host.replaceChildren(...[...source.children].map(node => node.cloneNode(true)));
         const minReadable = 0.8;
+        const compactReadable = 0.75; // tighter rows may go a little smaller before a second page
         const scaleFor = (sheet, scale) => {
             const area = sheet.querySelector('.lab-a4-results');
             const content = area?.querySelector('.lab-a4-results-content');
@@ -826,6 +827,10 @@ window.hpm = {
             const fitMessage = section.querySelector('.lab-a4-fit-message');
             if (fitMessage) fitMessage.hidden = true;
             if (!sheet || bestScale(sheet, minReadable) > 0) continue;
+            // Tighter rows first (less space between lines, letters the same size): a long test such as a CBC stays on one page.
+            sheet.classList.add('lab-a4-compact');
+            if (bestScale(sheet, compactReadable) > 0) continue;
+            sheet.classList.remove('lab-a4-compact');
 
             const body = sheet.querySelector('tbody.delta-repeat-content');
             const content = sheet.querySelector('.lab-a4-results-content');

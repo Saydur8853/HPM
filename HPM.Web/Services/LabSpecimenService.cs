@@ -80,6 +80,40 @@ public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
         return LabTubeCode.Dated(today, serial);
     }
 
+    // A replaced tube is only history: the lab may delete it. Its replacement then points to the tube before it.
+    // Kept when results or analyzer data came from it, or when an aliquot was made from it. The deletion is written to the audit log.
+    public Task<string> DeleteReplacedAsync(long id, int user, string userName, CancellationToken ct = default) =>
+        ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            var tube = await db.LabSpecimens.Include(x => x.Tests).SingleOrDefaultAsync(x => x.ID == id, ct)
+                ?? throw new InvalidOperationException("This tube no longer exists. Refresh the list.");
+            if (tube.Status != "Replaced") throw new InvalidOperationException("Only a replaced tube can be deleted.");
+            if (await db.LabSpecimens.AnyAsync(x => x.ParentID == id, ct))
+                throw new InvalidOperationException("An aliquot was made from this tube, so it is kept.");
+            if (await db.LabTestResults.AnyAsync(x => x.SpecimenID == id, ct)
+                || await db.LabGatewayIncomingResults.AnyAsync(x => x.SpecimenID == id || x.SampleID == tube.Barcode, ct))
+                throw new InvalidOperationException("Results came from this tube, so it is kept for the record.");
+            foreach (var replacement in await db.LabSpecimens.Where(x => x.ReplacesID == id).ToListAsync(ct))
+                replacement.ReplacesID = tube.ReplacesID;
+            var events = await db.LabSpecimenEvents.Where(x => x.SpecimenID == id).OrderBy(x => x.At).ToListAsync(ct);
+            var rejected = events.LastOrDefault(x => x.Action == "Reject")?.Reason;
+            db.LabSpecimenEvents.RemoveRange(events);
+            db.LabSpecimenTests.RemoveRange(tube.Tests);
+            await db.SaveChangesAsync(ct); // the replacement's link first, then the tube
+            db.LabSpecimens.Remove(tube);
+            var services = tube.Tests.Select(x => x.ServiceID).Distinct().ToList();
+            var names = await db.Services.Where(x => services.Contains(x.ID)).Select(x => x.Name).ToListAsync(ct);
+            db.AuditLogs.Add(new AuditLog
+            {
+                UserID = user, UserName = string.IsNullOrWhiteSpace(userName) ? "user " + user : userName,
+                Action = "Delete replaced tube", EntityName = "LabSpecimen", EntityID = tube.Barcode,
+                ChangedFields = Shorten($"Bill {tube.MemoID}; {tube.SpecimenType}; tests: {string.Join(", ", names)}; rejected: {rejected}"),
+                EventTime = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync(ct);
+            return tube.Barcode;
+        }, IsolationLevel.Serializable, ct);
+
     public Task<bool> TransitionAsync(long id, string action, int user, string reason = "", CancellationToken ct = default) =>
         ResilientTransaction.ExecuteAsync(factory, async db =>
         {
@@ -180,5 +214,6 @@ public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
         return true;
     }
 
+    private static string Shorten(string text) => text.Length <= 300 ? text : text[..297] + "...";
     private static string Clean(string reason) => reason.Trim().Length <= 300 ? reason.Trim() : throw new ArgumentException("Reason must be at most 300 characters.");
 }

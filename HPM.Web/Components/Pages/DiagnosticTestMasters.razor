@@ -331,6 +331,25 @@
                                         <span>@I18n.T("Needs a blood sample (adds the needle to OPD bills)", "রক্তের নমুনা লাগে (OPD বিলে নিডল যোগ হবে)")</span>
                                     </label>
                                 }
+                                @if (editor.ID != 0 && editor.DiagnosticType == DiagnosticTestRouting.Pathology && canEditPrices)
+                                {
+                                    <div class="dtm-material-box">
+                                        <span>@(I18n.IsBangla
+                                            ? "এটা টেস্ট নয় (টিউব, নিডল, কন্টেইনার)? Material করে দিন: বিলে থাকবে, কিন্তু স্যাম্পল কালেকশন বা রেজাল্ট এন্ট্রিতে যাবে না।"
+                                            : "Not a test (tube, needle, container)? Mark it as a material: it stays on bills but never goes to sample collection or result entry.")</span>
+                                        @if (confirmMaterial)
+                                        {
+                                            <div class="dtm-material-actions">
+                                                <button type="button" class="btn btn-primary btn-sm" disabled="@editorBusy" @onclick="MarkAsMaterialAsync">@(I18n.IsBangla ? "হ্যাঁ, Material করুন" : "Yes, mark as material")</button>
+                                                <button type="button" class="btn btn-secondary btn-sm" disabled="@editorBusy" @onclick="() => confirmMaterial = false">@I18n.T("Cancel")</button>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <button type="button" class="btn btn-secondary btn-sm" disabled="@editorBusy" @onclick="() => confirmMaterial = true">@(I18n.IsBangla ? "Material করুন" : "Mark as material")</button>
+                                        }
+                                    </div>
+                                }
                             </section>
 
                             <section class="dte-card" aria-labelledby="dte-discount-title">
@@ -1032,7 +1051,7 @@
     private string message = string.Empty;
     private string messageClass = "success";
     private Service editor = new();
-    private bool editorOpen, editorDirty, editorBusy, focusEditor, focusSearch, canManageStarterCatalog;
+    private bool editorOpen, editorDirty, editorBusy, focusEditor, focusSearch, canManageStarterCatalog, confirmMaterial;
     // Only Administrators may change sale rates and discounts, add or delete investigations.
     // Lab Technicians can edit names, parameters, units, normal ranges and categories.
     private bool canEditPrices;
@@ -1645,9 +1664,55 @@
         _ => DiagnosticTestRouting.Imaging
     };
 
+    // A billed item that is not a test (tube, container): it becomes a material, which bills keep but
+    // sample collection, result entry and bill scan leave out. Its open bills stop waiting for a sample.
+    private async Task MarkAsMaterialAsync()
+    {
+        if (editorBusy || !canEditPrices || editor.ID == 0) return;
+        editorBusy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var entity = await db.Services.FindAsync(editor.ID);
+            if (entity is null) { Fail(I18n.T("This test no longer exists.")); return; }
+            if (await db.LabTestParameters.AnyAsync(x => x.ServiceID == entity.ID)
+                || await db.LabTestResults.AnyAsync(x => x.ServiceID == entity.ID && x.ResultValue != ""))
+            {
+                Fail(I18n.IsBangla ? "এই টেস্টে রিপোর্টের প্যারামিটার বা রেজাল্ট আছে, তাই Material করা যাবে না।"
+                    : "This test has report parameters or results, so it cannot become a material.");
+                return;
+            }
+            entity.DiagnosticType = DiagnosticTestRouting.Material;
+            entity.NeedsBlood = false;
+            var auth = await AuthStateProvider.GetAuthenticationStateAsync();
+            var appUser = await UserManager.GetUserAsync(auth.User);
+            db.AuditLogs.Add(new AuditLog
+            {
+                UserID = appUser?.Id,
+                UserName = appUser?.GetEffectiveName() ?? auth.User.Identity?.Name ?? "system",
+                Action = "MarkAsMaterial",
+                EntityName = "Service",
+                EntityID = entity.ID.ToString(),
+                ChangedFields = $"{entity.Name}: Pathology test -> Material",
+                EventTime = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+            HospitalMasterCacheService.InvalidateGlobalCache();
+            var name = entity.Name;
+            await LoadAsync();
+            ResetEditor(clearMessage: false);
+            Success(I18n.IsBangla ? $"{name} এখন Material: বিলে থাকবে, স্যাম্পল কালেকশনে যাবে না।" : $"{name} is now a material: it stays on bills and no longer waits for a sample.");
+        }
+        finally
+        {
+            editorBusy = false;
+            confirmMaterial = false;
+        }
+    }
+
     private void ResetEditor(bool clearMessage = true)
     {
-        editorOpen = editorDirty = focusEditor = false;
+        editorOpen = editorDirty = focusEditor = confirmMaterial = false;
         var t = GroupToType(activeGroup);
         editor = new Service { DiagnosticType = t, SaleRate = 0, DeliveryHours = null };
         editor.CategoryID = ActiveCategories.FirstOrDefault()?.ID;
