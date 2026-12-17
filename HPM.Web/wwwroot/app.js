@@ -801,6 +801,7 @@ window.hpm = {
         host.replaceChildren(...[...source.children].map(node => node.cloneNode(true)));
         const minReadable = 0.8;
         const compactReadable = 0.75; // tighter rows may go a little smaller before a second page
+        const oneTestReadable = 0.02; // one test (a CBC) never goes to a second page: it gets as small as it must
         const scaleFor = (sheet, scale) => {
             const area = sheet.querySelector('.lab-a4-results');
             const content = area?.querySelector('.lab-a4-results-content');
@@ -829,7 +830,8 @@ window.hpm = {
             if (!sheet || bestScale(sheet, minReadable) > 0) continue;
             // Tighter rows first (less space between lines, letters the same size): a long test such as a CBC stays on one page.
             sheet.classList.add('lab-a4-compact');
-            if (bestScale(sheet, compactReadable) > 0) continue;
+            // A page with one test (a CBC) always stays on one page: its lines get as small as they must.
+            if (bestScale(sheet, section.dataset.oneTest === 'true' ? oneTestReadable : compactReadable) > 0) continue;
             sheet.classList.remove('lab-a4-compact');
 
             const body = sheet.querySelector('tbody.delta-repeat-content');
