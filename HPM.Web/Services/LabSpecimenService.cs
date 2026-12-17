@@ -80,6 +80,30 @@ public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
         return LabTubeCode.Dated(today, serial);
     }
 
+    // Correct a tube's specimen type (EDTA, Serum …). The tube keeps its number and label; the reports of its tests
+    // show the new type. Not for a rejected or replaced tube, nor once a report of its tests is published.
+    public Task<bool> ChangeTypeAsync(long id, string type, int user, CancellationToken ct = default) =>
+        ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            var newType = (type ?? "").Trim();
+            if (newType.Length is 0 or > 100) throw new ArgumentException("Enter the specimen type (up to 100 characters).");
+            var tube = await db.LabSpecimens.Include(x => x.Tests).SingleOrDefaultAsync(x => x.ID == id, ct)
+                ?? throw new InvalidOperationException("This tube no longer exists. Refresh the list.");
+            if (tube.Status is "Rejected" or "Replaced") throw new InvalidOperationException("A rejected or replaced tube cannot be changed.");
+            var oldType = tube.SpecimenType;
+            if (string.Equals(oldType, newType, StringComparison.Ordinal)) return false;
+            var services = tube.Tests.Select(x => x.ServiceID).Distinct().ToArray();
+            if (await db.LabTestResults.AnyAsync(x => x.MemoID == tube.MemoID && services.Contains(x.ServiceID) && x.IsVerified, ct))
+                throw new InvalidOperationException("A report of this tube is published. Unlock it in result entry before changing the specimen.");
+            tube.SpecimenType = newType;
+            // The result entry window and the report read the type from the test's collection record too.
+            foreach (var tracking in await db.LabSampleCollections.Where(x => x.MemoID == tube.MemoID && services.Contains(x.ServiceID)).ToListAsync(ct))
+                tracking.SpecimenType = newType;
+            db.LabSpecimenEvents.Add(new() { SpecimenID = id, Action = "Type changed", UserID = user, Reason = Shorten($"{oldType} -> {newType}") });
+            await db.SaveChangesAsync(ct);
+            return true;
+        }, IsolationLevel.Serializable, ct);
+
     // A replaced tube is only history: the lab may delete it. Its replacement then points to the tube before it.
     // Kept when results or analyzer data came from it, or when an aliquot was made from it. The deletion is written to the audit log.
     public Task<string> DeleteReplacedAsync(long id, int user, string userName, CancellationToken ct = default) =>
