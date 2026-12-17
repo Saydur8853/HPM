@@ -29,7 +29,9 @@ public sealed class AddPatientRunningIdAndSoftDelete : Migration
             constraints: table => table.PrimaryKey("PK_Number_Counter", x => x.Name));
 
         // The generator also skips any number some older record already uses, so starting at zero is safe.
-        migrationBuilder.InsertData(table: "Number_Counter", columns: ["Name", "Last_Value"], values: new object[] { "PatientID", 0L });
+        // Column types are given because this hand-written migration has no target model to read them from.
+        migrationBuilder.InsertData(table: "Number_Counter", columns: ["Name", "Last_Value"], columnTypes: ["nvarchar(50)", "bigint"],
+            values: new object[] { "PatientID", 0L });
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)
