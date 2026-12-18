@@ -237,6 +237,38 @@ public class PostgresTests
         finally { stop.Cancel(); try { await server; } catch (OperationCanceledException) { } }
     }
 
+    // The analyzer's PC restarted: its old connection is still open on the gateway (never closed), and it connects again.
+    // The new connection must be taken and its result saved, not left waiting behind the dead one.
+    [PostgresFact] public async Task AnalyzerThatReconnectsIsReceivedWhileTheOldConnectionIsStillOpen()
+    {
+        await using var cluster = await TestCluster.StartAsync();
+        var store = new GatewayStore(cluster.Config); await store.InitializeAsync();
+        using var stop = new CancellationTokenSource();
+        var server = ReceiverService.RunListenerAsync(cluster.Config, store, stop.Token);
+        try
+        {
+            using var stale = new TcpClient(); await stale.ConnectAsync(IPAddress.Loopback, cluster.Config.DevicePort);
+            await Task.Delay(300);
+            using var client = new TcpClient(); await client.ConnectAsync(IPAddress.Loopback, cluster.Config.DevicePort);
+            await using var stream = client.GetStream();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await SendAndAck(stream, new byte[] { 5 }, deadline.Token);
+            await SendAndAck(stream, new byte[] { 2 }, deadline.Token);
+            foreach (var chunk in Encoding.ASCII.GetBytes(Message).Chunk(7)) await stream.WriteAsync(chunk, deadline.Token);
+            await SendAndAck(stream, new byte[] { 3 }, deadline.Token);
+            await SendAndAck(stream, new byte[] { 4 }, deadline.Token);
+            Assert.Equal(1L, (await store.QueryAsync("SELECT count(*) FROM results")).Rows[0][0]);
+            // The old connection was closed by the gateway.
+            var buffer = new byte[1];
+            Assert.Equal(0, await stale.GetStream().ReadAsync(buffer, deadline.Token));
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await server; } catch (OperationCanceledException) { }
+        }
+    }
+
     private static async Task SendAndAck(NetworkStream stream, byte[] bytes, CancellationToken ct)
     {
         await stream.WriteAsync(bytes, ct); var response = new byte[1];

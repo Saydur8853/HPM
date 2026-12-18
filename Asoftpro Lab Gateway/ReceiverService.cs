@@ -93,89 +93,172 @@ public sealed class ReceiverService : ServiceBase
                 await Task.Delay(TimeSpan.FromSeconds(5), heartbeatStop.Token);
             }
         }, heartbeatStop.Token);
+        Connection? active = null;
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                state.Set("Listening", "Waiting for the configured device PC.", false);
-                await store.StatusAsync(state.Status, state.Detail, false, ct);
-                using var client = await listener.AcceptTcpClientAsync(ct);
+                if (active == null || active.Task.IsCompleted)
+                {
+                    state.Set("Listening", "Waiting for the configured device PC.", false);
+                    await store.StatusAsync(state.Status, state.Detail, false, ct);
+                }
+                // Keep accepting while a connection is open: an analyzer that reconnects (its PC or the network
+                // restarted and the old connection died without notice) is taken at once, instead of waiting
+                // behind the dead connection, where its results were lost.
+                var client = await listener.AcceptTcpClientAsync(ct);
                 var remote = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
                 if (!remote.Equals(IPAddress.Parse(settings.DeviceAddress)))
                 {
                     GatewayDiagnostics.Write("Warning", deviceId, "Connection", "PEER_REJECTED", "Connection rejected: unexpected analyzer IP.",
                         $"Received {remote}; configured {settings.DeviceAddress}.", "Correct Device PC IP in this device's Connection settings; do not enter the Gateway PC IP there.");
                     // An unrelated peer must not be presented as a connected analyzer.
+                    client.Dispose();
                     continue;
                 }
-                client.NoDelay = true;
-                state.Set("TCP connected", "Expected PC connected; waiting for a complete result message.", true);
-                await store.StatusAsync(state.Status, state.Detail, true, ct);
-                GatewayDiagnostics.Write("Info", deviceId, "Connection", "TCP_CONNECTED", "Analyzer TCP connection accepted.",
-                    $"Peer {remote}; port {settings.Port}.", "TCP connected alone does not mean a result was sent. Check automatic upload or resend one completed sample.");
-                var receivedBytes = 0L;
-                var receivedMessage = false;
-                try
+                if (active != null)
                 {
-                    await using var stream = client.GetStream();
-                    var session = new AstmSession(deviceId == "BC760" || settings.FrameMode == "StandardChecksum", async (message, token) =>
-                    {
-                        if (deviceId == "BC760") message = new System.Text.UTF8Encoding(false, true).GetString(System.Text.Encoding.Latin1.GetBytes(message));
-                        await store.SaveMessageAsync(message, token);
-                        receivedMessage = true;
-                        state.Set("Connected", "ASTM message stored. Review received results and raw-message status.", true);
-                    }, async (b, token) => await stream.WriteAsync(new byte[] { b }, token), store.StageFrameAsync, mindrayChecksum: deviceId == "BC760",
-                        reportFault: detail => ProtocolFault(deviceId, detail));
-                    var chemistry = deviceId == "BS240" ? new Bs240Session(async (message, token) =>
-                    {
-                        await store.SaveMessageAsync(message, token); receivedMessage = true;
-                        state.Set("Connected", "BS-240 message stored. Review results and raw-message status.", true);
-                    }, async (bytes, token) => await stream.WriteAsync(bytes, token), store.StageFrameAsync,
-                        detail => ProtocolFault(deviceId, detail)) : null;
-                    var buffer = new byte[8192];
-                    while (!ct.IsCancellationRequested)
-                    {
-                        using var readDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        if (chemistry?.InTransmission ?? session.InTransmission) readDeadline.CancelAfter(TimeSpan.FromSeconds(30));
-                        var count = await stream.ReadAsync(buffer, readDeadline.Token);
-                        if (count == 0) break;
-                        receivedBytes += count;
-                        state.Set("Receiving", "Processing result transmission.", true);
-                        if (chemistry != null) await chemistry.FeedAsync(buffer.AsMemory(0, count), ct);
-                        else await session.FeedAsync(buffer.AsMemory(0, count), ct);
-                        if (!(chemistry?.InTransmission ?? session.InTransmission))
-                            state.Set(receivedMessage ? "Connected" : "TCP connected", receivedMessage
-                                ? "Transmission finished. Waiting for the next result."
-                                : "Expected PC connected; waiting for a complete result message.", true);
-                    }
+                    if (!active.Task.IsCompleted)
+                        GatewayDiagnostics.Write("Info", deviceId, "Connection", "CONNECTION_REPLACED", "Analyzer reconnected; the previous connection was closed.",
+                            $"Peer {remote}; port {settings.Port}.", "Nothing to do. Results sent on the new connection are received normally.");
+                    await active.CloseAsync();
                 }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    state.Set("Protocol timeout", "Incomplete transmission discarded; analyzer must resend.", false);
-                    GatewayDiagnostics.Write("Error", deviceId, "Protocol", "TRANSMISSION_TIMEOUT", state.Detail,
-                        $"Received {receivedBytes} bytes.", "Check protocol/framing settings and resend the completed sample. Partial results were not published.");
-                }
-                catch (Exception e) when (e is IOException or SocketException or InvalidDataException or Npgsql.NpgsqlException or System.Text.DecoderFallbackException)
-                {
-                    state.Set("Error", SafeError.Describe(e), false);
-                    GatewayDiagnostics.Error(deviceId, "Receiver", "TRANSMISSION_FAILED", e, "Check protocol, checksum/framing and PostgreSQL. Review Messages before resending the sample.");
-                }
-                finally
-                {
-                    if (!ct.IsCancellationRequested && !receivedMessage)
-                        GatewayDiagnostics.Write("Warning", deviceId, "Connection", receivedBytes == 0 ? "NO_DATA" : "INCOMPLETE_MESSAGE",
-                            receivedBytes == 0 ? "Analyzer disconnected without sending result data." : "Analyzer disconnected without a complete saved message.",
-                            $"Received {receivedBytes} bytes; framing {settings.FrameMode}.",
-                            "Check the analyzer's automatic upload, completed sample selection and protocol/checksum settings; resend one sample.");
-                    await store.StatusAsync("Disconnected", state.Detail, false, ct);
-                }
+                active = new Connection(client, CancellationTokenSource.CreateLinkedTokenSource(ct));
+                active.Task = HandleClientAsync(active, remote, settings, store, deviceId, state, ct);
             }
         }
         finally
         {
+            if (active != null) await active.CloseAsync();
             listener.Stop(); heartbeatStop.Cancel();
             try { await heartbeat; } catch (OperationCanceledException) { }
             try { await store.StatusAsync("Stopped", "Receiver service stopped.", false, CancellationToken.None); } catch { }
+        }
+    }
+
+    private static async Task HandleClientAsync(Connection connection, IPAddress remote, DeviceConnection settings, GatewayStore store,
+        string deviceId, ReceiverState state, CancellationToken ct)
+    {
+        await Task.Yield();
+        using var client = connection.Client;
+        client.NoDelay = true;
+        EnableKeepAlive(client.Client);
+        var receivedBytes = 0L;
+        var receivedMessage = false;
+        var midTransmission = false;
+        try
+        {
+            state.Set("TCP connected", "Expected PC connected; waiting for a complete result message.", true);
+            await store.StatusAsync(state.Status, state.Detail, true, ct);
+            GatewayDiagnostics.Write("Info", deviceId, "Connection", "TCP_CONNECTED", "Analyzer TCP connection accepted.",
+                $"Peer {remote}; port {settings.Port}.", "TCP connected alone does not mean a result was sent. Check automatic upload or resend one completed sample.");
+            await using var stream = client.GetStream();
+            var session = new AstmSession(deviceId == "BC760" || settings.FrameMode == "StandardChecksum", async (message, token) =>
+            {
+                if (deviceId == "BC760") message = new System.Text.UTF8Encoding(false, true).GetString(System.Text.Encoding.Latin1.GetBytes(message));
+                await store.SaveMessageAsync(message, token);
+                receivedMessage = true;
+                state.Set("Connected", "ASTM message stored. Review received results and raw-message status.", true);
+            }, async (b, token) => await stream.WriteAsync(new byte[] { b }, token), store.StageFrameAsync, mindrayChecksum: deviceId == "BC760",
+                reportFault: detail => ProtocolFault(deviceId, detail));
+            var chemistry = deviceId == "BS240" ? new Bs240Session(async (message, token) =>
+            {
+                await store.SaveMessageAsync(message, token); receivedMessage = true;
+                state.Set("Connected", "BS-240 message stored. Review results and raw-message status.", true);
+            }, async (bytes, token) => await stream.WriteAsync(bytes, token), store.StageFrameAsync,
+                detail => ProtocolFault(deviceId, detail)) : null;
+            var buffer = new byte[8192];
+            while (!ct.IsCancellationRequested)
+            {
+                using var readDeadline = CancellationTokenSource.CreateLinkedTokenSource(connection.Cancel.Token);
+                if (midTransmission) readDeadline.CancelAfter(TimeSpan.FromSeconds(30));
+                var count = await stream.ReadAsync(buffer, readDeadline.Token);
+                if (count == 0) break;
+                receivedBytes += count;
+                state.Set("Receiving", "Processing result transmission.", true);
+                if (chemistry != null) await chemistry.FeedAsync(buffer.AsMemory(0, count), ct);
+                else await session.FeedAsync(buffer.AsMemory(0, count), ct);
+                midTransmission = chemistry?.InTransmission ?? session.InTransmission;
+                if (!midTransmission)
+                    state.Set(receivedMessage ? "Connected" : "TCP connected", receivedMessage
+                        ? "Transmission finished. Waiting for the next result."
+                        : "Expected PC connected; waiting for a complete result message.", true);
+            }
+        }
+        catch (Exception) when (connection.Replaced || ct.IsCancellationRequested)
+        {
+            // Closed on purpose: the analyzer opened a new connection, or the service is stopping.
+        }
+        catch (OperationCanceledException)
+        {
+            state.Set("Protocol timeout", "Incomplete transmission discarded; analyzer must resend.", false);
+            GatewayDiagnostics.Write("Error", deviceId, "Protocol", "TRANSMISSION_TIMEOUT", state.Detail,
+                $"Received {receivedBytes} bytes.", "Check protocol/framing settings and resend the completed sample. Partial results were not published.");
+        }
+        catch (Exception e) when (!midTransmission && e is IOException or SocketException)
+        {
+            // Keep-alive found the analyzer gone between results (its PC or the network restarted); it reconnects by itself.
+            state.Set("Disconnected", "Analyzer connection lost; waiting for it to reconnect.", false);
+            GatewayDiagnostics.Write("Warning", deviceId, "Connection", "CONNECTION_LOST", "Analyzer connection lost between results.",
+                SafeError.Describe(e), "Nothing was being sent. The gateway waits for the analyzer to reconnect; if a result is missing, resend that sample.");
+        }
+        catch (Exception e)
+        {
+            state.Set("Error", SafeError.Describe(e), false);
+            GatewayDiagnostics.Error(deviceId, "Receiver", "TRANSMISSION_FAILED", e, "Check protocol, checksum/framing and PostgreSQL. Review Messages before resending the sample.");
+        }
+        finally
+        {
+            if (!connection.Replaced && !ct.IsCancellationRequested)
+            {
+                if (!receivedMessage)
+                    GatewayDiagnostics.Write("Warning", deviceId, "Connection", receivedBytes == 0 ? "NO_DATA" : "INCOMPLETE_MESSAGE",
+                        receivedBytes == 0 ? "Analyzer disconnected without sending result data." : "Analyzer disconnected without a complete saved message.",
+                        $"Received {receivedBytes} bytes; framing {settings.FrameMode}.",
+                        "Check the analyzer's automatic upload, completed sample selection and protocol/checksum settings; resend one sample.");
+                try
+                {
+                    await store.StatusAsync("Disconnected", state.Detail, false, ct);
+                    state.Set("Listening", "Waiting for the configured device PC.", false);
+                    await store.StatusAsync(state.Status, state.Detail, false, ct);
+                }
+                catch (Exception e) when (e is Npgsql.NpgsqlException or OperationCanceledException)
+                {
+                    GatewayDiagnostics.Error(deviceId, "Database", "HEARTBEAT_FAILED", e, "Check the PostgreSQL service. Logs remain available while the database is offline.");
+                }
+            }
+        }
+    }
+
+    // A dead connection (the analyzer PC or the network restarted) is noticed within about a minute instead of never.
+    private static void EnableKeepAlive(Socket socket)
+    {
+        try
+        {
+            socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 30);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 5);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 4);
+        }
+        catch (SocketException) { } // Older Windows: the reconnect rule above still applies.
+    }
+
+    private sealed class Connection(TcpClient client, CancellationTokenSource cancel)
+    {
+        private volatile bool replaced;
+        public TcpClient Client { get; } = client;
+        public CancellationTokenSource Cancel { get; } = cancel;
+        public Task Task { get; set; } = Task.CompletedTask;
+        public bool Replaced => replaced;
+
+        // Ends this connection on purpose; its handler then logs nothing more and leaves the status to the new one.
+        public async Task CloseAsync()
+        {
+            replaced = true;
+            try { Cancel.Cancel(); } catch (ObjectDisposedException) { }
+            try { Client.Close(); } catch { }
+            try { await Task.WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
+            Cancel.Dispose();
         }
     }
 
