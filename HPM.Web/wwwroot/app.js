@@ -732,7 +732,11 @@ window.hpm = {
         if (height <= pageHeight) return;
         const minScale = 0.85;
         if (height * minScale <= pageHeight) {
-            sheet.style.zoom = String(Math.floor(pageHeight / height * 1000) / 1000);
+            const scale = Math.floor(pageHeight / height * 1000) / 1000;
+            sheet.style.zoom = String(scale);
+            // Zoom shrinks the width too; widen the sheet so the scaled bill still fills the page and both side margins stay equal.
+            sheet.style.setProperty('width', (134 / scale).toFixed(2) + 'mm', 'important');
+            sheet.style.setProperty('max-width', 'none', 'important');
             return;
         }
         const top = sheet.getBoundingClientRect().top;
