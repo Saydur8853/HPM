@@ -127,7 +127,7 @@ public sealed class LabSpecimenRenderingTests
         var services = new ServiceCollection(); services.AddLogging(); services.AddMemoryCache();
         services.AddSingleton<IDbContextFactory<HpmDbContext>>(factory);
         services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
-        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton<LabSpecimenService>(); services.AddSingleton<LabReportReleaseService>();
+        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton<LabSpecimenService>(); services.AddSingleton<LabSpecimenTypeService>(); services.AddSingleton<LabReportReleaseService>();
         services.AddSingleton(new LabSpecimenPreferences(Path.Combine(AppContext.BaseDirectory, "specimen-preview", "fixture-container-defaults.json")));
         services.AddSingleton<AuthenticationStateProvider, Auth>(); services.AddSingleton<IJSRuntime, NoJs>();
         services.AddSingleton<NavigationManager, Nav>(); services.AddSingleton<IComponentActivator, FixtureActivator>();
@@ -224,7 +224,7 @@ public sealed class LabSpecimenRenderingTests
         var services = new ServiceCollection(); services.AddLogging(); services.AddMemoryCache();
         services.AddSingleton<IDbContextFactory<HpmDbContext>>(factory);
         services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
-        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton<LabSpecimenService>();
+        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton<LabSpecimenService>(); services.AddSingleton<LabSpecimenTypeService>();
         services.AddSingleton(new LabTubeLabelPreferences(Path.Combine(AppContext.BaseDirectory, "specimen-preview", "fixture-label-sizes.json")));
         services.AddSingleton<AuthenticationStateProvider, Auth>(); services.AddSingleton<IJSRuntime, NoJs>();
         services.AddSingleton<NavigationManager, Nav>();
@@ -265,7 +265,7 @@ public sealed class LabSpecimenRenderingTests
         var services = new ServiceCollection(); services.AddLogging(); services.AddMemoryCache();
         services.AddSingleton<IDbContextFactory<HpmDbContext>>(factory);
         services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
-        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton<LabSpecimenService>(); services.AddSingleton<LabReportReleaseService>();
+        services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton<LabSpecimenService>(); services.AddSingleton<LabSpecimenTypeService>(); services.AddSingleton<LabReportReleaseService>();
         services.AddSingleton(new LabSpecimenPreferences(Path.Combine(AppContext.BaseDirectory, "specimen-preview", "fixture-container-defaults.json")));
         services.AddSingleton<AuthenticationStateProvider, Auth>(); services.AddSingleton<IJSRuntime, NoJs>();
         services.AddSingleton<NavigationManager, Nav>(); services.AddSingleton<IComponentActivator, FixtureActivator>();

@@ -110,6 +110,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<LabSpecimen> LabSpecimens => Set<LabSpecimen>();
     public DbSet<LabSpecimenTest> LabSpecimenTests => Set<LabSpecimenTest>();
     public DbSet<LabSpecimenEvent> LabSpecimenEvents => Set<LabSpecimenEvent>();
+    public DbSet<LabSpecimenType> LabSpecimenTypes => Set<LabSpecimenType>();
     public DbSet<LabReportSetting> LabReportSettings => Set<LabReportSetting>();
     public DbSet<LabGatewayClient> LabGatewayClients => Set<LabGatewayClient>();
     public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
@@ -973,6 +974,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         service.Property(x => x.NeedsBlood).HasColumnName("Needs_Blood");
         service.Property(x => x.IsAutoNeedle).HasColumnName("Is_Auto_Needle");
         service.Property(x => x.AutoMaterialID).HasColumnName("Auto_Material_ID");
+        service.Property(x => x.SpecimenType).HasColumnName("Specimen_Type").HasMaxLength(100);
+        service.Property(x => x.LabelName).HasColumnName("Label_Name").HasMaxLength(40);
         service.HasIndex(x => new { x.CategoryID, x.Name });
         service.HasIndex(x => new { x.CategoryID, x.Sku }).IsUnique().HasFilter("[SKU] IS NOT NULL AND [SKU] <> ''");
         service.HasIndex(x => new { x.CategoryID, x.GenericID });
@@ -1939,6 +1942,11 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         history.ToTable("Lab_Specimen_Event");
         history.HasIndex(x => new { x.SpecimenID, x.At });
         history.HasOne<LabSpecimen>().WithMany().HasForeignKey(x => x.SpecimenID).OnDelete(DeleteBehavior.Restrict);
+        var specimenType = b.Entity<LabSpecimenType>();
+        specimenType.ToTable("Lab_Specimen_Type");
+        specimenType.Property(x => x.Name).HasMaxLength(100);
+        specimenType.Property(x => x.SortOrder).HasColumnName("Sort_Order");
+        specimenType.HasIndex(x => x.Name).IsUnique();
         var department = b.Entity<LabReportSetting>();
         department.ToTable("Lab_Report_Setting"); department.HasKey(x => x.ServiceID);
         department.Property(x => x.LayoutStatus).HasColumnName("Layout_Status").HasMaxLength(20);

@@ -245,14 +245,24 @@ public sealed class LabSpecimenWorkflowTests
     public void Numeric_tube_ids_require_exact_unique_format(string value, bool valid) => Assert.Equal(valid, LabTubeCode.IsTubeCode(value));
 
     [Fact]
-    public async Task New_tubes_are_numbered_by_day_and_serial()
+    public async Task New_tubes_get_a_running_number_that_is_never_reused()
     {
         var f = await SeedAsync(); var s = new LabSpecimenService(f);
-        var first = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7); var second = await s.CreateAsync(5201, "Serum", [new(12, 1)], 7);
-        var prefix = LabTubeCode.DayPrefix(DateTime.Now);
-        Assert.Equal(prefix + "0001", await CodeAsync(f, first)); Assert.Equal(prefix + "0002", await CodeAsync(f, second));
-        Assert.Equal("2612080001", LabTubeCode.Dated(new DateTime(2026, 12, 8), 1));
-        Assert.Throws<InvalidOperationException>(() => LabTubeCode.Dated(DateTime.Today, LabTubeCode.MaxDailySerial + 1));
+        var first = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        Assert.Equal("1000000001", await CodeAsync(f, first));
+
+        // The last tube is deleted: its number is not given to the next tube, so the gap shows.
+        await using (var db = f.CreateDbContext())
+        {
+            db.LabSpecimenTests.RemoveRange(db.LabSpecimenTests.Where(x => x.SpecimenID == first));
+            db.LabSpecimenEvents.RemoveRange(db.LabSpecimenEvents.Where(x => x.SpecimenID == first));
+            db.LabSpecimens.Remove(await db.LabSpecimens.SingleAsync(x => x.ID == first));
+            await db.SaveChangesAsync();
+        }
+        var second = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        Assert.Equal("1000000002", await CodeAsync(f, second));
+        Assert.True(LabTubeCode.IsTubeCode("1000000002"));
+        Assert.Throws<InvalidOperationException>(() => LabTubeCode.Running(LabTubeCode.MaxRunningSerial + 1));
     }
 
     [Fact]

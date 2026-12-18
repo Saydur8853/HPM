@@ -8,6 +8,8 @@
 @inject NavigationManager NavigationManager
 @inject PatientSelectionState PatientSelection
 @inject ILogger<DiagnosticBilling> Logger
+@inject BillScanService BillScan
+@inject ReportPrintRequests ReportPrints
 @implements IDisposable
 @implements IAsyncDisposable
 @using System.Data.Common
@@ -87,12 +89,20 @@
         </div>
     </div>
 
-    @if (editor.ID > 0)
+    @{ var training = editor.ID > 0 && LabTrainingGuard.IsTraining(editor); var report = billReport?.BillID == editor.ID && editor.ID > 0 ? billReport : null; }
+    @if (training || report is { Ready.Count: > 0 })
     {
-        <div class="d-flex gap-2 flex-wrap mb-2">
-            <a class="btn btn-secondary" href="@($"/diagnostic/specimens?bill={editor.ID}")">Specimen tubes / labels</a>
-            <a class="btn btn-primary" href="@($"/diagnostic/pathology-results?memoId={editor.ID}")">Results / report</a>
-            @if (LabTrainingGuard.IsTraining(editor)) { <strong class="lab-training-warning">@LabTrainingGuard.Warning</strong> }
+        <div class="d-flex gap-2 flex-wrap align-items-center mb-2">
+            @if (report is { Ready.Count: > 0 })
+            {
+                <button type="button" class="btn btn-primary" disabled="@(!ReportReleasable(report))" @onclick="PrintResultsAsync"
+                        title="@(ReportReleasable(report)
+                            ? I18n.T($"Print the published reports: {string.Join(", ", report.Ready.Select(x => x.Name))}", $"পাবলিশ হওয়া রিপোর্ট প্রিন্ট: {string.Join(", ", report.Ready.Select(x => x.Name))}")
+                            : I18n.T($"Due Tk {report.Due:N0}: the report is given after payment.", $"বকেয়া {report.Due:N0} টাকা: টাকা পরিশোধের পর রিপোর্ট দেওয়া হবে।"))">
+                    🖨 @I18n.T("Result print", "রেজাল্ট প্রিন্ট") (@report.Ready.Count@(report.Pending.Count > 0 ? $"/{report.Ready.Count + report.Pending.Count}" : ""))
+                </button>
+            }
+            @if (training) { <strong class="lab-training-warning">@LabTrainingGuard.Warning</strong> }
         </div>
     }
     <!-- Main Full-Width Workspace (Non-scrollable Viewpoint) -->
@@ -1572,6 +1582,13 @@
     private string currentPatientType = "1";
     private bool isIpdMode => currentPatientType == "2";
     private CashMemoDInvestigation editor = new() { TransDate = DateTime.Now, ModuleID = 2, PatientType = "1" };
+    // Published lab reports of the bill being edited: "Result print" shows only when at least one is published.
+    private BillScanInfo? billReport;
+
+    // Paid (or IPD), or the saved bill carries Authorized Release, as in the patient portal.
+    private bool ReportReleasable(BillScanInfo report) => report.Paid || (editor.Remarks?.Contains("[AUTH_RELEASE]") ?? false);
+
+    private Task PrintResultsAsync() => editor.ID > 0 ? ReportPrints.RequestAsync(editor.ID) : Task.CompletedTask;
     private List<CashMemoDInvestigation> recentMemos = [];
     private List<Service> availableServices = [];
     private List<DiagnosticRoomAssignment> roomAssignments = [];
@@ -3913,6 +3930,8 @@
             editor = full;
             autoNeedle.Reset();
             dueReceipts = await DiagnosticDueReceipts.LoadAsync(db, full.ID);
+            try { billReport = await BillScan.LoadAsync(full.ID); }
+            catch (Exception ex) { billReport = null; Logger.LogWarning(ex, "Could not read the report status of bill {BillId}.", full.ID); }
             historicalBillServices = historical;
             if (full.Items.Any(x => x.PackageId.HasValue))
             {

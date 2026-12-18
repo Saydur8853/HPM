@@ -6,6 +6,7 @@
 @inject NavigationManager NavigationManager
 @inject IBarcodeQrService BarcodeQr
 @inject LabSpecimenService Specimens
+@inject LabSpecimenTypeService SpecimenTypes
 @inject LabTubeLabelPreferences TubeLabelPreferences
 @inject IServiceProvider ServiceProvider
 @using CollectionItem = HPM.Web.Services.SampleCollectionQueueItem
@@ -716,6 +717,11 @@ else if (showCollectionModal && modalBill != null)
                     </div>
                 }
 
+                @if (showSpecimenSettings && activeModalChoices.Count == 0)
+                {
+                    <section class="sample-modal-card">@RenderSpecimenSettings()</section>
+                }
+
                 @if (modalFocusTubeId != null && modalReplacesTubeId == null && modalTubes.Count > 0)
                 {
                     @RenderModalTubesCard()
@@ -799,7 +805,13 @@ else if (showCollectionModal && modalBill != null)
                         </div>
 
                         <div class="sample-modal-container-block">
-                            <label class="sample-modal-field-label" for="modal-specimen-type">@I18n.T("Sample Type")</label>
+                            <div class="sample-specimen-label-row">
+                                <label class="sample-modal-field-label" for="modal-specimen-type">@I18n.T("Sample Type")</label>
+                                <button type="button" class="sample-link-btn" disabled="@modalBusy" @onclick="ToggleSpecimenSettings"
+                                        title="@(I18n.IsBangla ? "Specimen তালিকা আর টিউবের specimen সাজান" : "Edit the specimen list and each tube's specimen")">
+                                    @(showSpecimenSettings ? (I18n.IsBangla ? "✕ বন্ধ করুন" : "✕ Close list") : (I18n.IsBangla ? "✎ সাজান" : "✎ Edit list"))
+                                </button>
+                            </div>
                             <div class="sample-modal-container-row">
                                 <input id="modal-specimen-type"
                                        class="classic-input"
@@ -808,7 +820,7 @@ else if (showCollectionModal && modalBill != null)
                                        @bind:event="oninput"
                                        maxlength="100"
                                        disabled="@modalBusy"
-                                       placeholder="@I18n.T("e.g. Serum, EDTA, Urine")" />
+                                       placeholder="@(I18n.IsBangla ? "যেমন Whole Blood, Serum, Urine" : "e.g. Whole Blood, Serum, Urine")" />
                                 <datalist id="sample-modal-containers">
                                     @foreach (var opt in ModalContainerOptions)
                                     {
@@ -816,18 +828,25 @@ else if (showCollectionModal && modalBill != null)
                                     }
                                 </datalist>
                             </div>
-                            <div class="sample-modal-chips">
-                                @foreach (var opt in ModalContainerOptions.Take(8))
-                                {
-                                    var activeChip = string.Equals(modalSpecimenType?.Trim(), opt, StringComparison.OrdinalIgnoreCase);
-                                    <button type="button"
-                                            class="sample-modal-chip @(activeChip ? "active" : "")"
-                                            disabled="@modalBusy"
-                                            @onclick="() => modalSpecimenType = opt">
-                                        @opt
-                                    </button>
-                                }
-                            </div>
+                            @if (showSpecimenSettings)
+                            {
+                                @RenderSpecimenSettings()
+                            }
+                            else
+                            {
+                                <div class="sample-modal-chips">
+                                    @foreach (var opt in SpecimenChips)
+                                    {
+                                        var activeChip = string.Equals(modalSpecimenType?.Trim(), opt, StringComparison.OrdinalIgnoreCase);
+                                        <button type="button"
+                                                class="sample-modal-chip @(activeChip ? "active" : "")"
+                                                disabled="@modalBusy"
+                                                @onclick="() => modalSpecimenType = opt">
+                                            @opt
+                                        </button>
+                                    }
+                                </div>
+                            }
                         </div>
 
                         @if (modalReplacesTubeId != null)
@@ -881,6 +900,9 @@ else if (showCollectionModal && modalBill != null)
             </div>
 
             <div class="sample-modal-footer">
+                <button type="button" class="btn btn-secondary tickets-btn sample-specimen-settings-btn" disabled="@modalBusy" @onclick="ToggleSpecimenSettings">
+                    @(I18n.IsBangla ? "✎ Specimen তালিকা" : "✎ Specimen list")
+                </button>
                 <button type="button" class="btn btn-secondary tickets-btn" @onclick="CloseCollectionModal">@I18n.T("Done")</button>
             </div>
         </div>
@@ -963,10 +985,16 @@ else if (showCollectionModal && modalBill != null)
     private bool LabelSizeValid => labelWidth is >= LabTubeLabelPreferences.MinWidthMm and <= LabTubeLabelPreferences.MaxWidthMm
         && labelHeight is >= LabTubeLabelPreferences.MinHeightMm and <= LabTubeLabelPreferences.MaxHeightMm;
 
-    private static readonly string[] DefaultQuickContainers = ["Serum", "EDTA", "Urine", "Plasma", "Stool"];
-    private IEnumerable<string> ModalContainerOptions => modalContainerDefaults.Values
+    // Quick choices: the lab's specimen list (kept in the DB). The typing suggestions add older names seen on this bill.
+    private List<LabSpecimenType> specimenTypes = [];
+    private bool showSpecimenSettings;
+    private string newSpecimenName = "";
+    private string specimenSettingsMessage = "";
+    private bool specimenSettingsError;
+    private IEnumerable<string> SpecimenChips => specimenTypes.Select(x => x.Name);
+    private IEnumerable<string> ModalContainerOptions => SpecimenChips
+        .Concat(modalContainerDefaults.Values)
         .Concat(modalTubes.Select(x => x.SpecimenType))
-        .Concat(DefaultQuickContainers)
         .Append(modalSpecimenType)
         .Where(x => !string.IsNullOrWhiteSpace(x) && !x.StartsWith("TEST ONLY", StringComparison.OrdinalIgnoreCase))
         .Distinct(StringComparer.OrdinalIgnoreCase);
@@ -1334,6 +1362,7 @@ else if (showCollectionModal && modalBill != null)
                 cachedCategories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(x => x.ID);
                 cachedServices = await db.Services.AsNoTracking().ToDictionaryAsync(x => x.ID);
             }
+            specimenTypes = await SpecimenTypes.ListAsync();
             var prefs = ServiceProvider.GetService<LabSpecimenPreferences>();
             modalContainerDefaults = prefs != null ? await prefs.LoadAsync() : [];
             modalTubes = await db.LabSpecimens.AsNoTracking().Include(x => x.Tests).Where(x => x.MemoID == billId).OrderByDescending(x => x.ID).ToListAsync();
@@ -1415,6 +1444,7 @@ else if (showCollectionModal && modalBill != null)
         modalFocusTubeId = null;
         modalLabelTube = null;
         modalSpecimenType = "";
+        showSpecimenSettings = false;
         modalReason = "";
         modalRejectReason = "";
         modalMessage = "";
@@ -1517,7 +1547,142 @@ else if (showCollectionModal && modalBill != null)
     private LabAutoTubePlan.Plan BuildModalAutoPlan() => LabAutoTubePlan.Build(
         modalUnallocatedChoices.Select(x => new LabAutoTubePlan.Order(x.ItemID, x.ServiceID, x.Occurrence, x.Name)),
         id => cachedServices.GetValueOrDefault(id)?.AutoMaterialID,
-        id => cachedServices.GetValueOrDefault(id)?.Name);
+        id => cachedServices.GetValueOrDefault(id)?.Name,
+        id => cachedServices.GetValueOrDefault(id)?.SpecimenType);
+
+    // Tubes and pots that tests use as their auto material, or that already have a specimen set.
+    private List<Service> TubeMaterials()
+    {
+        var used = cachedServices.Values.Where(x => x.AutoMaterialID.HasValue).Select(x => x.AutoMaterialID!.Value).ToHashSet();
+        return cachedServices.Values
+            .Where(x => x.DiagnosticType == DiagnosticTestRouting.Material && (used.Contains(x.ID) || !string.IsNullOrWhiteSpace(x.SpecimenType)))
+            .OrderBy(x => x.Name).ToList();
+    }
+
+    private void ToggleSpecimenSettings()
+    {
+        showSpecimenSettings = !showSpecimenSettings;
+        newSpecimenName = "";
+        specimenSettingsMessage = "";
+        specimenSettingsError = false;
+    }
+
+    private void SpecimenSettingsResult(string text, bool error)
+    {
+        specimenSettingsMessage = text;
+        specimenSettingsError = error;
+    }
+
+    private async Task AddSpecimenAsync()
+    {
+        if (modalBusy || string.IsNullOrWhiteSpace(newSpecimenName)) return;
+        modalBusy = true;
+        try
+        {
+            var row = await SpecimenTypes.AddAsync(newSpecimenName);
+            specimenTypes = await SpecimenTypes.ListAsync();
+            newSpecimenName = "";
+            SpecimenSettingsResult(I18n.IsBangla ? $"{row.Name} যোগ হয়েছে।" : $"{row.Name} added.", false);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { SpecimenSettingsResult(ex.Message, true); }
+        catch { SpecimenSettingsResult(I18n.T("Operation failed. Refresh and try again."), true); }
+        finally { modalBusy = false; }
+    }
+
+    private async Task HandleNewSpecimenKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await AddSpecimenAsync();
+    }
+
+    private async Task RemoveSpecimenAsync(LabSpecimenType row)
+    {
+        if (modalBusy) return;
+        modalBusy = true;
+        try
+        {
+            await SpecimenTypes.RemoveAsync(row.ID);
+            specimenTypes = await SpecimenTypes.ListAsync();
+            SpecimenSettingsResult(I18n.IsBangla ? $"{row.Name} তালিকা থেকে সরানো হয়েছে। আগের টিউবে কিছু বদলায়নি।" : $"{row.Name} removed from the list. Existing tubes are unchanged.", false);
+        }
+        catch { SpecimenSettingsResult(I18n.T("Operation failed. Refresh and try again."), true); }
+        finally { modalBusy = false; }
+    }
+
+    private async Task SetTubeSpecimenAsync(Service tube, ChangeEventArgs e)
+    {
+        if (modalBusy) return;
+        var value = e.Value?.ToString();
+        modalBusy = true;
+        try
+        {
+            await SpecimenTypes.SetTubeSpecimenAsync(tube.ID, value);
+            tube.SpecimenType = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+            SpecimenSettingsResult($"{tube.Name} → {tube.SpecimenType ?? LabAutoTubePlan.SpecimenTypeOf(tube.Name ?? "")}", false);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { SpecimenSettingsResult(ex.Message, true); }
+        catch { SpecimenSettingsResult(I18n.T("Operation failed. Refresh and try again."), true); }
+        finally { modalBusy = false; }
+    }
+
+    private RenderFragment RenderSpecimenSettings() => __builder =>
+    {
+        var bn = I18n.IsBangla;
+        <div class="sample-specimen-settings">
+            <div class="sample-specimen-settings-head">
+                <strong>@(bn ? "Specimen তালিকা" : "Specimen list")</strong>
+                <small>@(bn ? "রোগীর কাছ থেকে যা নেওয়া হয় (Whole Blood, Serum, Urine …)। ✕ দিয়ে সরান।" : "What is taken from the patient (Whole Blood, Serum, Urine …). ✕ removes one.")</small>
+            </div>
+            <div class="sample-specimen-list">
+                @foreach (var row in specimenTypes)
+                {
+                    <span class="sample-specimen-item">
+                        @row.Name
+                        <button type="button" class="sample-specimen-x" disabled="@modalBusy" title="@(bn ? "সরান" : "Remove")"
+                                aria-label="@($"{(bn ? "সরান" : "Remove")} {row.Name}")" @onclick="() => RemoveSpecimenAsync(row)">✕</button>
+                    </span>
+                }
+                @if (specimenTypes.Count == 0)
+                {
+                    <span class="sample-history-hint">@(bn ? "তালিকা খালি।" : "The list is empty.")</span>
+                }
+            </div>
+            <div class="sample-specimen-add">
+                <input class="classic-input" maxlength="100" @bind="newSpecimenName" @bind:event="oninput" @onkeydown="HandleNewSpecimenKeyDown"
+                       disabled="@modalBusy" placeholder="@(bn ? "নতুন specimen, যেমন CSF" : "New specimen, e.g. CSF")" />
+                <button type="button" class="btn btn-primary sample-action-btn" disabled="@(modalBusy || string.IsNullOrWhiteSpace(newSpecimenName))"
+                        @onclick="AddSpecimenAsync">@(bn ? "+ যোগ করুন" : "+ Add")</button>
+            </div>
+
+            @{ var tubes = TubeMaterials(); }
+            @if (tubes.Count > 0)
+            {
+                <div class="sample-specimen-settings-head">
+                    <strong>@(bn ? "টিউব → specimen" : "Tube → specimen")</strong>
+                    <small>@(bn ? "অটো টিউবে এই specimen বসবে।" : "Auto tubes get this specimen.")</small>
+                </div>
+                <div class="sample-tube-map">
+                    @foreach (var tube in tubes)
+                    {
+                        var current = tube.SpecimenType ?? "";
+                        <label class="sample-tube-map-row">
+                            <span>@tube.Name</span>
+                            <select class="classic-input" disabled="@modalBusy" value="@current" @onchange="e => SetTubeSpecimenAsync(tube, e)">
+                                <option value="">@(bn ? "— নাম থেকে —" : "— from the name —") (@LabAutoTubePlan.SpecimenTypeOf(tube.Name ?? ""))</option>
+                                @foreach (var name in SpecimenChips.Append(current).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
+                                {
+                                    <option value="@name" selected="@string.Equals(name, current, StringComparison.OrdinalIgnoreCase)">@name</option>
+                                }
+                            </select>
+                        </label>
+                    }
+                </div>
+            }
+            @if (!string.IsNullOrWhiteSpace(specimenSettingsMessage))
+            {
+                <div class="sample-modal-alert @(specimenSettingsError ? "danger" : "success")" role="status">@specimenSettingsMessage</div>
+            }
+        </div>
+    };
 
     // One tube per auto material (and per sample number), then the label sheet opens with the new tubes ticked.
     private async Task AutoCreateTubesInModalAsync()
@@ -1791,7 +1956,7 @@ else if (showCollectionModal && modalBill != null)
                     {
                         <div class="sample-modal-reject-bar sample-modal-type-bar">
                             <input class="classic-input" list="sample-modal-type-options" @bind="modalTypeValue" @bind:event="oninput"
-                                   maxlength="100" disabled="@modalBusy" placeholder="@I18n.T("e.g. Serum, EDTA, Urine")" />
+                                   maxlength="100" disabled="@modalBusy" placeholder="@(I18n.IsBangla ? "যেমন Whole Blood, Serum, Urine" : "e.g. Whole Blood, Serum, Urine")" />
                             <datalist id="sample-modal-type-options">
                                 @foreach (var opt in ModalContainerOptions) { <option value="@opt" /> }
                             </datalist>
@@ -1801,7 +1966,7 @@ else if (showCollectionModal && modalBill != null)
                             <button type="button" class="btn btn-secondary sample-action-btn" disabled="@modalBusy" @onclick="() => modalTypeTubeId = null">@I18n.T("Cancel")</button>
                         </div>
                         <div class="sample-modal-chips sample-modal-type-chips">
-                            @foreach (var opt in ModalContainerOptions.Take(8))
+                            @foreach (var opt in SpecimenChips)
                             {
                                 <button type="button" class="sample-modal-chip @(string.Equals(modalTypeValue?.Trim(), opt, StringComparison.OrdinalIgnoreCase) ? "active" : "")"
                                         disabled="@modalBusy" @onclick="() => modalTypeValue = opt">@opt</button>
@@ -1912,7 +2077,7 @@ else if (showCollectionModal && modalBill != null)
     private string TubeTestNames(LabSpecimen tube) => string.Join("\n", tube.Tests
         .OrderBy(t => t.ID)
         .Select(t => cachedServices.TryGetValue(t.ServiceID, out var s) && !string.IsNullOrWhiteSpace(s.Name)
-            ? s.Name + (t.Occurrence > 1 ? $" (#{t.Occurrence})" : "")
+            ? LabTestShortName.For(s.LabelName, s.Name) + (t.Occurrence > 1 ? $" (#{t.Occurrence})" : "")
             : $"Test #{t.ServiceID}"));
 
     private static string TubeTestDensityClass(LabSpecimen tube, string tests) =>

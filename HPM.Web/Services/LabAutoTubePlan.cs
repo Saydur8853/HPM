@@ -12,7 +12,9 @@ public static class LabAutoTubePlan
 
     private static readonly string[] SpecimenWords = ["Urine", "Stool", "Sputum", "Swab", "Semen", "Fluid"];
 
-    public static Plan Build(IEnumerable<Order> orders, Func<int, int?> materialOf, Func<int, string?> materialName)
+    // specimenOf: the specimen set on the tube (Whole Blood …); when it is empty the tube's name decides.
+    public static Plan Build(IEnumerable<Order> orders, Func<int, int?> materialOf, Func<int, string?> materialName,
+        Func<int, string?>? specimenOf = null)
     {
         var tubes = new List<(int Material, string Name, int Occurrence, List<Order> Orders)>();
         var manual = new List<Order>();
@@ -31,12 +33,14 @@ public static class LabAutoTubePlan
         }
         return new Plan(
             tubes.OrderBy(x => x.Occurrence)
-                .Select(x => new Tube(x.Material, x.Name, SpecimenTypeOf(x.Name), x.Occurrence, x.Orders))
+                .Select(x => new Tube(x.Material, x.Name,
+                    specimenOf?.Invoke(x.Material) is { Length: > 0 } set ? set.Trim() : SpecimenTypeOf(x.Name), x.Occurrence, x.Orders))
                 .ToList(),
             manual);
     }
 
-    // "Tube Purple (EDTA)" -> "EDTA"; "Urine Pot" -> "Urine"; any other name is used as it is.
+    // What the patient gives, not the tube's additive: "Tube Purple (EDTA)" -> "Whole Blood", "Tube Red (Serum)" -> "Serum",
+    // "Tube Gray (Fluoride)" -> "Plasma", "Urine Pot" -> "Urine". Any other name is used as it is.
     public static string SpecimenTypeOf(string materialName)
     {
         var name = materialName.Trim();
@@ -45,6 +49,9 @@ public static class LabAutoTubePlan
         if (open >= 0 && close > open + 1)
         {
             var inside = name[(open + 1)..close].Trim();
+            if (inside.Equals("EDTA", StringComparison.OrdinalIgnoreCase)) return "Whole Blood";
+            if (inside.Equals("Serum", StringComparison.OrdinalIgnoreCase) || inside.Equals("Clot", StringComparison.OrdinalIgnoreCase)) return "Serum";
+            if (inside is { Length: > 0 } && new[] { "Fluoride", "Citrate", "Heparin" }.Any(x => inside.Contains(x, StringComparison.OrdinalIgnoreCase))) return "Plasma";
             if (inside.Length > 0) return inside;
         }
         foreach (var word in SpecimenWords)

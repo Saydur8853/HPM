@@ -12,8 +12,11 @@ public class LabAutoTubePlanTests
         LabAutoTubePlan.Build(orders, id => Material.GetValueOrDefault(id), id => Names.GetValueOrDefault(id));
 
     [Theory]
-    [InlineData("Tube Purple (EDTA)", "EDTA")]
-    [InlineData("Tube Gray (Fluoride)", "Fluoride")]
+    [InlineData("Tube Purple (EDTA)", "Whole Blood")]
+    [InlineData("Tube Red (Serum)", "Serum")]
+    [InlineData("Tube Gray (Fluoride)", "Plasma")]
+    [InlineData("Tube Blue (Citrate)", "Plasma")]
+    [InlineData("Tube X (Gel)", "Gel")]
     [InlineData("Urine Pot", "Urine")]
     [InlineData("Stool Container", "Stool")]
     [InlineData("Tube", "Tube")]
@@ -26,7 +29,7 @@ public class LabAutoTubePlanTests
         var plan = Plan(new(100, 1, 1, "CBC"), new(101, 2, 1, "Lipid"), new(102, 3, 1, "TSH"),
             new(103, 4, 1, "Urine R/M/E"), new(104, 5, 1, "BT, CT"));
 
-        Assert.Equal(["EDTA", "Serum", "Urine"], plan.Tubes.Select(x => x.SpecimenType));
+        Assert.Equal(["Whole Blood", "Serum", "Urine"], plan.Tubes.Select(x => x.SpecimenType));
         Assert.Equal(["Lipid", "TSH"], plan.Tubes[1].Orders.Select(x => x.Name));
         Assert.Equal("BT, CT", Assert.Single(plan.Manual).Name);
     }
@@ -39,6 +42,14 @@ public class LabAutoTubePlanTests
         Assert.Equal(2, plan.Tubes.Count);
         Assert.Equal([100L, 101L], plan.Tubes[0].Orders.Select(x => x.ItemID));
         Assert.Equal(2, plan.Tubes[1].Occurrence);
+    }
+
+    [Fact]
+    public void The_specimen_set_on_the_tube_wins_over_its_name()
+    {
+        var plan = LabAutoTubePlan.Build([new(100, 1, 1, "CBC"), new(101, 2, 1, "Lipid")],
+            id => Material.GetValueOrDefault(id), id => Names.GetValueOrDefault(id), id => id == 10 ? "EDTA Plasma" : null);
+        Assert.Equal(["EDTA Plasma", "Serum"], plan.Tubes.Select(x => x.SpecimenType));
     }
 
     [Fact]

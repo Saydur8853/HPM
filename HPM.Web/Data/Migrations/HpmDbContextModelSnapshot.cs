@@ -6496,6 +6496,16 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("int")
                         .HasColumnName("Auto_Material_ID");
 
+                    b.Property<string>("LabelName")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)")
+                        .HasColumnName("Label_Name");
+
+                    b.Property<string>("SpecimenType")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Specimen_Type");
+
                     b.Property<int?>("CategoryID")
                         .HasColumnType("int")
                         .HasColumnName("Category_ID");
@@ -8625,6 +8635,31 @@ namespace HPM.Web.Data.Migrations
                     b.HasIndex("SpecimenID", "At");
 
                     b.ToTable("Lab_Specimen_Event", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.LabSpecimenType", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int")
+                        .HasColumnName("Sort_Order");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("Lab_Specimen_Type", (string)null);
                 });
 
             modelBuilder.Entity("HPM.Web.Data.Entities.LabSpecimenTest", b =>

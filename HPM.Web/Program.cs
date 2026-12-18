@@ -100,7 +100,9 @@ builder.Services.AddSingleton<LedgerReportingService>();
 builder.Services.AddSingleton<IBarcodeQrService, BarcodeQrService>();
 builder.Services.AddSingleton<LabGatewayService>();
 builder.Services.AddSingleton<LabSpecimenService>();
+builder.Services.AddSingleton<LabSpecimenTypeService>();
 builder.Services.AddSingleton<BillScanService>();
+builder.Services.AddScoped<ReportPrintRequests>();
 builder.Services.AddSingleton<LabReportReleaseService>();
 builder.Services.AddSingleton(sp => new LabCatalogService(Path.Combine(
     sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", LabCatalogService.BackupFileName), sp,

@@ -7,7 +7,8 @@ namespace HPM.Web.Data.Entities;
 public sealed class LabSpecimen
 {
     public long ID { get; set; }
-    /// <summary>Printed tube number: yyMMdd + daily serial (e.g. 2612080001). Tubes made before that keep 100000000000 + ID.</summary>
+    /// <summary>Printed tube number: one running number, 1000000001, 1000000002 … (never reused). Older tubes keep
+    /// yyMMdd + daily serial (2612080001) or, before that, 100000000000 + ID.</summary>
     [Required, StringLength(12)] public string Barcode { get; set; } = "";
     public long MemoID { get; set; }
     [Required, StringLength(11)] public string PatientID { get; set; } = "";
@@ -31,6 +32,14 @@ public sealed class LabSpecimenTest
     public long MemoItemID { get; set; }
     public int ServiceID { get; set; }
     public int Occurrence { get; set; } = 1;
+}
+
+/// <summary>A specimen the lab takes from a patient (Whole Blood, Serum, Urine …), offered as a quick choice.</summary>
+public sealed class LabSpecimenType
+{
+    public int ID { get; set; }
+    [Required, StringLength(100)] public string Name { get; set; } = "";
+    public int SortOrder { get; set; }
 }
 
 public sealed class LabSpecimenEvent
@@ -64,7 +73,18 @@ public static class LabTubeCode
     public static string Legacy(long id) => id is > 0 and < 900000000000
         ? (LegacyOffset + id).ToString(CultureInfo.InvariantCulture) : "";
 
-    /// <summary>"yyMMdd" part of a dated tube number.</summary>
+    public const long RunningBase = 1_000_000_000;
+    public const long MaxRunningSerial = 8_999_999_999;
+
+    /// <summary>
+    /// Running tube number, 10 digits: 1000000001 is the first tube, 1000000002 the next, across days. The counter
+    /// only moves forward, so a deleted tube's number is never given again and a gap always means a deleted tube.
+    /// </summary>
+    public static string Running(long serial) => serial is >= 1 and <= MaxRunningSerial
+        ? (RunningBase + serial).ToString(CultureInfo.InvariantCulture)
+        : throw new InvalidOperationException("Tube numbers are used up.");
+
+    /// <summary>"yyMMdd" part of a dated tube number (tubes made before running numbers).</summary>
     public static string DayPrefix(DateTime day) => day.ToString("yyMMdd", CultureInfo.InvariantCulture);
 
     /// <summary>yyMMdd + 4-digit serial of the day: 2612080001 = first tube of 08 Dec 2026.</summary>

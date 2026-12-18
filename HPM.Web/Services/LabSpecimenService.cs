@@ -67,17 +67,28 @@ public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
             return tube.ID;
         }, IsolationLevel.Serializable, ct);
 
-    // yyMMdd + next serial of the day. The app lock keeps two counters from taking the same number.
+    public const string TubeCounterName = "LabTube";
+
+    // The next running tube number (1000000001, 1000000002 …). The counter only moves forward and is saved with the
+    // new tube, so a deleted tube's number is never reused and a failed save gives the number back. The app lock
+    // keeps two counters from taking the same number.
     private static async Task<string> NextBarcodeAsync(HpmDbContext db, CancellationToken ct)
     {
         if (db.Database.IsSqlServer()) await SqlServerConcurrency.AcquireTransactionLockAsync(db, "HPM:LabTubeBarcode", ct);
-        var today = DateTime.Now;
-        var prefix = LabTubeCode.DayPrefix(today);
-        var last = await db.LabSpecimens
-            .Where(x => x.Barcode.StartsWith(prefix) && x.Barcode.Length == 10)
-            .MaxAsync(x => (string?)x.Barcode, ct);
-        var serial = last is not null && int.TryParse(last[prefix.Length..], out var lastSerial) ? lastSerial + 1 : 1;
-        return LabTubeCode.Dated(today, serial);
+        var counter = db.NumberCounters.Local.FirstOrDefault(x => x.Name == TubeCounterName)
+            ?? await db.NumberCounters.FirstOrDefaultAsync(x => x.Name == TubeCounterName, ct);
+        if (counter is null)
+        {
+            counter = new NumberCounter { Name = TubeCounterName };
+            db.NumberCounters.Add(counter);
+        }
+        while (true)
+        {
+            var code = LabTubeCode.Running(++counter.LastValue);
+            // Skip a number a tube already holds.
+            if (!db.LabSpecimens.Local.Any(x => x.Barcode == code) && !await db.LabSpecimens.AnyAsync(x => x.Barcode == code, ct))
+                return code;
+        }
     }
 
     // Correct a tube's specimen type (EDTA, Serum …). The tube keeps its number and label; the reports of its tests

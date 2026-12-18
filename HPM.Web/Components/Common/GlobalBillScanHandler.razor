@@ -12,6 +12,7 @@
 @inject AuthenticationStateProvider AuthStateProvider
 @inject NavigationManager Nav
 @inject ILogger<GlobalBillScanHandler> Logger
+@inject ReportPrintRequests PrintRequests
 
 @if (popup is not null)
 {
@@ -135,6 +136,36 @@
     private PrintJob? print;
     private bool registered, focusDialog, usePad;
     private decimal padHeaderGapCm = LabPrintPreferences.DefaultHeaderGapCm, padFooterGapCm;
+
+    protected override void OnInitialized() => PrintRequests.Requested += PrintPublishedAsync;
+
+    // "Result print" on a page (Diagnostic Billing): print the bill's published lab reports here, without leaving the page.
+    private Task PrintPublishedAsync(long billId) => InvokeAsync(async () =>
+    {
+        await oneAtATime.WaitAsync();
+        try
+        {
+            var info = await BillScan.LoadAsync(billId);
+            print = null;
+            popup = null;
+            if (info is null)
+                Show(billId, BillScanStep.NotFound, "error", I18n.T("Bill not found", "বিল পাওয়া যায়নি"), null, null);
+            else if (info.Ready.Count == 0)
+                Show(billId, BillScanStep.NotPublished, "warn", I18n.T("Not published yet", "রিপোর্ট এখনো পাবলিশ হয়নি"),
+                    I18n.T("The lab has not published this report yet.", "ল্যাব এখনো এই রিপোর্ট পাবলিশ করেনি।"), info);
+            else
+                await StartPrintAsync(info, info.Ready.Select(x => x.ServiceID).ToArray());
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Printing the reports of bill {BillId} failed.", billId);
+            Show(billId, BillScanStep.NotFound, "error", I18n.T("Could not open the report", "রিপোর্ট খোলা যায়নি"),
+                I18n.T("Refresh and try again.", "রিফ্রেশ করে আবার চেষ্টা করুন।"), null);
+            StateHasChanged();
+        }
+        finally { oneAtATime.Release(); }
+    });
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -295,6 +326,7 @@
 
     public async ValueTask DisposeAsync()
     {
+        PrintRequests.Requested -= PrintPublishedAsync;
         if (registered)
         {
             try { await JS.InvokeVoidAsync("hpmLabScanner.unregisterBillScanHandler"); }
