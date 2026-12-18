@@ -70,6 +70,22 @@ public sealed partial class LabGatewayService(IDbContextFactory<HpmDbContext> fa
     private sealed record MachineMatch(long Memo, int Service, LabSpecimen? Tube, LabSpecimenTest? Order,
         LabTestParameter Parameter, string ReportValue, string? EffectiveUnit, LabSampleCollection Sample);
 
+    // A test taken in several samples (OGTT) gets the same analyzer code (GLU) from each tube, mapped once per sample:
+    // the tube's sample number picks the mapping whose parameter is in that place (1 Fasting, 2 after 1 hr …).
+    public static async Task<List<(LabSpecimenTest link, LabGatewayMapping map)>> PickSampleMappingAsync(HpmDbContext db,
+        List<(LabSpecimenTest link, LabGatewayMapping map)> candidates, CancellationToken ct)
+    {
+        if (candidates.Count < 2 || candidates.Select(x => x.link).Distinct().Count() != 1) return candidates;
+        var link = candidates[0].link;
+        var sampleCount = await db.LabTestSamples.CountAsync(x => x.ServiceID == link.ServiceID, ct);
+        if (sampleCount < 2 || candidates.Count != sampleCount || link.SampleNo < 1 || link.SampleNo > sampleCount) return candidates;
+        var parameterIds = candidates.Select(x => x.map.ParameterID).Distinct().ToArray();
+        var inOrder = await db.LabTestParameters.Where(p => parameterIds.Contains(p.ID) && p.ServiceID == link.ServiceID)
+            .OrderBy(p => p.SortOrder).ThenBy(p => p.ID).Select(p => p.ID).ToListAsync(ct);
+        if (inOrder.Count != sampleCount) return candidates;
+        return candidates.Where(x => x.map.ParameterID == inOrder[link.SampleNo - 1]).ToList();
+    }
+
     private static async Task<(MachineMatch? Match, string? Error)> ResolveImportAsync(HpmDbContext db,
         LabGatewayIncomingResult row, CancellationToken ct, bool confirmMissingStatus)
     {
@@ -90,6 +106,7 @@ public sealed partial class LabGatewayService(IDbContextFactory<HpmDbContext> fa
                 && x.TestCode == row.TestCode && db.LabSpecimenTests.Any(ordered => ordered.SpecimenID == specimenId && ordered.ServiceID == x.ServiceID)).ToListAsync(ct);
             var candidates = (from link in tube.Tests join map in maps on link.ServiceID equals map.ServiceID select (link, map)).ToList();
             if (candidates.Count == 0) return (null, "No machine test mapping exists for this tube's ordered tests.");
+            candidates = await PickSampleMappingAsync(db, candidates, ct);
             if (candidates.Count != 1) return (null, "Ambiguous result: more than one ordered test/occurrence matches. Review mapping and specimen assignments; no result was copied.");
             (order, mapping) = candidates[0]; service = order.ServiceID;
             if (!await db.EmergencyMemoItems.AnyAsync(x => x.ID == order.MemoItemID && x.MemoID == memo && x.TestID == service && x.Quantity >= order.Occurrence, ct))

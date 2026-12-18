@@ -32,6 +32,25 @@ public sealed class LabSpecimenTest
     public long MemoItemID { get; set; }
     public int ServiceID { get; set; }
     public int Occurrence { get; set; } = 1;
+    /// <summary>For a test taken in several samples (OGTT: fasting, 1 h, 2 h): which sample this tube holds, from 1.</summary>
+    public int SampleNo { get; set; } = 1;
+}
+
+/// <summary>
+/// One sample of a test that is taken in several samples, each in its own tube: OGTT is Fasting, 1 h and 2 h in
+/// Tube Gray; HOMA-IR is Insulin in Tube Red and Glucose in Tube Gray from the same draw. A test without samples
+/// shares a tube by its auto material, as before.
+/// </summary>
+public sealed class LabTestSample
+{
+    public int ID { get; set; }
+    public int ServiceID { get; set; }
+    public int SortOrder { get; set; }
+    [Required, StringLength(60)] public string Label { get; set; } = "";
+    /// <summary>The tube or pot (a Material service).</summary>
+    public int? MaterialID { get; set; }
+    /// <summary>Blood is drawn again for this sample (a new needle). False: same draw as the sample before it.</summary>
+    public bool NewDraw { get; set; } = true;
 }
 
 /// <summary>A specimen the lab takes from a patient (Whole Blood, Serum, Urine …), offered as a quick choice.</summary>

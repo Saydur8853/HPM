@@ -59,4 +59,18 @@ public class LabAutoTubePlanTests
         Assert.Empty(plan.Tubes);
         Assert.Single(plan.Manual);
     }
+
+    [Fact]
+    public void Each_sample_of_a_timed_test_gets_its_own_tube()
+    {
+        // OGTT's three samples go in Gray tubes (40); a Fasting glucose on the same bill uses Red (20) as its own material.
+        var plan = LabAutoTubePlan.Build(
+            [new(100, 2, 1, "Glucose"), new(200, 9, 1, "OGTT · Fasting", 1, 40), new(200, 9, 1, "OGTT · 1 hr", 2, 40), new(200, 9, 1, "OGTT · 2 hrs", 3, 40)],
+            id => Material.GetValueOrDefault(id), id => id == 40 ? "Tube Gray (Fluoride)" : Names.GetValueOrDefault(id));
+
+        Assert.Equal(4, plan.Tubes.Count);
+        Assert.Equal(["Glucose", "OGTT · Fasting", "OGTT · 1 hr", "OGTT · 2 hrs"], plan.Tubes.Select(x => Assert.Single(x.Orders).Name));
+        Assert.Equal([1, 1, 2, 3], plan.Tubes.Select(x => x.Orders[0].SampleNo));
+        Assert.All(plan.Tubes.Skip(1), x => Assert.Equal("Plasma", x.SpecimenType));
+    }
 }

@@ -8637,6 +8637,38 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Lab_Specimen_Event", (string)null);
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.LabTestSample", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<string>("Label")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<int?>("MaterialID")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("NewDraw")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("ServiceID")
+                        .HasColumnType("int");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("ServiceID", "SortOrder");
+
+                    b.ToTable("Lab_Test_Sample", (string)null);
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.LabSpecimenType", b =>
                 {
                     b.Property<int>("ID")
@@ -8675,6 +8707,11 @@ namespace HPM.Web.Data.Migrations
 
                     b.Property<int>("Occurrence")
                         .HasColumnType("int");
+
+                    b.Property<int>("SampleNo")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(1);
 
                     b.Property<int>("ServiceID")
                         .HasColumnType("int");

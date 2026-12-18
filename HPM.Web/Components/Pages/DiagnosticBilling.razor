@@ -584,6 +584,15 @@
                                                 <span class="pcol-sl">@(idx + 1)</span>
                                                 <div class="pcol-name">
                                                     <span class="pcol-test-title">@ServiceName(item.TestID)</span>
+                                                    @if (SamplesOf(item.TestID) is { Count: > 0 } samples)
+                                                    {
+                                                        <div class="diag-test-samples">
+                                                            @foreach (var line in SampleLines(samples))
+                                                            {
+                                                                <span>· @line</span>
+                                                            }
+                                                        </div>
+                                                    }
                                                     <div style="display:flex; flex-wrap:wrap; align-items:center; gap:4px;">
                                                         @if (service?.CategoryID is int catId && serviceCategoryNames.TryGetValue(catId, out var catName) && !string.IsNullOrWhiteSpace(catName))
                                                         {
@@ -1297,7 +1306,7 @@
                         }
                         <tr class="@(item.PackageId.HasValue ? "diag-receipt-package-item" : "")">
                             <td class="a5-cell-code">@TestCode(item.TestID)</td>
-                            <td class="a5-cell-name diag-receipt-test-name">@ServiceName(item.TestID)</td>
+                            <td class="a5-cell-name diag-receipt-test-name">@ServiceName(item.TestID)@foreach (var line in SampleLines(SamplesOf(item.TestID))) { <div class="diag-receipt-sample">· @line</div> }</td>
                             <td class="a5-cell-disc" style="text-align: center;">@(item.DiscountPercent is > 0m && OwnItemDiscount(item) > 0 ? $"{item.DiscountPercent.Value:0.##}%" : "—")</td>
                             <td class="a5-cell-delivery">@GetExpectedDelivery(editor.TransDate, item.TestID)</td>
                             <td class="a5-cell-qty" style="text-align: center;">@item.Quantity</td>
@@ -1506,7 +1515,7 @@
                         }
                         <tr class="@(item.PackageId.HasValue ? "diag-receipt-package-item" : "")">
                             <td>@item.SLNo</td>
-                            <td class="diag-receipt-test-name"><b>@ServiceName(item.TestID)</b></td>
+                            <td class="diag-receipt-test-name"><b>@ServiceName(item.TestID)</b>@foreach (var line in SampleLines(SamplesOf(item.TestID))) { <div class="diag-receipt-sample">· @line</div> }</td>
                             <td class="num">@I18n.FormatCurrency(item.Rate)</td>
                             <td class="num">@item.Quantity</td>
                             <td class="num">@I18n.FormatCurrency(item.Rate * item.Quantity)</td>
@@ -1912,6 +1921,8 @@
         billingMaterials = await db.Services.AsNoTracking().Where(x => x.DiagnosticType == DiagnosticTestRouting.Material).ToDictionaryAsync(x => x.ID);
         autoNeedle.Needle = billingMaterials.Values.Where(x => x.IsAutoNeedle).OrderBy(x => x.ID).FirstOrDefault();
         autoNeedle.Materials = billingMaterials;
+        testSamples = (await db.LabTestSamples.AsNoTracking().OrderBy(x => x.ServiceID).ThenBy(x => x.SortOrder).ThenBy(x => x.ID).ToListAsync())
+            .GroupBy(x => x.ServiceID).ToDictionary(g => g.Key, g => (IReadOnlyList<LabTestSample>)g.ToList());
         await LoadPaymentMethodsAsync(db);
 
         recentMemos = await db.EmergencyMemos.AsNoTracking()
@@ -3366,8 +3377,22 @@
     {
         var bloodTests = availableServices.Where(x => x.NeedsBlood).Select(x => x.ID).ToHashSet();
         var materials = availableServices.Where(x => x.AutoMaterialID.HasValue).ToDictionary(x => x.ID, x => x.AutoMaterialID);
-        if (autoNeedle.Sync(editor.Items, isNewBill: editor.ID == 0, isOpd: !isIpdMode, bloodTests.Contains, materials.GetValueOrDefault))
+        if (autoNeedle.Sync(editor.Items, isNewBill: editor.ID == 0, isOpd: !isIpdMode, bloodTests.Contains, materials.GetValueOrDefault, SamplesOf))
             RecalculateTotals();
+    }
+
+    // Tests taken in several samples (OGTT: Fasting, 1 h, 2 h), from Investigations Setup.
+    private Dictionary<int, IReadOnlyList<LabTestSample>> testSamples = [];
+
+    private IReadOnlyList<LabTestSample> SamplesOf(int serviceId) => testSamples.GetValueOrDefault(serviceId) ?? [];
+
+    /// <summary>One line per sample under the test on the bill; the tube is named when the samples go in different tubes.</summary>
+    private IEnumerable<string> SampleLines(IReadOnlyList<LabTestSample> samples)
+    {
+        var mixed = samples.Select(x => x.MaterialID).Distinct().Count() > 1;
+        return samples.Select(x => mixed && x.MaterialID is int id && billingMaterials.TryGetValue(id, out var tube)
+            ? $"{x.Label} ({tube.Name})"
+            : x.Label);
     }
 
     private void RecalculateTotals()

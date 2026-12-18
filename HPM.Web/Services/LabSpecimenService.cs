@@ -5,7 +5,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace HPM.Web.Services;
 
-public sealed record LabOrderSelection(long ItemID, int Occurrence);
+// SampleNo: which sample of a test taken more than once (OGTT: 1 Fasting, 2 after 1 hr …); 1 for any other test.
+public sealed record LabOrderSelection(long ItemID, int Occurrence, int SampleNo = 1);
 
 public enum TubeScanResult { Received, CollectedAndReceived, AlreadyReceived, Unusable, NotFound }
 
@@ -31,26 +32,31 @@ public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
             if (replacesId != null && source!.Status != "Rejected") throw new InvalidOperationException("Reject the original specimen with a reason before recollection.");
             var selections = selected.Distinct().ToList();
             if (selections.Count != selected.Count) throw new ArgumentException("Duplicate order selection.");
+            if (selections.GroupBy(x => (x.ItemID, x.Occurrence)).Any(g => g.Count() > 1))
+                throw new InvalidOperationException("Each sample of a timed test goes in its own tube.");
             var tube = new LabSpecimen { MemoID = billId, PatientID = bill.PatientID!, SpecimenType = type.Trim(), ParentID = parentId, ReplacesID = replacesId };
             foreach (var selection in selections)
             {
                 var item = bill.Items.SingleOrDefault(x => x.ID == selection.ItemID);
                 if (item == null || selection.Occurrence < 1 || selection.Occurrence > item.Quantity)
                     throw new InvalidOperationException("Selected test occurrence is not on this bill.");
+                var sampleCount = await db.LabTestSamples.CountAsync(x => x.ServiceID == item.TestID, ct);
+                if (selection.SampleNo < 1 || selection.SampleNo > Math.Max(1, sampleCount))
+                    throw new InvalidOperationException("The selected sample is not part of this test.");
                 var service = await db.Services.Where(x => x.ID == item.TestID).Select(x => new Service
                     { ID = x.ID, Name = x.Name, CategoryID = x.CategoryID, DiagnosticType = x.DiagnosticType }).SingleAsync(ct);
                 var category = service.CategoryID == null ? null : await db.ServiceCategories.FindAsync([service.CategoryID.Value], ct);
                 if (!DiagnosticTestRouting.IsPathology(service, category)) throw new InvalidOperationException("Only pathology orders can be assigned to a specimen.");
                 if (await db.DiagnosticCashMemoReturnItems.AnyAsync(x => x.CashMemoItem!.MemoID == billId && x.ServiceID == item.TestID && x.Return!.Status == "Posted", ct))
                     throw new InvalidOperationException("A selected test has a posted return.");
-                if (source != null && !source.Tests.Any(x => x.MemoItemID == item.ID && x.Occurrence == selection.Occurrence))
+                if (source != null && !source.Tests.Any(x => x.MemoItemID == item.ID && x.Occurrence == selection.Occurrence && x.SampleNo == selection.SampleNo))
                     throw new InvalidOperationException("Aliquot/replacement orders must belong to the original tube.");
                 if (parentId == null && await db.LabSpecimenTests.AnyAsync(x => x.MemoItemID == item.ID && x.Occurrence == selection.Occurrence
-                    && x.Specimen!.Status != "Rejected" && x.Specimen.Status != "Replaced", ct))
+                    && x.SampleNo == selection.SampleNo && x.Specimen!.Status != "Rejected" && x.Specimen.Status != "Replaced", ct))
                     throw new InvalidOperationException("This order already has an active tube. Use its barcode, or create an aliquot from the received tube.");
                 if (await db.LabTestResults.AnyAsync(x => x.MemoID == billId && x.ServiceID == item.TestID && x.IsVerified, ct))
                     throw new InvalidOperationException("A selected report is verified. Use the amendment workflow.");
-                tube.Tests.Add(new() { MemoItemID = item.ID, ServiceID = item.TestID, Occurrence = selection.Occurrence });
+                tube.Tests.Add(new() { MemoItemID = item.ID, ServiceID = item.TestID, Occurrence = selection.Occurrence, SampleNo = selection.SampleNo });
             }
             if (parentId != null)
             {

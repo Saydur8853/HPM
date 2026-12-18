@@ -215,4 +215,89 @@ public sealed class DiagnosticAutoNeedleTests
         Assert.False(Sync(needle, items));
         Assert.Single(items);
     }
+
+    private const int Ogtt = 15, Homa = 16, TubeGray = 93;
+    private static readonly HashSet<int> BloodWithSugar = [Cbc, Esr, Ogtt, Homa];
+
+    private static readonly Dictionary<int, IReadOnlyList<LabTestSample>> Samples = new()
+    {
+        [Ogtt] = [Sample(Ogtt, "Fasting", TubeGray), Sample(Ogtt, "1 hr after 75 g glucose", TubeGray), Sample(Ogtt, "2 hrs after 75 g glucose", TubeGray)],
+        // HOMA-IR: insulin and glucose from the same fasting draw, in two tubes.
+        [Homa] = [Sample(Homa, "Fasting Insulin", TubeRed), Sample(Homa, "Fasting Glucose", TubeGray, newDraw: false)]
+    };
+
+    private static LabTestSample Sample(int serviceId, string label, int tube, bool newDraw = true) =>
+        new() { ServiceID = serviceId, Label = label, MaterialID = tube, NewDraw = newDraw };
+
+    private static DiagnosticAutoNeedle WithGray()
+    {
+        var needle = WithMaterials();
+        needle.Materials[TubeGray] = new Service { ID = TubeGray, Name = "Tube Gray", SaleRate = 20m, DiagnosticType = DiagnosticTestRouting.Material };
+        return needle;
+    }
+
+    private static bool SyncSamples(DiagnosticAutoNeedle needle, List<CashMemoSubDInvestigation> items) =>
+        needle.Sync(items, isNewBill: true, isOpd: true, BloodWithSugar.Contains, MaterialOf.GetValueOrDefault,
+            id => Samples.GetValueOrDefault(id) ?? []);
+
+    private static int Qty(List<CashMemoSubDInvestigation> items, int id) => items.Where(x => x.TestID == id).Sum(x => x.Quantity);
+
+    [Fact]
+    public void A_test_in_three_timed_samples_brings_three_needles_and_three_tubes()
+    {
+        var needle = WithGray();
+        var items = new List<CashMemoSubDInvestigation> { Row(Ogtt) };
+
+        Assert.True(SyncSamples(needle, items));
+        Assert.False(SyncSamples(needle, items));
+
+        Assert.Equal([Ogtt, NeedleId, TubeGray], items.Select(x => x.TestID));
+        Assert.Equal(3, Qty(items, NeedleId));
+        Assert.Equal(3, Qty(items, TubeGray));
+    }
+
+    [Fact]
+    public void Other_blood_tests_share_the_first_draw_of_a_timed_test()
+    {
+        var needle = WithGray();
+        var items = new List<CashMemoSubDInvestigation> { Row(Cbc), Row(Ogtt) };
+
+        SyncSamples(needle, items);
+
+        Assert.Equal([Cbc, Ogtt, NeedleId, TubeBlue, TubeGray], items.Select(x => x.TestID));
+        Assert.Equal(3, Qty(items, NeedleId));
+        Assert.Equal(1, Qty(items, TubeBlue));
+        Assert.Equal(3, Qty(items, TubeGray));
+    }
+
+    [Fact]
+    public void Two_tubes_from_one_draw_take_one_needle()
+    {
+        var needle = WithGray();
+        var items = new List<CashMemoSubDInvestigation> { Row(Homa) };
+
+        SyncSamples(needle, items);
+
+        Assert.Equal(1, Qty(items, NeedleId));
+        Assert.Equal(1, Qty(items, TubeRed));
+        Assert.Equal(1, Qty(items, TubeGray));
+    }
+
+    [Fact]
+    public void Quantities_follow_the_timed_test_and_go_with_it()
+    {
+        var needle = WithGray();
+        var items = new List<CashMemoSubDInvestigation> { Row(Cbc), Row(Ogtt) };
+        SyncSamples(needle, items);
+
+        items[1].Quantity = 2;
+        Assert.True(SyncSamples(needle, items));
+        Assert.Equal(5, Qty(items, NeedleId));
+        Assert.Equal(6, Qty(items, TubeGray));
+
+        items.RemoveAll(x => x.TestID == Ogtt);
+        Assert.True(SyncSamples(needle, items));
+        Assert.Equal([Cbc, NeedleId, TubeBlue], items.Select(x => x.TestID));
+        Assert.Equal(1, Qty(items, NeedleId));
+    }
 }

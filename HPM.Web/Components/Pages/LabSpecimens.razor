@@ -97,7 +97,7 @@
                             <tr @key="tube.ID" id="@($"specimen-tube-{tube.ID}")" tabindex="-1" class="@(TubeId == tube.ID ? "specimen-tube-selected" : "")"><td><strong class="specimen-barcode">@tube.Barcode</strong><span class="specimen-cell-detail">@tube.SpecimenType</span>
                                 @if (tube.ParentID != null) { <small class="specimen-cell-detail">Parent: @TubeCode(tube.ParentID.Value)</small> }
                                 @if (tube.ReplacesID != null) { <small class="specimen-cell-detail">Replaces: @TubeCode(tube.ReplacesID.Value)</small> }
-                            </td><td><ul class="specimen-tube-tests">@foreach (var test in tube.Tests) { <li>@Name(test.ServiceID) @if (test.Occurrence > 1) { <small> · Sample @test.Occurrence</small> }</li> }</ul></td>
+                            </td><td><ul class="specimen-tube-tests">@foreach (var test in tube.Tests) { <li>@LabTestSampleText.With(Name(test.ServiceID), samples.GetValueOrDefault(test.ServiceID), test.SampleNo) @if (test.Occurrence > 1) { <small> · Sample @test.Occurrence</small> }</li> }</ul></td>
                             <td><span class="specimen-status specimen-status-@tube.Status.ToLowerInvariant()">@tube.Status</span><span class="specimen-cell-detail">Collected: @(tube.CollectedAt?.ToString("dd MMM HH:mm") ?? "—")</span><span class="specimen-cell-detail">Received: @(tube.ReceivedAt?.ToString("dd MMM HH:mm") ?? "—")</span></td>
                             <td><div class="specimen-tube-actions">
                                 @if (tube.Status == "Pending") { <button type="button" class="btn btn-sm btn-primary" @onclick='() => TransitionAsync(tube, "Collect")'>Collect</button> }
@@ -199,6 +199,7 @@
         await JS.InvokeVoidAsync("hpm.focusElementById", target);
     }
     private string Name(int id) => names.GetValueOrDefault(id, $"Test {id}");
+    private Dictionary<int, IReadOnlyList<LabTestSample>> samples = [];
     private string TubeCode(long id) => tubes.FirstOrDefault(x => x.ID == id)?.Barcode ?? $"#{id}";
     private Task SearchKey(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs e) => e.Key == "Enter" ? SearchAsync() : Task.CompletedTask;
     private async Task<int> UserAsync() => int.Parse((await Authentication.GetAuthenticationStateAsync()).User.FindFirstValue(ClaimTypes.NameIdentifier)!);
@@ -229,16 +230,20 @@
         var services = await db.Services.AsNoTracking().ToListAsync();
         var categories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(x => x.ID);
         names = services.ToDictionary(x => x.ID, x => x.Name ?? $"Test {x.ID}");
+        samples = LabTestSampleText.ByService(await db.LabTestSamples.AsNoTracking().ToListAsync());
         containerDefaults = await ContainerPreferences.LoadAsync();
         foreach (var item in bill.Items)
         {
             var service = services.SingleOrDefault(x => x.ID == item.TestID);
             if (service == null || !DiagnosticTestRouting.IsPathology(service, service.CategoryID == null ? null : categories.GetValueOrDefault(service.CategoryID.Value))) continue;
-            for (var n = 1; n <= item.Quantity; n++) choices.Add(new() { ItemID = item.ID, ServiceID = item.TestID, Occurrence = n, Name = Name(item.TestID) });
+            var testSamples = samples.GetValueOrDefault(item.TestID);
+            for (var n = 1; n <= item.Quantity; n++)
+                for (var s = 1; s <= LabTestSampleText.Count(testSamples); s++)
+                    choices.Add(new() { ItemID = item.ID, ServiceID = item.TestID, Occurrence = n, SampleNo = s, Name = LabTestSampleText.With(Name(item.TestID), testSamples, s) });
         }
         await ReloadAsync();
         if (choices.Count == 1 && !tubes.Any(t => t.Status is not ("Rejected" or "Replaced") &&
-            t.Tests.Any(x => x.MemoItemID == choices[0].ItemID && x.Occurrence == choices[0].Occurrence))) choices[0].Selected = true;
+            t.Tests.Any(x => x.MemoItemID == choices[0].ItemID && x.Occurrence == choices[0].Occurrence && x.SampleNo == choices[0].SampleNo))) choices[0].Selected = true;
         ApplyContainerDefault(); message = "";
         if (TubeId is { } selectedId)
         {
@@ -264,12 +269,12 @@
     private void Prepare(LabSpecimen source, bool replacement)
     {
         parentId = replacement ? null : source.ID; replacesId = replacement ? source.ID : null; specimenType = source.SpecimenType;
-        foreach (var c in choices) c.Selected = source.Tests.Any(x => x.MemoItemID == c.ItemID && x.Occurrence == c.Occurrence);
+        foreach (var c in choices) c.Selected = source.Tests.Any(x => x.MemoItemID == c.ItemID && x.Occurrence == c.Occurrence && x.SampleNo == c.SampleNo);
         message = replacement ? "Select replacement tests. The original barcode will remain invalid." : "Select tests for the separate aliquot container. Deselect tests staying on the primary tube.";
     }
     private Task CreateAsync() => RunAsync(async () =>
     {
-        var id = await Specimens.CreateAsync(bill!.ID, specimenType, choices.Where(x => x.Selected).Select(x => new LabOrderSelection(x.ItemID, x.Occurrence)).ToList(), await UserAsync(), parentId, replacesId, reason);
+        var id = await Specimens.CreateAsync(bill!.ID, specimenType, choices.Where(x => x.Selected).Select(x => new LabOrderSelection(x.ItemID, x.Occurrence, x.SampleNo)).ToList(), await UserAsync(), parentId, replacesId, reason);
         ResetSelection(); await ReloadAsync(); await ShowLabel(tubes.Single(x => x.ID == id)); message = "Tube allocated. Confirm patient identity at collection; this is not a collection confirmation.";
     });
     private Task TransitionAsync(LabSpecimen tube, string action) => RunAsync(async () =>
@@ -289,5 +294,5 @@
         await JS.InvokeVoidAsync("hpm.printElement", "unique-tube-label", "Tube " + label.Barcode);
         await ShowLabel(label);
     });
-    private sealed class Choice { public long ItemID { get; set; } public int ServiceID { get; set; } public int Occurrence { get; set; } public string Name { get; set; } = ""; public bool Selected { get; set; } }
+    private sealed class Choice { public long ItemID { get; set; } public int ServiceID { get; set; } public int Occurrence { get; set; } public int SampleNo { get; set; } = 1; public string Name { get; set; } = ""; public bool Selected { get; set; } }
 }

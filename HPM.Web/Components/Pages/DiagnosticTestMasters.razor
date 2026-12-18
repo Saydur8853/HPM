@@ -199,6 +199,10 @@
                                             {
                                                 <span class="dtm-material-pill" title="@(I18n.IsBangla ? "OPD বিলে এই Material একবার যোগ হবে" : "Adds this material once to OPD bills")">🧪 @autoMaterialName</span>
                                             }
+                                            @if (pageSamples.GetValueOrDefault(service.ID) is { Count: > 0 } listSamples)
+                                            {
+                                                <span class="dtm-material-pill" title="@string.Join(" · ", listSamples.Select(x => x.Label))">⏱ @listSamples.Count @(I18n.IsBangla ? "স্যাম্পল" : "samples")</span>
+                                            }
                                             <span class="dtm-layout-pill @state" title="@(reportSettings.GetValueOrDefault(service.ID)?.LayoutNote)">@LayoutStateLabel(state)</span>
                                         }
                                         @if (svcParams.Count > 0)
@@ -363,6 +367,47 @@
                                             }
                                         </InputSelect>
                                     </label>
+                                    <div class="dtm-samples">
+                                        <span class="dtm-samples-title">@(I18n.IsBangla
+                                            ? "কয়েকবারে স্যাম্পল (যেমন OGTT: Fasting, 1 hr, 2 hrs): প্রতিটা স্যাম্পলের নিজের টিউব"
+                                            : "Taken in several samples (e.g. OGTT: Fasting, 1 hr, 2 hrs): one tube per sample")</span>
+                                        @if (editorSamples.Count > 0)
+                                        {
+                                            <small class="dtm-samples-note">@(I18n.IsBangla
+                                                ? "স্যাম্পল থাকলে উপরের অটো Material লাগে না: বিলে প্রতি স্যাম্পলে একটা টিউব, আর নতুন করে রক্ত নিলে একটা করে নিডল যোগ হবে।"
+                                                : "With samples the auto material above is not used: the bill gets one tube per sample, and one more needle for each new draw.")</small>
+                                        }
+                                        @for (var i = 0; i < editorSamples.Count; i++)
+                                        {
+                                            var sample = editorSamples[i];
+                                            var at = i;
+                                            <div class="dtm-sample-row">
+                                                <span class="dtm-sample-no">@(i + 1)</span>
+                                                <input class="classic-input" maxlength="60" @bind="sample.Label" placeholder="@(I18n.IsBangla ? "যেমন: Fasting" : "e.g. Fasting")" />
+                                                <select class="classic-input tickets-select" @bind="sample.MaterialID">
+                                                    <option value="">@(I18n.IsBangla ? "টিউব বাছুন" : "Choose tube")</option>
+                                                    @foreach (var material in materialOptions)
+                                                    {
+                                                        <option value="@material.ID">@material.Name</option>
+                                                    }
+                                                </select>
+                                                @if (i > 0)
+                                                {
+                                                    <label class="dtm-sample-draw" title="@(I18n.IsBangla ? "টিক না থাকলে আগের স্যাম্পলের একই সুঁইয়ের রক্ত (যেমন HOMA-IR: Red আর Gray একবারে)" : "Untick when it comes from the same draw as the sample before (e.g. HOMA-IR: Red and Gray at once)")">
+                                                        <input type="checkbox" @bind="sample.NewDraw" /> @(I18n.IsBangla ? "নতুন করে রক্ত" : "New draw")
+                                                    </label>
+                                                }
+                                                else
+                                                {
+                                                    <span class="dtm-sample-draw"></span>
+                                                }
+                                                <button type="button" class="btn btn-secondary btn-sm" title="@(I18n.IsBangla ? "সরান" : "Remove")" @onclick="() => RemoveSample(at)">✕</button>
+                                            </div>
+                                        }
+                                        <div>
+                                            <button type="button" class="btn btn-secondary btn-sm" @onclick="AddSample">+ @(I18n.IsBangla ? "স্যাম্পল যোগ করুন" : "Add sample")</button>
+                                        </div>
+                                    </div>
                                 }
                                 @if (editor.ID != 0 && editor.DiagnosticType == DiagnosticTestRouting.Pathology && canEditPrices)
                                 {
@@ -1206,6 +1251,23 @@
     private static readonly int[] PageSizes = [25, 50, 100];
     private List<Service> pageServices = [];
     private Dictionary<int, List<LabTestParameter>> pageParameters = [];
+    private Dictionary<int, List<LabTestSample>> pageSamples = [];
+    /// <summary>The samples of the test in the editor (OGTT: Fasting, 1 hr, 2 hrs), saved with it.</summary>
+    private List<LabTestSample> editorSamples = [];
+
+    private void AddSample()
+    {
+        var last = editorSamples.LastOrDefault();
+        editorSamples.Add(new LabTestSample { MaterialID = last?.MaterialID ?? editor.AutoMaterialID, NewDraw = true });
+        MarkEditorChanged();
+    }
+
+    private void RemoveSample(int index)
+    {
+        if (index < 0 || index >= editorSamples.Count) return;
+        editorSamples.RemoveAt(index);
+        MarkEditorChanged();
+    }
     private List<ServiceCategory> groupCategories = [];
     private Dictionary<int, int> categoryItemCounts = [];
     private List<Service> roomServices = [];
@@ -1296,6 +1358,8 @@
             var ids = rows.Select(s => s.ID).ToArray();
             var parameters = ids.Length == 0 ? [] : await db.LabTestParameters.AsNoTracking()
                 .Where(p => EF.Constant(ids).Contains(p.ServiceID)).OrderBy(p => p.ServiceID).ThenBy(p => p.SortOrder).ToListAsync();
+            var samples = ids.Length == 0 ? [] : await db.LabTestSamples.AsNoTracking()
+                .Where(p => EF.Constant(ids).Contains(p.ServiceID)).OrderBy(p => p.ServiceID).ThenBy(p => p.SortOrder).ThenBy(p => p.ID).ToListAsync();
             var settings = ids.Length == 0 ? [] : await db.LabReportSettings.AsNoTracking()
                 .Where(x => EF.Constant(ids).Contains(x.ServiceID)).ToDictionaryAsync(x => x.ServiceID);
             var reviewerIds = settings.Values.Where(x => x.LayoutReviewedBy != null).Select(x => x.LayoutReviewedBy!.Value).Distinct().ToArray();
@@ -1307,6 +1371,7 @@
             filteredCount = total;
             pageServices = rows;
             pageParameters = parameters.GroupBy(p => p.ServiceID).ToDictionary(g => g.Key, g => g.ToList());
+            pageSamples = samples.GroupBy(p => p.ServiceID).ToDictionary(g => g.Key, g => g.ToList());
             servicesWithParameters = parameters.Where(p => !p.IsHeading).Select(p => p.ServiceID).ToHashSet();
             reportSettings = settings;
             reviewerNames = reviewers;
@@ -1498,6 +1563,9 @@
             NeedsBlood = service.NeedsBlood, IsAutoNeedle = service.IsAutoNeedle, AutoMaterialID = service.AutoMaterialID,
             LabelName = service.LabelName
         };
+        editorSamples = (pageSamples.GetValueOrDefault(service.ID) ?? [])
+            .Select(x => new LabTestSample { ID = x.ID, ServiceID = x.ServiceID, SortOrder = x.SortOrder, Label = x.Label, MaterialID = x.MaterialID, NewDraw = x.NewDraw })
+            .ToList();
         editorParams = (pageParameters.GetValueOrDefault(service.ID) ?? [])
             .OrderBy(p => p.SortOrder)
             .Select(p => new LabTestParameter
@@ -1574,7 +1642,18 @@
             Fail(I18n.T("Discount end date must be after start date.")); return;
         }
 
-        if (editor.DiagnosticType != DiagnosticTestRouting.Pathology) { editor.NeedsBlood = false; editor.AutoMaterialID = null; }
+        if (editor.DiagnosticType != DiagnosticTestRouting.Pathology) { editor.NeedsBlood = false; editor.AutoMaterialID = null; editorSamples = []; }
+        foreach (var sample in editorSamples) sample.Label = (sample.Label ?? "").Trim();
+        if (editorSamples.Any(x => x.Label.Length == 0 || x.MaterialID is null))
+        {
+            Fail(I18n.IsBangla ? "প্রতিটা স্যাম্পলের নাম আর টিউব দিন, অথবা খালি সারি সরান।" : "Give each sample a name and a tube, or remove the empty row.");
+            return;
+        }
+        if (editorSamples.Count == 1)
+        {
+            Fail(I18n.IsBangla ? "একটা মাত্র স্যাম্পল হলে স্যাম্পল লাগে না: অটো Material-এ টিউব দিন।" : "One sample needs no sample list: set the tube as the auto material.");
+            return;
+        }
         editor.LabelName = string.IsNullOrWhiteSpace(editor.LabelName) ? null : editor.LabelName.Trim()[..Math.Min(editor.LabelName.Trim().Length, LabTestShortName.MaxLength)];
         var isNew = editor.ID == 0;
         if (isNew)
@@ -1624,6 +1703,20 @@
                     target.IsOptional = p.IsOptional;
                 }
             }
+        }
+        await db.SaveChangesAsync();
+
+        // Samples: the list in the editor replaces the stored one.
+        var storedSamples = await db.LabTestSamples.Where(x => x.ServiceID == editor.ID).ToListAsync();
+        db.LabTestSamples.RemoveRange(storedSamples);
+        for (var i = 0; i < editorSamples.Count; i++)
+        {
+            var s = editorSamples[i];
+            db.LabTestSamples.Add(new LabTestSample
+            {
+                ServiceID = editor.ID, SortOrder = i + 1, Label = s.Label[..Math.Min(s.Label.Length, 60)],
+                MaterialID = s.MaterialID, NewDraw = i == 0 || s.NewDraw
+            });
         }
         await db.SaveChangesAsync();
 
@@ -1809,6 +1902,7 @@
         editor = new Service { DiagnosticType = t, SaleRate = 0, DeliveryHours = null };
         editor.CategoryID = ActiveCategories.FirstOrDefault()?.ID;
         editorParams = [];
+        editorSamples = [];
         newParamName = string.Empty;
         newParamUnit = string.Empty;
         newParamRange = string.Empty;

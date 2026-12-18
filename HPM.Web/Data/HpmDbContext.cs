@@ -111,6 +111,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<LabSpecimenTest> LabSpecimenTests => Set<LabSpecimenTest>();
     public DbSet<LabSpecimenEvent> LabSpecimenEvents => Set<LabSpecimenEvent>();
     public DbSet<LabSpecimenType> LabSpecimenTypes => Set<LabSpecimenType>();
+    public DbSet<LabTestSample> LabTestSamples => Set<LabTestSample>();
     public DbSet<LabReportSetting> LabReportSettings => Set<LabReportSetting>();
     public DbSet<LabGatewayClient> LabGatewayClients => Set<LabGatewayClient>();
     public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
@@ -1936,6 +1937,11 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         var link = b.Entity<LabSpecimenTest>();
         link.ToTable("Lab_Specimen_Test");
         link.HasIndex(x => new { x.SpecimenID, x.MemoItemID, x.Occurrence }).IsUnique();
+        link.Property(x => x.SampleNo).HasDefaultValue(1);
+        var testSample = b.Entity<LabTestSample>();
+        testSample.ToTable("Lab_Test_Sample");
+        testSample.Property(x => x.Label).HasMaxLength(60);
+        testSample.HasIndex(x => new { x.ServiceID, x.SortOrder });
         link.HasOne(x => x.Specimen).WithMany(x => x.Tests).HasForeignKey(x => x.SpecimenID).OnDelete(DeleteBehavior.Restrict);
         link.HasOne<CashMemoSubDInvestigation>().WithMany().HasForeignKey(x => x.MemoItemID).OnDelete(DeleteBehavior.Restrict);
         var history = b.Entity<LabSpecimenEvent>();

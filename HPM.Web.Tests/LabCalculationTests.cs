@@ -278,4 +278,29 @@ public sealed class LabCalculationTests
         Assert.Empty(Type(rows, "Haemoglobin", "13"));
         Assert.Empty(LabCalculation.FillMissing(rows));
     }
+
+    [Theory]
+    [InlineData("HOMA-IR", K.HomaIr)]
+    [InlineData("Fasting Glucose", K.FastingGlucose)]
+    [InlineData("Fasting Plasma Glucose", K.FastingGlucose)]
+    [InlineData("Insulin (Fasting)", K.FastingInsulin)]
+    [InlineData("Fasting Insulin", K.FastingInsulin)]
+    [InlineData("Plasma Glucose 2 hours after 75 g", K.None)]
+    [InlineData("Random blood glucose", K.None)]
+    [InlineData("Anti-insulin antibody", K.None)]
+    [InlineData("Estimated Average Glucose", K.Eag)]
+    [InlineData("Urine Glucose", K.None)]
+    public void Homa_rows_are_recognized(string name, K expected) => Assert.Equal(expected, LabCalculation.KindOf(name));
+
+    [Fact]
+    public void Homa_ir_comes_from_fasting_glucose_and_insulin()
+    {
+        var rows = Rows(("Fasting Insulin", "µIU/mL", "10"), ("Fasting Glucose", "mg/dL", ""), ("HOMA-IR", "", ""));
+        Type(rows, "Fasting Glucose", "90");
+        Assert.Equal("2.22", Value(rows, "HOMA-IR"));
+
+        var mmol = Rows(("Fasting Insulin", "µIU/mL", "10"), ("Fasting Glucose", "mmol/L", ""), ("HOMA-IR", "", ""));
+        Type(mmol, "Fasting Glucose", "5.0");
+        Assert.Equal("2.22", Value(mmol, "HOMA-IR"));
+    }
 }

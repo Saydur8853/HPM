@@ -6,7 +6,7 @@ namespace HPM.Web.Services;
 /// <summary>
 /// Result rows worked out from the measured ones, while results are entered:
 /// lipid profile (Friedewald), LFT (indirect bilirubin, globulin, A/G ratio), HbA1c (eAG),
-/// iron profile (UIBC/TIBC, transferrin saturation) and PSA (free/total ratio).
+/// iron profile (UIBC/TIBC, transferrin saturation), PSA (free/total ratio) and HOMA-IR (fasting glucose × insulin).
 /// A row is found by its parameter name; a formula runs only when the test has its output row and every input row.
 /// A value that came from the analyzer is never replaced.
 /// </summary>
@@ -20,7 +20,8 @@ public static class LabCalculation
         TotalProtein, Albumin, Globulin, AgRatio,
         HbA1c, Eag,
         Iron, Tibc, Uibc, TransferrinSaturation,
-        TotalPsa, FreePsa, PsaRatio
+        TotalPsa, FreePsa, PsaRatio,
+        FastingGlucose, FastingInsulin, HomaIr
     }
 
     public sealed record Note(string Text, bool IsWarning);
@@ -59,6 +60,13 @@ public static class LabCalculation
         // HbA1c
         if (Token("eag") || Has("average glucose") || Has("avg glucose")) return Kind.Eag;
         if (Has("a1c") || Has("glycated") || Has("glycosylated")) return Kind.HbA1c;
+
+        // HOMA-IR: insulin resistance from fasting glucose and fasting insulin.
+        if (Has("homa")) return Kind.HomaIr;
+        if (Has("insulin")) return Has("anti") || Has("resist") || Has("growth") || Has("like") || Has("free") ? Kind.None : Kind.FastingInsulin;
+        if (Has("glucose") || Has("sugar") || Token("fbs") || Token("fpg"))
+            return Has("after") || Has("random") || Has("hour") || Token("hr") || Token("hrs") || Token("2h") || Token("abf")
+                || Token("pp") || Token("rbs") || Has("tolerance") ? Kind.None : Kind.FastingGlucose;
 
         // Iron profile
         if (Has("saturation")) return Has("transferrin") || Has("iron") || Token("tsat") ? Kind.TransferrinSaturation : Kind.None;
@@ -146,6 +154,10 @@ public static class LabCalculation
                 if ((c.Row(Kind.HbA1c)?.Unit ?? "").Contains("mol/mol", StringComparison.OrdinalIgnoreCase)) a1c = 0.09148 * a1c + 2.152;
                 return c.Mmol(Kind.Eag) ? Value(1.59 * a1c - 2.59, 1) : Value(28.7 * a1c - 46.7, 0);
             }),
+
+        // HOMA-IR = fasting glucose (mg/dL) × fasting insulin (µIU/mL) ÷ 405; with glucose in mmol/L, ÷ 22.5.
+        new(Kind.HomaIr, [Kind.FastingGlucose, Kind.FastingInsulin], c => c.Mmol(Kind.FastingGlucose) ? "Glucose × Insulin ÷ 22.5" : "Glucose × Insulin ÷ 405",
+            c => Value(c.N(Kind.FastingGlucose) * c.N(Kind.FastingInsulin) / (c.Mmol(Kind.FastingGlucose) ? 22.5 : 405), 2)),
 
         // Iron profile. TIBC measured: UIBC = TIBC − Iron. UIBC measured (typed, or from the analyzer, or TIBC empty): TIBC = Iron + UIBC.
         new(Kind.Uibc, [Kind.Tibc, Kind.Iron], _ => "TIBC − Iron",

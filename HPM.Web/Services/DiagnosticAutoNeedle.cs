@@ -9,6 +9,8 @@ namespace HPM.Web.Services;
 /// add nothing. The needle is the service ticked as the auto needle in Investigations Setup. Saved bills are never
 /// changed, a material added by hand or inside a package is left alone, and once the counter removes an auto material
 /// it does not come back on that bill. Auto materials are kept as the last rows.
+/// A test taken in several samples (OGTT: Fasting, 1 h, 2 h) brings one tube per sample and one more needle for each
+/// sample drawn again; its first draw shares the bill's needle.
 /// </summary>
 public sealed class DiagnosticAutoNeedle
 {
@@ -48,44 +50,75 @@ public sealed class DiagnosticAutoNeedle
 
     /// <summary>Adds or removes the auto materials to match the bill. Returns true when the rows changed.</summary>
     public bool Sync(List<CashMemoSubDInvestigation> items, bool isNewBill, bool isOpd, Func<int, bool> needsBlood,
-        Func<int, int?>? materialOf = null)
+        Func<int, int?>? materialOf = null, Func<int, IReadOnlyList<LabTestSample>>? samplesOf = null)
     {
         if (!isNewBill) return false;
-        var wanted = isOpd ? Wanted(items, needsBlood, materialOf) : [];
-        var before = items.Select(x => x.TestID).ToList();
+        var wanted = isOpd ? Wanted(items, needsBlood, materialOf, samplesOf) : [];
+        var wantedIds = wanted.Select(x => x.Id).ToHashSet();
+        var before = items.Select(x => (x.TestID, x.Quantity)).ToList();
 
-        items.RemoveAll(x => IsAutoRow(x) && !wanted.Contains(x.TestID));
-        added.IntersectWith(wanted);
-        foreach (var id in wanted.Where(id => items.All(x => x.TestID != id)))
+        items.RemoveAll(x => IsAutoRow(x) && !wantedIds.Contains(x.TestID));
+        added.IntersectWith(wantedIds);
+        foreach (var (id, quantity) in wanted)
         {
+            var row = items.Find(x => IsAutoRow(x) && x.TestID == id);
+            if (row is not null) { row.Quantity = quantity; continue; }
+            if (items.Any(x => x.TestID == id)) continue;   // added by hand or in a package
             var material = Needle?.ID == id ? Needle : Materials[id];
             items.Add(new CashMemoSubDInvestigation
             {
                 TestID = id,
                 Rate = DiagnosticTestRouting.GetEffectiveSaleRate(material),
-                Quantity = 1
+                Quantity = quantity
             });
             added.Add(id);
         }
 
         // Keep the auto materials as the last rows, under the tests they are for.
-        var autoRows = wanted.Select(id => items.Find(x => IsAutoRow(x) && x.TestID == id)).OfType<CashMemoSubDInvestigation>().ToList();
+        var autoRows = wanted.Select(w => items.Find(x => IsAutoRow(x) && x.TestID == w.Id)).OfType<CashMemoSubDInvestigation>().ToList();
         items.RemoveAll(IsAutoRow);
         items.AddRange(autoRows);
         Renumber(items);
-        return !before.SequenceEqual(items.Select(x => x.TestID));
+        return !before.SequenceEqual(items.Select(x => (x.TestID, x.Quantity)));
     }
 
-    // The needle first, then each material in the order its first test was added.
-    private List<int> Wanted(List<CashMemoSubDInvestigation> items, Func<int, bool> needsBlood, Func<int, int?>? materialOf)
+    /// <summary>The draws (needles) one unit of a test needs: its first sample, and each later sample drawn again.</summary>
+    public static int Draws(IReadOnlyList<LabTestSample> samples) => samples.Count == 0 ? 1 : samples.Where((s, i) => i == 0 || s.NewDraw).Count();
+
+    // The needle first, then each material in the order its first test was added, with how many the bill needs.
+    private List<(int Id, int Quantity)> Wanted(List<CashMemoSubDInvestigation> items, Func<int, bool> needsBlood,
+        Func<int, int?>? materialOf, Func<int, IReadOnlyList<LabTestSample>>? samplesOf)
     {
-        var tests = items.Where(x => !x.PackageId.HasValue && !IsAutoRow(x)).Select(x => x.TestID).ToList();
-        var wanted = new List<int>();
-        if (Needle is not null && tests.Any(id => id != Needle.ID && needsBlood(id))) wanted.Add(Needle.ID);
-        if (materialOf is not null)
-            foreach (var id in tests)
-                if (materialOf(id) is int material && material != id && Materials.ContainsKey(material)) wanted.Add(material);
-        return wanted.Distinct().Where(id => !dismissed.Contains(id)).ToList();
+        var tests = items.Where(x => !x.PackageId.HasValue && !IsAutoRow(x) && x.TestID != Needle?.ID && !Materials.ContainsKey(x.TestID)).ToList();
+        var wanted = new List<(int Id, int Quantity)>();
+        void Want(int id, int quantity)
+        {
+            if (quantity <= 0 || dismissed.Contains(id)) return;
+            var at = wanted.FindIndex(x => x.Id == id);
+            if (at < 0) wanted.Add((id, quantity));
+            else wanted[at] = (id, wanted[at].Quantity + quantity);
+        }
+
+        if (Needle is not null && tests.Any(x => needsBlood(x.TestID)))
+        {
+            // One needle for the bill's first draw; a test taken in several samples adds one per later draw.
+            var extra = tests.Where(x => needsBlood(x.TestID))
+                .Sum(x => (Draws(samplesOf?.Invoke(x.TestID) ?? []) - 1) * Math.Max(1, x.Quantity));
+            Want(Needle.ID, 1 + extra);
+        }
+        var shared = new HashSet<int>();
+        foreach (var test in tests)
+        {
+            var samples = samplesOf?.Invoke(test.TestID) ?? [];
+            if (samples.Count > 0)
+            {
+                foreach (var sample in samples)
+                    if (sample.MaterialID is int own && Materials.ContainsKey(own)) Want(own, Math.Max(1, test.Quantity));
+            }
+            else if (materialOf?.Invoke(test.TestID) is int material && material != test.TestID && Materials.ContainsKey(material) && shared.Add(material))
+                Want(material, 1);
+        }
+        return wanted;
     }
 
     private static void Renumber(List<CashMemoSubDInvestigation> items)

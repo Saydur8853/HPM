@@ -913,6 +913,10 @@ else if (showCollectionModal && modalBill != null)
     private List<CollectionItem> items = [];
     private List<CollectionItem> filteredItems = [];
     private Dictionary<int, Service> cachedServices = [];
+    // Tests taken in several samples (OGTT: Fasting, 1 hr, 2 hrs): one tube per sample.
+    private Dictionary<int, IReadOnlyList<LabTestSample>> cachedSamples = [];
+
+    private IReadOnlyList<LabTestSample>? SamplesOf(int serviceId) => cachedSamples.GetValueOrDefault(serviceId);
     private Dictionary<int, ServiceCategory> cachedCategories = [];
 
     // The same code as Investigations Setup: PAT-1551, IMG-1300, SPL-…, MAT-….
@@ -1071,6 +1075,7 @@ else if (showCollectionModal && modalBill != null)
         if (!force && cachedServices.Count > 0) return;
         cachedCategories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(x => x.ID);
         cachedServices = await db.Services.AsNoTracking().ToDictionaryAsync(x => x.ID);
+        cachedSamples = LabTestSampleText.ByService(await db.LabTestSamples.AsNoTracking().ToListAsync());
         pathologyServices = cachedServices.Where(x => DiagnosticTestRouting.IsPathology(x.Value,
             x.Value.CategoryID.HasValue ? cachedCategories.GetValueOrDefault(x.Value.CategoryID.Value) : null))
             .ToDictionary(x => x.Key, x => x.Value);
@@ -1080,7 +1085,7 @@ else if (showCollectionModal && modalBill != null)
     }
 
     private void BuildCollectionItems(List<CashMemoDInvestigation> memos, Dictionary<(long MemoID, int ServiceID), LabSampleCollection> tracking, List<LabSpecimen> tubes) =>
-        items = SampleCollectionQueue.Build(memos, pathologyServices, tubes, tracking.Values);
+        items = SampleCollectionQueue.Build(memos, pathologyServices, tubes, tracking.Values, cachedSamples);
 
     private void FilterItems() => filteredItems = items.Where(x => x.Matches(statusFilter, search, dateFrom, dateTo)).ToList();
 
@@ -1362,6 +1367,7 @@ else if (showCollectionModal && modalBill != null)
                 cachedCategories = await db.ServiceCategories.AsNoTracking().ToDictionaryAsync(x => x.ID);
                 cachedServices = await db.Services.AsNoTracking().ToDictionaryAsync(x => x.ID);
             }
+            cachedSamples = LabTestSampleText.ByService(await db.LabTestSamples.AsNoTracking().ToListAsync());
             specimenTypes = await SpecimenTypes.ListAsync();
             var prefs = ServiceProvider.GetService<LabSpecimenPreferences>();
             modalContainerDefaults = prefs != null ? await prefs.LoadAsync() : [];
@@ -1369,7 +1375,7 @@ else if (showCollectionModal && modalBill != null)
 
             var allocatedKeys = modalTubes
                 .Where(t => t.Status is not ("Rejected" or "Replaced"))
-                .SelectMany(t => t.Tests.Select(x => (x.MemoItemID, x.Occurrence)))
+                .SelectMany(t => t.Tests.Select(x => (x.MemoItemID, x.Occurrence, x.SampleNo)))
                 .ToHashSet();
 
             modalUnallocatedChoices = [];
@@ -1378,16 +1384,20 @@ else if (showCollectionModal && modalBill != null)
                 if (!cachedServices.TryGetValue(order.TestID, out var service)) continue;
                 var cat = service.CategoryID.HasValue ? cachedCategories.GetValueOrDefault(service.CategoryID.Value) : null;
                 if (!DiagnosticTestRouting.IsPathology(service, cat)) continue;
+                var samples = SamplesOf(order.TestID);
                 for (var n = 1; n <= order.Quantity; n++)
+                for (var s = 1; s <= LabTestSampleText.Count(samples); s++)
                 {
-                    if (!allocatedKeys.Contains((order.ID, n)))
+                    if (!allocatedKeys.Contains((order.ID, n, s)))
                     {
                         modalUnallocatedChoices.Add(new ModalTestChoice
                         {
                             ItemID = order.ID,
                             ServiceID = order.TestID,
                             Occurrence = n,
-                            Name = service.Name ?? $"Test #{order.TestID}",
+                            SampleNo = s,
+                            MaterialID = samples is { Count: > 0 } ? samples[s - 1].MaterialID : null,
+                            Name = LabTestSampleText.With(service.Name ?? $"Test #{order.TestID}", samples, s),
                             Selected = true
                         });
                     }
@@ -1398,8 +1408,8 @@ else if (showCollectionModal && modalBill != null)
             var autoPlan = BuildModalAutoPlan();
             if (autoPlan.Tubes.Count > 0)
             {
-                var manual = autoPlan.Manual.Select(o => (o.ItemID, o.Occurrence)).ToHashSet();
-                foreach (var c in modalUnallocatedChoices) c.Selected = manual.Contains((c.ItemID, c.Occurrence));
+                var manual = autoPlan.Manual.Select(o => (o.ItemID, o.Occurrence, o.SampleNo)).ToHashSet();
+                foreach (var c in modalUnallocatedChoices) c.Selected = manual.Contains((c.ItemID, c.Occurrence, c.SampleNo));
             }
 
             if (recollectTubeId is { } repId)
@@ -1474,7 +1484,9 @@ else if (showCollectionModal && modalBill != null)
                 ItemID = t.MemoItemID,
                 ServiceID = t.ServiceID,
                 Occurrence = t.Occurrence,
-                Name = cachedServices.TryGetValue(t.ServiceID, out var s) ? (s.Name ?? $"Test #{t.ServiceID}") : $"Test #{t.ServiceID}",
+                SampleNo = t.SampleNo,
+                Name = LabTestSampleText.With(cachedServices.TryGetValue(t.ServiceID, out var s) ? (s.Name ?? $"Test #{t.ServiceID}") : $"Test #{t.ServiceID}",
+                    SamplesOf(t.ServiceID), t.SampleNo),
                 Selected = true
             })
             .ToList();
@@ -1509,7 +1521,7 @@ else if (showCollectionModal && modalBill != null)
     {
         if (modalBusy || modalBill == null) return;
         var activeChoices = modalReplacesTubeId != null ? modalReplacesChoices : modalUnallocatedChoices;
-        var selected = activeChoices.Where(x => x.Selected).Select(x => new LabOrderSelection(x.ItemID, x.Occurrence)).ToList();
+        var selected = activeChoices.Where(x => x.Selected).Select(x => new LabOrderSelection(x.ItemID, x.Occurrence, x.SampleNo)).ToList();
         if (selected.Count == 0 || string.IsNullOrWhiteSpace(modalSpecimenType)) return;
 
         modalBusy = true;
@@ -1545,7 +1557,7 @@ else if (showCollectionModal && modalBill != null)
     }
 
     private LabAutoTubePlan.Plan BuildModalAutoPlan() => LabAutoTubePlan.Build(
-        modalUnallocatedChoices.Select(x => new LabAutoTubePlan.Order(x.ItemID, x.ServiceID, x.Occurrence, x.Name)),
+        modalUnallocatedChoices.Select(x => new LabAutoTubePlan.Order(x.ItemID, x.ServiceID, x.Occurrence, x.Name, x.SampleNo, x.MaterialID)),
         id => cachedServices.GetValueOrDefault(id)?.AutoMaterialID,
         id => cachedServices.GetValueOrDefault(id)?.Name,
         id => cachedServices.GetValueOrDefault(id)?.SpecimenType);
@@ -1701,7 +1713,7 @@ else if (showCollectionModal && modalBill != null)
             var user = await GetCurrentUserIdAsync();
             foreach (var planned in plan.Tubes)
                 created.Add(await Specimens.CreateAsync(billId, planned.SpecimenType,
-                    planned.Orders.Select(o => new LabOrderSelection(o.ItemID, o.Occurrence)).ToList(), user));
+                    planned.Orders.Select(o => new LabOrderSelection(o.ItemID, o.Occurrence, o.SampleNo)).ToList(), user));
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { error = ex.Message; }
         catch { error = I18n.T("Could not create tube. Refresh and try again."); }
@@ -1913,7 +1925,8 @@ else if (showCollectionModal && modalBill != null)
                 @foreach (var tube in modalTubes)
                 {
                     var tubeTests = tube.Tests
-                        .Select(t => cachedServices.TryGetValue(t.ServiceID, out var s) ? (s.Name ?? $"Test #{t.ServiceID}") + (t.Occurrence > 1 ? $" (#{t.Occurrence})" : "") : $"Test #{t.ServiceID}")
+                        .Select(t => LabTestSampleText.With(cachedServices.TryGetValue(t.ServiceID, out var s) ? (s.Name ?? $"Test #{t.ServiceID}") + (t.Occurrence > 1 ? $" (#{t.Occurrence})" : "") : $"Test #{t.ServiceID}",
+                            SamplesOf(t.ServiceID), t.SampleNo))
                         .ToList();
                     <div class="sample-modal-tube-row @(modalFocusTubeId == tube.ID ? "focused" : "")">
                         <div class="sample-modal-tube-info">
@@ -2077,7 +2090,7 @@ else if (showCollectionModal && modalBill != null)
     private string TubeTestNames(LabSpecimen tube) => string.Join("\n", tube.Tests
         .OrderBy(t => t.ID)
         .Select(t => cachedServices.TryGetValue(t.ServiceID, out var s) && !string.IsNullOrWhiteSpace(s.Name)
-            ? LabTestShortName.For(s.LabelName, s.Name) + (t.Occurrence > 1 ? $" (#{t.Occurrence})" : "")
+            ? LabTestSampleText.With(LabTestShortName.For(s.LabelName, s.Name) + (t.Occurrence > 1 ? $" (#{t.Occurrence})" : ""), SamplesOf(t.ServiceID), t.SampleNo)
             : $"Test #{t.ServiceID}"));
 
     private static string TubeTestDensityClass(LabSpecimen tube, string tests) =>
@@ -2090,6 +2103,8 @@ else if (showCollectionModal && modalBill != null)
         public long ItemID { get; set; }
         public int ServiceID { get; set; }
         public int Occurrence { get; set; }
+        public int SampleNo { get; set; } = 1;
+        public int? MaterialID { get; set; }
         public string Name { get; set; } = "";
         public bool Selected { get; set; }
     }

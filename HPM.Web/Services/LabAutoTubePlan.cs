@@ -2,9 +2,10 @@ namespace HPM.Web.Services;
 
 // Plans the tubes of a bill from each test's auto material (Tube Purple (EDTA), Urine Pot …): one tube per material,
 // and per sample number, so a test ordered twice gets two tubes. Tests without a material are left for the user.
+// A test taken in several samples (OGTT: Fasting, 1 hr, 2 hrs) names each sample's tube, and each gets a tube of its own.
 public static class LabAutoTubePlan
 {
-    public sealed record Order(long ItemID, int ServiceID, int Occurrence, string Name);
+    public sealed record Order(long ItemID, int ServiceID, int Occurrence, string Name, int SampleNo = 1, int? MaterialID = null);
 
     public sealed record Tube(int MaterialID, string MaterialName, string SpecimenType, int Occurrence, IReadOnlyList<Order> Orders);
 
@@ -16,19 +17,20 @@ public static class LabAutoTubePlan
     public static Plan Build(IEnumerable<Order> orders, Func<int, int?> materialOf, Func<int, string?> materialName,
         Func<int, string?>? specimenOf = null)
     {
-        var tubes = new List<(int Material, string Name, int Occurrence, List<Order> Orders)>();
+        var tubes = new List<(int Material, string Name, int Occurrence, bool Own, List<Order> Orders)>();
         var manual = new List<Order>();
         foreach (var order in orders)
         {
-            var material = materialOf(order.ServiceID);
+            var material = order.MaterialID ?? materialOf(order.ServiceID);
             var name = material is { } id ? materialName(id) : null;
             if (material is not { } materialId || string.IsNullOrWhiteSpace(name))
             {
                 manual.Add(order);
                 continue;
             }
-            var index = tubes.FindIndex(x => x.Material == materialId && x.Occurrence == order.Occurrence);
-            if (index < 0) tubes.Add((materialId, name.Trim(), order.Occurrence, [order]));
+            var own = order.MaterialID.HasValue;
+            var index = own ? -1 : tubes.FindIndex(x => x.Material == materialId && x.Occurrence == order.Occurrence && !x.Own);
+            if (index < 0) tubes.Add((materialId, name.Trim(), order.Occurrence, own, [order]));
             else tubes[index].Orders.Add(order);
         }
         return new Plan(
