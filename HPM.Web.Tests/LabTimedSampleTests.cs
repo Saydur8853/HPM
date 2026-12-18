@@ -62,10 +62,12 @@ public sealed class LabTimedSampleTests
         var samples = LabTestSampleText.ByService(await db.LabTestSamples.AsNoTracking().ToListAsync());
         var services = await db.Services.AsNoTracking().Where(x => x.ID == Ogtt).ToDictionaryAsync(x => x.ID);
 
-        var rows = SampleCollectionQueue.Build([bill], services, tubes, [], samples);
+        var rows = SampleCollectionQueue.Build([bill], services, tubes, [], samples, id => id == Gray ? "Plasma" : null);
 
         Assert.Equal("OGTT (3 sample) · Fasting", Assert.Single(rows, x => x.TubeID != null).TestName);
         var waiting = Assert.Single(rows, x => x.TubeID == null);
+        // The waiting samples show the specimen of their Gray tube, not "Not assigned".
+        Assert.Equal("Plasma", waiting.SpecimenType);
         Assert.Equal([2, 3], waiting.Tests.Select(x => x.SampleNo));
         Assert.Equal(["OGTT (3 sample) · 1 hr after 75 g glucose", "OGTT (3 sample) · 2 hrs after 75 g glucose"], waiting.Tests.Select(x => x.Name));
     }

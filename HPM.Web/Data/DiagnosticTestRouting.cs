@@ -39,7 +39,13 @@ public static class DiagnosticTestRouting
     public static bool IsPathology(Service service, ServiceCategory? category = null) => Resolve(service, category) == Pathology;
     public static bool IsImaging(Service service, ServiceCategory? category = null) => Resolve(service, category) == Imaging;
     public static bool IsProcedure(Service service, ServiceCategory? category = null) => Resolve(service, category) == Procedure;
-    public static bool RequiresSampleCollection(Service service, ServiceCategory? category = null) => IsPathology(service, category);
+    public static bool RequiresSampleCollection(Service service, ServiceCategory? category = null) => IsPathology(service, category) && !TakesNoSample(service);
+
+    /// <summary>Specimen_Type of a lab test that takes no sample (the Mantoux skin test): no tube, no collection, results are entered directly.</summary>
+    public const string NoSample = "No sample";
+
+    public static bool TakesNoSample(Service? service) =>
+        string.Equals(service?.SpecimenType?.Trim(), NoSample, StringComparison.OrdinalIgnoreCase);
 
     public static bool IsDiagnosticCategory(ServiceCategory category) =>
         !string.IsNullOrWhiteSpace(category.DiagnosticType) ||

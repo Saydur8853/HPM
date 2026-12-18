@@ -1,3 +1,4 @@
+using HPM.Web.Data;
 using HPM.Web.Data.Entities;
 
 namespace HPM.Web.Services;
@@ -52,15 +53,31 @@ public static class SampleCollectionQueue
     // Physical tubes own collection status. Legacy per-test tracking is used only for orders without tubes.
     public static List<SampleCollectionQueueItem> Build(IEnumerable<CashMemoDInvestigation> bills,
         IReadOnlyDictionary<int, Service> pathologyServices, IEnumerable<LabSpecimen> specimens,
-        IEnumerable<LabSampleCollection> legacyTracking, IReadOnlyDictionary<int, IReadOnlyList<LabTestSample>>? samples = null)
+        IEnumerable<LabSampleCollection> legacyTracking, IReadOnlyDictionary<int, IReadOnlyList<LabTestSample>>? samples = null,
+        Func<int, string?>? materialSpecimen = null)
     {
+        // A sample still without a tube: the specimen of its tube (Gray → Plasma), else the test's own sample type.
+        string? ExpectedType(SampleCollectionQueueTest test)
+        {
+            var list = samples?.GetValueOrDefault(test.ServiceID);
+            var sample = list is { Count: > 0 } && test.SampleNo >= 1 && test.SampleNo <= list.Count ? list[test.SampleNo - 1] : null;
+            var type = sample?.MaterialID is int material ? materialSpecimen?.Invoke(material) : null;
+            if (string.IsNullOrWhiteSpace(type)) type = pathologyServices.GetValueOrDefault(test.ServiceID)?.SpecimenType;
+            return string.IsNullOrWhiteSpace(type) ? null : type.Trim();
+        }
+        string? CommonType(List<SampleCollectionQueueTest> tests)
+        {
+            var types = tests.Select(ExpectedType).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            return types is [{ } only] ? only : null;
+        }
         var tubesByBill = specimens.ToLookup(x => x.MemoID);
         var tracking = legacyTracking.ToDictionary(x => (x.MemoID, x.ServiceID));
         var rows = new List<SampleCollectionQueueItem>();
         foreach (var bill in bills)
         {
             var tubes = tubesByBill[bill.ID].OrderByDescending(x => x.ID).ToList();
-            var orders = bill.Items.Where(x => pathologyServices.ContainsKey(x.TestID)).ToList();
+            // A test that takes no sample (Mantoux) never waits for a tube.
+            var orders = bill.Items.Where(x => pathologyServices.TryGetValue(x.TestID, out var s) && !DiagnosticTestRouting.TakesNoSample(s)).ToList();
             var grossTotal = bill.Items.Count > 0 ? bill.Items.Sum(x => x.Rate * x.Quantity) : bill.Total;
             var netPayable = Math.Max(0, grossTotal - bill.Discount);
             var dueAmount = Math.Max(0, netPayable - bill.Paid);
@@ -78,7 +95,7 @@ public static class SampleCollectionQueue
                 {
                     MemoID = bill.ID, TubeID = tube?.ID, TubeCodes = tube?.Barcode ?? "", PatientID = bill.PatientID, PatientName = bill.PatientName,
                     Age = bill.Age ?? "—", Sex = bill.Sex ?? "—", Contact = bill.Contact, TransDate = bill.TransDate,
-                    Tests = tests, SpecimenType = tube?.SpecimenType ?? old?.SpecimenType ?? "Not assigned",
+                    Tests = tests, SpecimenType = tube?.SpecimenType ?? old?.SpecimenType ?? CommonType(tests) ?? "Not assigned",
                     Status = tube?.Status ?? old?.Status ?? "Pending", CollectedAt = tube?.CollectedAt ?? old?.CollectedAt,
                     ReceivedAt = tube?.ReceivedAt ?? old?.ReceivedAt, CompletedAt = tube == null ? old?.CompletedAt : completion,
                     DueAmount = dueAmount, IsIpdBill = bill.PatientType == "2"

@@ -1615,6 +1615,51 @@
     private List<DiagnosticRoomAssignment> roomAssignments = [];
     private Dictionary<int, Service> historicalBillServices = [];
     private Dictionary<int, Service> billingMaterials = [];
+
+    // A test removed from a saved bill: a sample already taken in a tube blocks it (reject the tube first);
+    // otherwise the tube no longer carries the test, and the tube's history says so.
+    private async Task ReleaseRemovedLineTubesAsync(HpmDbContext db, long[] removedLineIds, int user)
+    {
+        if (removedLineIds.Length == 0) return;
+        var links = await db.LabSpecimenTests.Include(x => x.Specimen)
+            .Where(x => removedLineIds.Contains(x.MemoItemID)).ToListAsync();
+        var taken = links.Where(x => x.Specimen!.Status is "Collected" or "Received").ToList();
+        if (taken.Count > 0)
+        {
+            var list = string.Join(", ", taken.Select(x => $"{ServiceName(x.ServiceID)} ({x.Specimen!.Barcode})").Distinct());
+            throw new InvalidOperationException(I18n.IsBangla
+                ? $"এই টেস্টের স্যাম্পল টিউবে নেওয়া হয়ে গেছে: {list}। টেস্টটা বাদ দিতে আগে Sample Collection-এ টিউবটা Reject করুন।"
+                : $"A sample was already taken for: {list}. Reject that tube in Sample Collection first, then remove the test.");
+        }
+        foreach (var tube in links.GroupBy(x => x.Specimen!))
+            db.LabSpecimenEvents.Add(new() { SpecimenID = tube.Key.ID, Action = "Test removed", UserID = user,
+                Reason = Clip("Removed from the bill: " + string.Join(", ", tube.Select(x => ServiceName(x.ServiceID)).Distinct()), 300) });
+        db.LabSpecimenTests.RemoveRange(links);
+    }
+
+    private static string Clip(string text, int max) => text.Length <= max ? text : text[..max];
+
+    // A test that takes no sample (Mantoux) is ready for its result at once: nothing waits in Sample Collection.
+    private static LabSampleCollection NewSampleRow(long memoId, int serviceId, string? ownType, int user)
+    {
+        if (!string.Equals(ownType, DiagnosticTestRouting.NoSample, StringComparison.OrdinalIgnoreCase))
+            return new() { MemoID = memoId, ServiceID = serviceId, SpecimenType = ownType ?? "Blood / Specimen", Status = "Pending" };
+        var now = DateTime.Now;
+        return new() { MemoID = memoId, ServiceID = serviceId, SpecimenType = DiagnosticTestRouting.NoSample, Status = "Received",
+            CollectedAt = now, CollectedBy = user, ReceivedAt = now, ReceivedBy = user };
+    }
+
+    // A test's own sample type (Service.Specimen_Type, e.g. "Urine", or "No sample" for the Mantoux test); tests without one stay "Blood / Specimen".
+    private static async Task<Dictionary<int, string>> TestSampleTypesAsync(HpmDbContext db, IEnumerable<int> serviceIds)
+    {
+        var ids = serviceIds.Distinct().ToArray();
+        if (ids.Length == 0) return [];
+        var rows = await db.Services.AsNoTracking()
+            .Where(x => ids.Contains(x.ID) && x.SpecimenType != null && x.SpecimenType != "")
+            .Select(x => new { x.ID, x.SpecimenType })
+            .ToListAsync();
+        return rows.ToDictionary(x => x.ID, x => x.SpecimenType!.Trim());
+    }
     private List<DiagnosticPackage> billPackages = [];
     private bool addingPackage;
     private bool HasPackage => editor.Items.Any(x => x.PackageId.HasValue);
@@ -3692,15 +3737,10 @@
                     db.EmergencyMemos.Add(editor);
                     await db.SaveChangesAsync();
 
+                    var newSampleTypes = await TestSampleTypesAsync(db, editor.Items.Select(x => x.TestID));
                     foreach (var item in editor.Items.Where(x => !billingMaterials.ContainsKey(x.TestID)).DistinctBy(x => x.TestID))
                     {
-                        db.LabSampleCollections.Add(new LabSampleCollection
-                        {
-                            MemoID = editor.ID,
-                            ServiceID = item.TestID,
-                            SpecimenType = "Blood / Specimen",
-                            Status = "Pending"
-                        });
+                        db.LabSampleCollections.Add(NewSampleRow(editor.ID, item.TestID, newSampleTypes.GetValueOrDefault(item.TestID), userId));
                     }
                     await db.SaveChangesAsync();
                 }
@@ -3760,6 +3800,7 @@
                     }
                     var savedItems = existing.Items.ToDictionary(x => x.ID);
                     var retainedIds = editor.Items.Where(x => x.ID != 0).Select(x => x.ID).ToHashSet();
+                    await ReleaseRemovedLineTubesAsync(db, savedItems.Values.Where(x => !retainedIds.Contains(x.ID)).Select(x => x.ID).ToArray(), userId);
                     db.EmergencyMemoItems.RemoveRange(savedItems.Values.Where(x => !retainedIds.Contains(x.ID)));
                     var movedItems = editor.Items.Where(x => x.ID != 0 && savedItems[x.ID].SLNo != x.SLNo).ToList();
                     if (movedItems.Count > 0 || savedItems.Count != retainedIds.Count)
@@ -3786,8 +3827,9 @@
                     var orderedServiceIds = editor.Items.Where(x => !billingMaterials.ContainsKey(x.TestID)).Select(x => x.TestID).Distinct().ToArray();
                     var samples = await db.LabSampleCollections.Where(x => x.MemoID == existing.ID).ToListAsync();
                     db.LabSampleCollections.RemoveRange(samples.Where(x => !orderedServiceIds.Contains(x.ServiceID)));
+                    var addedSampleTypes = await TestSampleTypesAsync(db, orderedServiceIds);
                     foreach (var serviceId in orderedServiceIds.Where(serviceId => samples.All(x => x.ServiceID != serviceId)))
-                        db.LabSampleCollections.Add(new LabSampleCollection { MemoID = existing.ID, ServiceID = serviceId, SpecimenType = "Blood / Specimen", Status = "Pending" });
+                        db.LabSampleCollections.Add(NewSampleRow(existing.ID, serviceId, addedSampleTypes.GetValueOrDefault(serviceId), userId));
 
                     var resultsToRemove = db.LabTestResults.Where(x => x.MemoID == existing.ID);
                     if (orderedServiceIds.Length > 0)
