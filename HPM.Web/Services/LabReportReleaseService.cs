@@ -8,7 +8,7 @@ namespace HPM.Web.Services;
 
 public static class LabReportRules
 {
-    public static readonly string[] Departments = ["Hematology", "Biochemistry", "Immunoassay", "Clinical Pathology", "Microbiology", "Serology", "Histopathology"];
+    public static readonly string[] Departments = ["Hematology", "Biochemistry", "Immunoassay", "Clinical Pathology", "Microbiology", "Serology", "Histopathology", "Molecular"];
     public const string ClinicalCommentName = "Clinical Comment";
     // A result the lab keeps but leaves out of this patient's report (eye closed in result entry):
     // its value stays saved; reports, the patient portal and the completeness check skip it.
