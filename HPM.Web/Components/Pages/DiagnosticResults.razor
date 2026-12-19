@@ -4596,12 +4596,31 @@
                     throw new PublishDependencyException("Tube results are preserved. Review and verify these machine results in Department reports.", "department");
                 var tubeOrders = await db.LabSpecimenTests.Include(x => x.Specimen).Where(x => x.Specimen!.MemoID == selectedMemo.ID && x.ServiceID == activeTestId && x.Specimen.Status == "Received").ToListAsync();
                 var usesTubes = await db.LabSpecimenTests.AnyAsync(x => x.Specimen!.MemoID == selectedMemo.ID && x.ServiceID == activeTestId);
-                if (usesTubes && (tubeOrders.Count != 1 || orderItems.Where(x => x.TestID == activeTestId).Sum(x => x.Quantity) != 1))
-                    throw new PublishDependencyException("Manual entry requires one received tube for this test. Check tube assignment and receipt before continuing.", "specimens");
-                var manualOrder = tubeOrders.SingleOrDefault();
-                if (manualOrder?.Specimen is { } manualTube && (!await db.EmergencyMemos.AnyAsync(x => x.ID == selectedMemo.ID && x.PatientID == manualTube.PatientID) || !await LabSpecimenService.AncestorsUsableAsync(db, manualTube, default)))
-                    throw new PublishDependencyException("The specimen has a patient mismatch or rejected parent. Review this bill's specimen.", "specimens");
+                // A test taken in several samples (OGTT) has one received tube per sample; any other test has one tube.
+                var sampleCount = Math.Max(1, await db.LabTestSamples.CountAsync(x => x.ServiceID == activeTestId));
+                var tubesComplete = sampleCount == 1
+                    ? tubeOrders.Count == 1
+                    : tubeOrders.Count == sampleCount && tubeOrders.All(x => x.SampleNo >= 1 && x.SampleNo <= sampleCount)
+                        && tubeOrders.Select(x => x.SampleNo).Distinct().Count() == sampleCount;
+                if (usesTubes && (!tubesComplete || orderItems.Where(x => x.TestID == activeTestId).Sum(x => x.Quantity) != 1))
+                    throw new PublishDependencyException(sampleCount > 1
+                        ? $"Manual entry requires a received tube for each of this test's {sampleCount} samples. Check tube assignment and receipt before continuing."
+                        : "Manual entry requires one received tube for this test. Check tube assignment and receipt before continuing.", "specimens");
+                foreach (var manualTube in tubeOrders.Select(x => x.Specimen!))
+                {
+                    if (!await db.EmergencyMemos.AnyAsync(x => x.ID == selectedMemo.ID && x.PatientID == manualTube.PatientID) || !await LabSpecimenService.AncestorsUsableAsync(db, manualTube, default))
+                        throw new PublishDependencyException("The specimen has a patient mismatch or rejected parent. Review this bill's specimen.", "specimens");
+                }
+                var manualOrder = tubeOrders.OrderBy(x => x.SampleNo).FirstOrDefault();
                 var configuredParameters = await db.LabTestParameters.Where(x => x.ServiceID == activeTestId).ToListAsync();
+                // Several samples: the k-th parameter is measured in sample k's tube (as the gateway maps it), when they line up.
+                var sampleParameterOrder = configuredParameters.Where(p => !p.IsHeading).OrderBy(p => p.SortOrder).ThenBy(p => p.ID).Select(p => p.ID).ToList();
+                LabSpecimenTest? OrderFor(int? parameterId)
+                {
+                    if (sampleCount < 2 || sampleParameterOrder.Count != sampleCount || parameterId is not int id) return manualOrder;
+                    var sampleNo = sampleParameterOrder.IndexOf(id) + 1;
+                    return tubeOrders.FirstOrDefault(x => x.SampleNo == sampleNo) ?? manualOrder;
+                }
                 var rowsToSave = validRows.Where(x => !IsPathologyMode || !IsClinicalCommentRow(x)
                     || !string.IsNullOrWhiteSpace(x.ResultValue)
                     || configuredParameters.Any(p => p.ID == x.ParameterID || p.ParameterName.Trim() == x.ParameterName.Trim())).ToList();
@@ -4629,6 +4648,8 @@
                 {
                     var original = existing.FirstOrDefault(x => x.MachineValue != null && string.Equals(x.ParameterName.Trim(), r.ParameterName.Trim(), StringComparison.OrdinalIgnoreCase));
                     var edited = original != null && !string.Equals(original.MachineValue!.Trim(), (r.ResultValue ?? "").Trim(), StringComparison.Ordinal);
+                    var parameterId = configuredParameters.SingleOrDefault(x => x.ParameterName.Trim() == r.ParameterName.Trim())?.ID;
+                    var rowOrder = OrderFor(parameterId);
                     db.LabTestResults.Add(new LabTestResult
                     {
                         MachineValue = original?.MachineValue,
@@ -4639,10 +4660,10 @@
                         MemoID = selectedMemo.ID,
                         ServiceID = activeTestId,
                         ParameterName = r.ParameterName.Trim(),
-                        ParameterID = configuredParameters.SingleOrDefault(x => x.ParameterName.Trim() == r.ParameterName.Trim())?.ID,
-                        SpecimenID = manualOrder?.SpecimenID,
-                        MemoItemID = manualOrder?.MemoItemID,
-                        Occurrence = manualOrder?.Occurrence,
+                        ParameterID = parameterId,
+                        SpecimenID = rowOrder?.SpecimenID,
+                        MemoItemID = rowOrder?.MemoItemID,
+                        Occurrence = rowOrder?.Occurrence,
                         ResultValue = r.ResultValue ?? "",
                         Unit = string.IsNullOrWhiteSpace(r.Unit) ? null : r.Unit.Trim(),
                         ReferenceRange = string.IsNullOrWhiteSpace(r.ReferenceRange) ? null : r.ReferenceRange.Trim(),
