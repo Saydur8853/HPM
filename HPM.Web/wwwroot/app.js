@@ -2696,3 +2696,25 @@ window.hpmLabScanner = (function () {
     window.addEventListener('pointerdown', sendAll, true);
     window.addEventListener('submit', sendAll, true);
 })();
+
+// Pathology results: the reference range popup sits over the scrolling result table, so it is placed
+// beside its cell in window coordinates (below it, or above when the cell is low on the screen).
+window.hpmRefPop = {
+    place: function (cell) {
+        if (!cell || !cell.getBoundingClientRect) return;
+        const r = cell.getBoundingClientRect();
+        const width = Math.min(340, window.innerWidth - 16);
+        const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8));
+        cell.style.setProperty('--ref-pop-left', left + 'px');
+        if (r.bottom > window.innerHeight * 0.6) {
+            cell.style.setProperty('--ref-pop-top', 'auto');
+            cell.style.setProperty('--ref-pop-bottom', Math.max(8, window.innerHeight - r.top + 6) + 'px');
+        } else {
+            cell.style.setProperty('--ref-pop-top', (r.bottom + 6) + 'px');
+            cell.style.setProperty('--ref-pop-bottom', 'auto');
+        }
+    }
+};
+document.addEventListener('scroll', function () {
+    document.querySelectorAll('.results-ref-cell.is-open').forEach(function (cell) { window.hpmRefPop.place(cell); });
+}, true);
