@@ -1662,6 +1662,17 @@
                     <div style="font-size:12px; font-weight:700; color:#334155;">@(string.IsNullOrWhiteSpace(editingNoteId) ? I18n.T("Add New Analyzer / Method Note") : I18n.T("Edit Analyzer / Method Note"))</div>
                     <input type="text" class="classic-input" @bind="noteFormTitle" placeholder="@I18n.T("Short Title (e.g. Sysmex XN-1000, CLIA, ICT Rapid)")" />
                     <textarea class="classic-input" rows="2" @bind="noteFormText" style="min-height:58px !important; padding:6px 8px !important;" placeholder="@I18n.T("Full note text to print on report...")"></textarea>
+                    <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:11.5px; color:#475569;">
+                        <span style="font-weight:600;">@I18n.T("Auto-fill when results come from:", "এই মেশিন থেকে রেজাল্ট এলে নিজে বসবে:")</span>
+                        @foreach (var (devId, devName) in NoteDevices)
+                        {
+                            var on = noteFormDevices.Contains(devId);
+                            <button type="button" aria-pressed="@(on ? "true" : "false")" @onclick="() => ToggleNoteDevice(devId)"
+                                    style="display:inline-flex !important; align-items:center; gap:4px; width:auto !important; height:auto !important; min-height:0 !important; margin:0 !important; padding:3px 10px !important; font-size:11.5px !important; font-weight:600; line-height:1.3; border:1px solid @(on ? "#2563eb" : "#cbd5e1") !important; border-radius:999px !important; background:@(on ? "#eff6ff" : "#fff") !important; color:@(on ? "#1d4ed8" : "#475569") !important; box-shadow:none !important; cursor:pointer;">
+                                @(on ? "✓ " : "")@devName
+                            </button>
+                        }
+                    </div>
                     <div style="display:flex; gap:8px; justify-content:flex-end;">
                         @if (!string.IsNullOrWhiteSpace(editingNoteId))
                         {
@@ -1684,7 +1695,13 @@
                             @foreach (var p in analyzerNotePresets)
                             {
                                 <tr>
-                                    <td style="font-weight:700; font-size:11.5px;">@p.Title</td>
+                                    <td style="font-weight:700; font-size:11.5px;">
+                                        @p.Title
+                                        @if (p.Devices.Count > 0)
+                                        {
+                                            <div style="font-weight:500; font-size:10.5px; color:#2563eb; margin-top:2px;">⚡ @string.Join(", ", p.Devices.Select(NoteDeviceName))</div>
+                                        }
+                                    </td>
                                     <td style="font-size:11.5px; color:#475569;">@p.NoteText</td>
                                     <td style="text-align:center; white-space:nowrap;">
                                         <button type="button" class="tickets-icon-action" @onclick="() => UseAnalyzerNotePreset(p)" title="@I18n.T("Use this note")">✓</button>
@@ -2011,6 +2028,10 @@
     private string editingNoteId = "";
     private string noteFormTitle = "";
     private string noteFormText = "";
+    private HashSet<string> noteFormDevices = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly (string Id, string Name)[] NoteDevices =
+        [("BC760", "BC-760"), ("BS240", "BS-240"), ("MAGLUMI800", "MAGLUMI 800"), ("ST200", "ST-200"), ("FINECARE", "Finecare"), ("BW200", "BW-200")];
+    private static string NoteDeviceName(string id) => NoteDevices.FirstOrDefault(d => string.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase)).Name ?? id;
     private bool showConsultantModal;
     private int editingConsultantId;
     private string consultantName = "";
@@ -2025,6 +2046,8 @@
         public string Id { get; set; } = Guid.NewGuid().ToString("N");
         public string Title { get; set; } = "";
         public string NoteText { get; set; } = "";
+        /// <summary>Analyzers (gateway device IDs) whose results put this note on the report by themselves.</summary>
+        public List<string> Devices { get; set; } = [];
     }
     private string loadedModeKey = "";
     private string CurrentRouteModeKey => IsSpecialMode ? "special" : IsImagingMode ? "imaging" : "pathology";
@@ -3674,6 +3697,13 @@
         {
             analyzerMethodNote = "";
             selectedNotePresetId = "";
+            // No note chosen yet: results from an analyzer bring that analyzer's note.
+            var auto = AutoNotePresetFor(testId);
+            if (auto != null)
+            {
+                analyzerMethodNote = auto.NoteText;
+                selectedNotePresetId = auto.Id;
+            }
         }
 
         var templates = await db.LabTestParameters.AsNoTracking()
@@ -5994,6 +6024,7 @@
             {
                 var json = await File.ReadAllTextAsync(AnalyzerNotesFilePath);
                 analyzerNotePresets = JsonSerializer.Deserialize<List<AnalyzerNotePreset>>(json) ?? [];
+                foreach (var p in analyzerNotePresets) p.Devices ??= [];
             }
         }
         catch
@@ -6119,13 +6150,30 @@
         showAnalyzerNoteModal = true;
     }
     private void CloseAnalyzerNoteModal() => showAnalyzerNoteModal = false;
-    private void ResetAnalyzerNoteForm() { editingNoteId = ""; noteFormTitle = ""; noteFormText = ""; }
+    private void ResetAnalyzerNoteForm() { editingNoteId = ""; noteFormTitle = ""; noteFormText = ""; noteFormDevices.Clear(); }
+
+    private void ToggleNoteDevice(string id)
+    {
+        if (!noteFormDevices.Remove(id)) noteFormDevices.Add(id);
+    }
+
+    /// <summary>The note preset tied to the analyzer this test's results came from, if any.</summary>
+    private AnalyzerNotePreset? AutoNotePresetFor(int testId)
+    {
+        var device = machineDraft.Runs.FirstOrDefault(r => r.Id == selectedMachineRun)?.Device
+            ?? allResults.Where(r => r.ServiceID == testId && r.MachineSourceResult != null)
+                .Select(r => r.MachineSourceResult!.DeviceID).FirstOrDefault(d => !string.IsNullOrWhiteSpace(d))
+            ?? (machineDraft.Runs.Count == 1 ? machineDraft.Runs[0].Device : null);
+        if (string.IsNullOrWhiteSpace(device)) return null;
+        return analyzerNotePresets.FirstOrDefault(p => p.Devices.Any(d => string.Equals(d, device, StringComparison.OrdinalIgnoreCase)));
+    }
 
     private void EditAnalyzerNotePreset(AnalyzerNotePreset p)
     {
         editingNoteId = p.Id;
         noteFormTitle = p.Title;
         noteFormText = p.NoteText;
+        noteFormDevices = new(p.Devices, StringComparer.OrdinalIgnoreCase);
     }
 
     private void UseAnalyzerNotePreset(AnalyzerNotePreset p)
@@ -6139,6 +6187,9 @@
     private async Task SaveAnalyzerNotePresetAsync()
     {
         if (string.IsNullOrWhiteSpace(noteFormTitle) || string.IsNullOrWhiteSpace(noteFormText)) return;
+        // One analyzer brings one note: a machine ticked here leaves any other note.
+        foreach (var other in analyzerNotePresets.Where(x => x.Id != editingNoteId))
+            other.Devices.RemoveAll(d => noteFormDevices.Contains(d));
         if (!string.IsNullOrWhiteSpace(editingNoteId))
         {
             var existing = analyzerNotePresets.FirstOrDefault(x => x.Id == editingNoteId);
@@ -6146,11 +6197,12 @@
             {
                 existing.Title = noteFormTitle.Trim();
                 existing.NoteText = noteFormText.Trim();
+                existing.Devices = noteFormDevices.ToList();
             }
         }
         else
         {
-            var created = new AnalyzerNotePreset { Title = noteFormTitle.Trim(), NoteText = noteFormText.Trim() };
+            var created = new AnalyzerNotePreset { Title = noteFormTitle.Trim(), NoteText = noteFormText.Trim(), Devices = noteFormDevices.ToList() };
             analyzerNotePresets.Add(created);
             selectedNotePresetId = created.Id;
             analyzerMethodNote = created.NoteText;
