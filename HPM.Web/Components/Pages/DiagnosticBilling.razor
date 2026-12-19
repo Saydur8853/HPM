@@ -545,6 +545,7 @@
                                     <span class="pcol-name">@I18n.T("Test")</span>
                                     <span class="pcol-rate">@I18n.T("Rate")</span>
                                     <span class="pcol-qty">@I18n.T("Qty")</span>
+                                    <span class="pcol-disc">@I18n.T("Disc %", "ছাড় %")</span>
                                     <span class="pcol-amount">@I18n.T("Amount")</span>
                                     <span class="pcol-del" aria-hidden="true"></span>
                                 </div>
@@ -636,6 +637,18 @@
                                                     }
                                                 </span>
                                                 <span class="pcol-qty">@item.Quantity</span>
+                                                <span class="pcol-disc">
+                                                    @if (CanEditRowDiscount(item))
+                                                    {
+                                                        <input type="number" min="0" max="100" step="any" inputmode="decimal" class="diag-row-disc-input"
+                                                               aria-label="@I18n.T($"Discount % on {ServiceName(item.TestID)}", $"{ServiceName(item.TestID)}-এ ছাড় %")"
+                                                               title="@I18n.T("Discount on this test only (0–100%)", "শুধু এই টেস্টের ছাড় (০–১০০%)")"
+                                                               placeholder="0" disabled="@saving"
+                                                               value="@(item.DiscountPercent is > 0m ? item.DiscountPercent.Value.ToString("0.##") : "")"
+                                                               @oninput="e => PreviewRowDiscount(item, e.Value?.ToString())"
+                                                               @onchange="e => SetRowDiscount(item, e.Value?.ToString())" />
+                                                    }
+                                                </span>
                                                 @{ var ownDisc = OwnItemDiscount(item); }
                                                 <strong class="pcol-amount">
                                                     @if (ownDisc > 0)
@@ -780,7 +793,9 @@
                                     <div class="diag-totals-row input-row">
                                         <span class="totals-label">@I18n.T("Received"):</span>
                                         <div class="totals-input-wrap">
-                                            <InputNumber id="diag-paid-input" class="classic-input diag-tot-input" @bind-Value="editor.Paid" @bind-Value:after="PaidChanged" />
+                                            <input id="diag-paid-input" type="text" inputmode="decimal" autocomplete="off" class="classic-input diag-tot-input"
+                                                   value="@editor.Paid.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)"
+                                                   @oninput="e => PaidTyped(e.Value?.ToString())" @onchange="e => PaidTyped(e.Value?.ToString())" />
                                         </div>
                                     </div>
 
@@ -1307,7 +1322,7 @@
                         <tr class="@(item.PackageId.HasValue ? "diag-receipt-package-item" : "")">
                             <td class="a5-cell-code">@TestCode(item.TestID)</td>
                             <td class="a5-cell-name diag-receipt-test-name">@ServiceName(item.TestID)@foreach (var line in SampleLines(SamplesOf(item.TestID))) { <div class="diag-receipt-sample">· @line</div> }</td>
-                            <td class="a5-cell-disc" style="text-align: center;">@(item.DiscountPercent is > 0m && OwnItemDiscount(item) > 0 ? $"{item.DiscountPercent.Value:0.##}%" : "—")</td>
+                            <td class="a5-cell-disc" style="text-align: center;">@ReceiptRowDiscount(item)</td>
                             <td class="a5-cell-delivery">@GetExpectedDelivery(editor.TransDate, item.TestID)</td>
                             <td class="a5-cell-qty" style="text-align: center;">@item.Quantity</td>
                             <td class="a5-cell-price" style="text-align: right; white-space: nowrap;">@if (OwnItemDiscount(item) is > 0 and var a5Disc) { <del class="diag-receipt-gross">@((item.Rate * item.Quantity).ToString("N2"))</del> @((item.Rate * item.Quantity - a5Disc).ToString("N2")) } else { @((item.Rate * item.Quantity).ToString("N2")) }</td>
@@ -1370,7 +1385,7 @@
                         @if (billLevelDiscount > 0)
                         {
                             <div class="a5-fin-row">
-                                <span>@(DiscountPercentLabel is { Length: > 0 } percent ? $"(-)Discount {percent}" : "(-)Discount Tk.")</span>
+                                <span>@BillDiscountReceiptLabel</span>
                                 <span class="a5-colon">:</span>
                                 <span class="a5-fin-val">@billLevelDiscount.ToString("N2")</span>
                             </div>
@@ -3520,6 +3535,33 @@
     private decimal OwnItemDiscount(CashMemoSubDInvestigation item) =>
         TakesNoDiscount(item) ? 0m : DiagnosticBillDiscount.ItemDiscount(item.Rate * item.Quantity, item.DiscountPercent);
 
+    // A test's own discount can be set on its row in Selected tests: not on materials, packages,
+    // "Not Applicable" tests or IPD bills (IPD discounts are given on the final bill).
+    private bool CanEditRowDiscount(CashMemoSubDInvestigation item) => !isIpdMode && !TakesNoDiscount(item);
+
+    // While typing: apply each valid 0–100 value at once so Amount and Payable follow the keys.
+    // Empty or half-typed text waits for the change event, which also reports a wrong value.
+    private void PreviewRowDiscount(CashMemoSubDInvestigation item, string? text)
+    {
+        if (!CanEditRowDiscount(item) || !TryParseRate((text ?? string.Empty).Trim(), out var pct) || pct < 0 || pct > 100) return;
+        item.DiscountPercent = pct > 0 ? pct : null;
+        RecalculateTotals();
+    }
+
+    private void SetRowDiscount(CashMemoSubDInvestigation item, string? text)
+    {
+        if (!CanEditRowDiscount(item)) return;
+        var trimmed = (text ?? string.Empty).Trim();
+        if (trimmed.Length == 0) item.DiscountPercent = null;
+        else if (TryParseRate(trimmed, out var pct) && pct >= 0 && pct <= 100) item.DiscountPercent = pct > 0 ? pct : null;
+        else
+        {
+            Fail(I18n.IsBangla ? "টেস্টের ছাড় ০ থেকে ১০০%-এর মধ্যে লিখুন।" : "Enter the test discount as 0 to 100%.",
+                null, I18n.IsBangla ? "ছাড় % ঠিক করুন" : "Check the discount %");
+        }
+        RecalculateTotals();
+    }
+
     private void HandleDiscountPercentChange(ChangeEventArgs e)
     {
         if (decimal.TryParse(e.Value?.ToString(), out var p))
@@ -3539,7 +3581,16 @@
         RecalculateTotals();
     }
 
-    private void PaidChanged() => paidManuallyEdited = true;
+    // Received follows the keys: an emptied box means nothing received (0), so the whole payable becomes due.
+    // Half-typed text such as "12." keeps the last number until it parses.
+    private void PaidTyped(string? text)
+    {
+        var t = (text ?? string.Empty).Trim();
+        if (t.Length == 0) editor.Paid = 0;
+        else if (TryParseRate(t, out var paid) && paid >= 0) editor.Paid = paid;
+        else return;
+        paidManuallyEdited = true;
+    }
 
     private async Task<bool> SaveBillAsync(bool printAfterSave)
     {
@@ -4529,6 +4580,37 @@
 
     private string DiscountPercentLabel =>
         editor.BillDiscountPercent is > 0m and <= 100m ? $"({editor.BillDiscountPercent.Value:0.##}%)" : "";
+
+    // Receipt: the bill-discount % entered, and the part of the bill discount it gave (the rest is the fixed amount).
+    private decimal? ReceiptBillPercent => editor.BillDiscountPercent is > 0m and <= 100m ? editor.BillDiscountPercent
+        : !isIpdMode && discountPercent is > 0m and <= 100m ? discountPercent : null;
+    private decimal ReceiptPercentPart => ReceiptBillPercent is decimal p
+        ? Math.Min(billLevelDiscount, Math.Round(discountableTotal * p / 100m, 2, MidpointRounding.AwayFromZero)) : 0m;
+    private decimal ReceiptFixedPart => Math.Max(0m, billLevelDiscount - ReceiptPercentPart);
+
+    /// <summary>
+    /// Discount row of the receipt. The % applies only to the tests that take the bill discount (not materials,
+    /// "No discount" tests, tests with their own % or package items), so when those are on the bill the row names
+    /// the amount it was taken from: "(-)Discount (50% of Tk 200.00)" beside Item Total 220.
+    /// </summary>
+    private string BillDiscountReceiptLabel
+    {
+        get
+        {
+            if (ReceiptBillPercent is not decimal p) return "(-)Discount Tk.";
+            var whole = discountableTotal >= grossTotal;
+            var fixedPart = ReceiptFixedPart > 0m ? $" + Tk {ReceiptFixedPart:N2}" : "";
+            return whole && fixedPart.Length == 0 ? $"(-)Discount ({p:0.##}%)" : $"(-)Discount ({p:0.##}% of Tk {discountableTotal:N2}{fixedPart})";
+        }
+    }
+
+    /// <summary>Discount column of a receipt row: the test's own %, or its share of the bill discount; "—" for rows that take none.</summary>
+    private string ReceiptRowDiscount(CashMemoSubDInvestigation item)
+    {
+        if (OwnItemDiscount(item) > 0 && item.DiscountPercent is decimal own) return $"{own:0.##}%";
+        if (item.PackageId.HasValue || TakesNoDiscount(item) || billLevelDiscount <= 0 || item.DiscountAmount <= 0) return "—";
+        return ReceiptBillPercent is decimal p && ReceiptFixedPart == 0m ? $"{p:0.##}%" : item.DiscountAmount.ToString("N2");
+    }
 
     private string UserName(int userId) =>
         userNamesById.TryGetValue(userId, out var name) && !string.IsNullOrWhiteSpace(name) ? name : $"User #{userId}";
