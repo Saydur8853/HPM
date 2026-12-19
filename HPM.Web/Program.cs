@@ -88,12 +88,13 @@ builder.Services.AddScoped<PatientSelectionState>();
 builder.Services.AddScoped<PublicAppointmentBooking>();
 builder.Services.AddScoped<PatientDocumentService>();
 builder.Services.AddScoped<SampleCollectorLog>();
-builder.Services.AddSingleton(sp => new LabPrintPreferences(Path.Combine(
-    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", "lab-print-preferences.json")));
-builder.Services.AddSingleton(sp => new LabSpecimenPreferences(Path.Combine(
-    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", "lab-specimen-defaults.json")));
-builder.Services.AddSingleton(sp => new LabTubeLabelPreferences(Path.Combine(
-    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", "lab-tube-label-sizes.json")));
+// Files written while running live in HPM_SETTINGS_DIR (a persistent volume in Docker), see AppSettingsFiles.
+builder.Services.AddSingleton(sp => new LabPrintPreferences(AppSettingsFiles.PathFor(
+    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "lab-print-preferences.json")));
+builder.Services.AddSingleton(sp => new LabSpecimenPreferences(AppSettingsFiles.PathFor(
+    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "lab-specimen-defaults.json")));
+builder.Services.AddSingleton(sp => new LabTubeLabelPreferences(AppSettingsFiles.PathFor(
+    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "lab-tube-label-sizes.json")));
 builder.Services.AddSingleton<UserWorkspacePreferences>();
 builder.Services.AddSingleton<StoreInventoryService>();
 builder.Services.AddSingleton<LedgerReportingService>();
@@ -104,8 +105,8 @@ builder.Services.AddSingleton<LabSpecimenTypeService>();
 builder.Services.AddSingleton<BillScanService>();
 builder.Services.AddScoped<ReportPrintRequests>();
 builder.Services.AddSingleton<LabReportReleaseService>();
-builder.Services.AddSingleton(sp => new LabCatalogService(Path.Combine(
-    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", LabCatalogService.BackupFileName), sp,
+builder.Services.AddSingleton(sp => new LabCatalogService(AppSettingsFiles.PathFor(
+    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, LabCatalogService.BackupFileName), sp,
     sp.GetRequiredService<ILogger<LabCatalogService>>()));
 builder.Services.AddSingleton(sp => new DiagnosticStarterCatalogService(Path.Combine(
     sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", LabCatalogService.FileName),
