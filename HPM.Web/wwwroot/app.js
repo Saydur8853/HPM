@@ -1486,12 +1486,27 @@ window.hpm = {
         }, 0);
     },
 
+    // Tube stickers: shrink each label's test list until it fits above "Col. by", so nothing is cut.
+    // The size is set inline, so it travels with the label into the print frame.
+    fitTubeLabels: function (root) {
+        (root || document).querySelectorAll('.lab-unique-tube-label.is-sticker .sample-sticker-tests').forEach(el => {
+            el.style.fontSize = '';
+            if (!el.clientHeight) return;
+            let size = parseFloat(getComputedStyle(el).fontSize) || 8;
+            while (el.scrollHeight > el.clientHeight + 0.5 && size > 4.5) {
+                size -= 0.25;
+                el.style.fontSize = size + 'px';
+            }
+        });
+    },
+
     printElement: function (elementId, title) {
         if (elementId === 'patient-print' || elementId === 'patient-card-print') {
             return this.printPatientCard(elementId, title);
         }
         const source = document.getElementById(elementId);
         if (!source) return;
+        this.fitTubeLabels(source);
 
         const safeTitle = String(title || 'Diagnostic Report').replace(/[<>&"']/g, '');
         const frame = document.createElement('iframe');
@@ -1505,7 +1520,7 @@ window.hpm = {
         const printWindow = frame.contentWindow;
         const isTubeLabelBatch = source && source.classList.contains('lab-tube-label-batch');
         const isUniqueTubeLabel = !isTubeLabelBatch && (elementId === 'unique-tube-label' || (source && source.classList.contains('lab-unique-tube-label')));
-        const labelWidth = Math.min(75, Math.max(40, Number(source.dataset.labelWidth) || 50));
+        const labelWidth = Math.min(75, Math.max(30, Number(source.dataset.labelWidth) || 50));
         const labelHeight = Math.min(60, Math.max(25, Number(source.dataset.labelHeight) || 32));
         const isTubeLabel = isTubeLabelBatch || isUniqueTubeLabel || elementId === 'sample-sticker-print' || elementId === 'tube-label-print' || elementId === 'imaging-tag-print' || (source && (source.classList.contains('specimen-tube-label') || source.classList.contains('tube-labels-container') || source.classList.contains('sample-sticker-label') || source.classList.contains('imaging-study-tag')));
         const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || elementId === 'ticket-thermal-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt, .thermal-sheet'))));
