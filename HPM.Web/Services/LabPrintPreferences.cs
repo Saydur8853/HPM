@@ -5,9 +5,10 @@ namespace HPM.Web.Services;
 // Shared hospital print preference, persisted independently of individual reports.
 public sealed class LabPrintPreferences(string settingsPath)
 {
-    public const decimal DefaultHeaderGapCm = 6m;
+    public const decimal DefaultHeaderGapCm = 3.5m;
+    public const decimal DefaultFooterGapCm = 3m;
     private readonly SemaphoreSlim gate = new(1, 1);
-    public sealed record Settings(decimal HeaderGapCm, decimal FooterGapCm = 0m);
+    public sealed record Settings(decimal HeaderGapCm, decimal FooterGapCm = DefaultFooterGapCm);
 
     public async Task<decimal> LoadAsync() => (await LoadGapsAsync()).HeaderGapCm;
 
@@ -26,7 +27,7 @@ public sealed class LabPrintPreferences(string settingsPath)
         if (!File.Exists(settingsPath)) return new(DefaultHeaderGapCm);
         var settings = JsonSerializer.Deserialize<Settings>(await File.ReadAllTextAsync(settingsPath));
         return new(settings is { HeaderGapCm: >= 0 and <= 7 } ? settings.HeaderGapCm : DefaultHeaderGapCm,
-            settings is { FooterGapCm: >= 0 and <= 5 } ? settings.FooterGapCm : 0m);
+            settings is { FooterGapCm: >= 0 and <= 5 } ? settings.FooterGapCm : DefaultFooterGapCm);
     }
 
     public Task SaveAsync(decimal gapCm) => SaveGapAsync(gapCm, footer: false);
