@@ -4044,6 +4044,14 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("int")
                         .HasColumnName("Completed_By");
 
+                    b.Property<bool>("HandSignCheck")
+                        .HasColumnType("bit")
+                        .HasColumnName("Hand_Sign_Check");
+
+                    b.Property<bool>("HandSignFinal")
+                        .HasColumnType("bit")
+                        .HasColumnName("Hand_Sign_Final");
+
                     b.Property<long>("MemoID")
                         .HasColumnType("bigint")
                         .HasColumnName("Memo_ID");

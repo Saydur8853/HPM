@@ -2023,6 +2023,8 @@
     private bool IsManualExtra(LabTestResult row) => row.SpecimenID == null && manualExtraNames.Contains(row.ParameterName?.Trim() ?? "");
     private string currentUserDisplayName = "Lab Technician";
     private string checkedByTechnologist = "";
+    // Sign by hand: the report prints no digital signature for Check By / Finalize By. Kept with every test of the page.
+    private bool handSignCheck, handSignFinal;
     private string defaultTechnologist = "";
     private List<string> managedTechnologists = [];
     private bool showTechnologistModal;
@@ -3096,6 +3098,7 @@
                                             @onclick="OpenTechnologistModal">
                                         @I18n.T("Manage")
                                     </button>
+                                    @HandSignToggle(final: false)
                                 </div>
 
                                 <div style="display:flex; align-items:center; gap:8px; flex:1 1 320px; min-width:0; flex-wrap:nowrap;">
@@ -3153,6 +3156,7 @@
                                     <button type="button" class="btn btn-secondary tickets-btn" style="height:28px; padding:0 10px; font-size:11px; white-space:nowrap; flex-shrink:0;" @onclick="OpenConsultantModal">
                                         @I18n.T("Manage")
                                     </button>
+                                    @HandSignToggle(final: true)
                                 </div>
 
                                 <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; flex-shrink:0;">
@@ -3708,6 +3712,8 @@
         checkedByTechnologist = !string.IsNullOrWhiteSpace(currentSample?.Technologist)
             ? currentSample.Technologist
             : DefaultManagedTechnologist;
+        handSignCheck = currentSample?.HandSignCheck == true;
+        handSignFinal = currentSample?.HandSignFinal == true;
         if (currentSample != null && !string.IsNullOrWhiteSpace(currentSample.Remarks))
         {
             analyzerMethodNote = currentSample.Remarks;
@@ -5147,6 +5153,42 @@
     // True when the active test has values delivered by an analyzer (their original is kept in MachineValue).
     private bool ActiveTestHasAnalyzerValues => !IsImagingMode && allResults.Any(x => x.ServiceID == activeTestId && x.MachineValue != null);
     private static int? CurrentUserId(ClaimsPrincipal principal) => int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
+    // "Hand sign" beside Check By / Finalize By: that person signs the printed report by hand, so it carries no
+    // digital signature for them. Saved at once on every test of the page, so each print and reprint follows it.
+    private RenderFragment HandSignToggle(bool final) => @<label style="display:inline-flex; flex-direction:row; align-items:center; gap:5px; width:auto; margin:0; font-size:11px; font-weight:600; color:#475569; white-space:nowrap; flex-shrink:0; cursor:pointer;"
+        title="@(I18n.IsBangla ? (final ? "Finalize By হাতে সই করবেন: রিপোর্টে তাঁর ডিজিটাল সিগনেচার প্রিন্ট হবে না" : "Check By হাতে সই করবেন: রিপোর্টে তাঁর ডিজিটাল সিগনেচার প্রিন্ট হবে না") : (final ? "Finalize By signs by hand: the report prints no digital signature for them" : "Check By signs by hand: the report prints no digital signature for them"))">
+        <input type="checkbox" style="width:14px; height:14px; min-width:0; min-height:0; margin:0; padding:0; flex:none; accent-color:#0369a1;"
+               checked="@(final ? handSignFinal : handSignCheck)" disabled="@(selectedMemo == null || handSignBusy)"
+               @onchange="e => SetHandSignAsync(final, e.Value is true)" />
+        <span>@I18n.T("Hand sign", "হাতে সই")</span>
+    </label>;
+
+    private bool handSignBusy;
+
+    private async Task SetHandSignAsync(bool final, bool on)
+    {
+        if (selectedMemo == null || handSignBusy) return;
+        var memoId = selectedMemo.ID;
+        var ids = SheetTestIds;
+        handSignBusy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var rows = await db.LabSampleCollections.Where(x => x.MemoID == memoId && ids.Contains(x.ServiceID)).ToListAsync();
+            foreach (var row in rows) { if (final) row.HandSignFinal = on; else row.HandSignCheck = on; }
+            await db.SaveChangesAsync();
+            if (final) handSignFinal = on; else handSignCheck = on;
+            foreach (var sample in sheetSections.Values.Select(s => s.Sample).Append(currentSample).OfType<LabSampleCollection>())
+                if (sample.MemoID == memoId && ids.Contains(sample.ServiceID)) { if (final) sample.HandSignFinal = on; else sample.HandSignCheck = on; }
+            var who = final ? "Finalize By" : "Check By";
+            Success(on
+                ? (I18n.IsBangla ? $"{who} হাতে সই করবেন: রিপোর্টে ডিজিটাল সিগনেচার প্রিন্ট হবে না।" : $"{who} signs by hand: no digital signature on the report.")
+                : (I18n.IsBangla ? $"{who}-এর ডিজিটাল সিগনেচার আবার প্রিন্ট হবে।" : $"{who}'s digital signature prints again."));
+        }
+        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
+        finally { handSignBusy = false; }
+    }
+
     private string? CleanTechnologist()
     {
         var name = checkedByTechnologist.Trim();
@@ -6258,7 +6300,7 @@
 
     private string? GetConsultantSignatureDataUrl()
     {
-        if (!isVerified) return null;
+        if (!isVerified || handSignFinal) return null;
         var lc = GetSelectedLabConsultant();
         if (lc?.Signature is { Length: > 0 })
             return $"data:image/png;base64,{Convert.ToBase64String(lc.Signature)}";

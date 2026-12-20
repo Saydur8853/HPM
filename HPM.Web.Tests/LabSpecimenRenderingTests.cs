@@ -364,6 +364,35 @@ public sealed class LabSpecimenRenderingTests
         var printsBefore = browser.Calls.Count(call => call.Identifier == "hpm.printLabA4");
         await renderer.Dispatcher.InvokeAsync(hiddenReport.PrintFinalAsync);
         Assert.Equal(printsBefore + 1, browser.Calls.Count(call => call.Identifier == "hpm.printLabA4"));
+
+        // Finalize By signs by hand: the consultant's digital signature leaves the report, the name stays.
+        await using (var db = factory.CreateDbContext())
+        {
+            var consultant = new LabConsultant { Name = "Hand Sign Consultant", Is_Active = true, Signature = [1, 2, 3] };
+            db.LabConsultants.Add(consultant);
+            await db.SaveChangesAsync();
+            foreach (var r in await db.LabTestResults.ToListAsync()) r.ReportedBy = -consultant.ID;
+            await db.SaveChangesAsync();
+        }
+        Task<string> RenderFinal() => renderer.Dispatcher.InvokeAsync(async () => (await renderer.RenderComponentAsync<LabDepartmentReports>(ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(LabDepartmentReports.PreviewBillId)] = 5201L, [nameof(LabDepartmentReports.Embedded)] = true, [nameof(LabDepartmentReports.FinalPreview)] = true
+        }))).ToHtmlString());
+        Assert.Contains("alt=\"Consultant Signature\"", await RenderFinal());
+        await using (var db = factory.CreateDbContext())
+        {
+            var tests = await db.EmergencyMemoItems.Where(x => x.MemoID == 5201).Select(x => x.TestID).Distinct().ToListAsync();
+            var rows = await db.LabSampleCollections.Where(x => x.MemoID == 5201).ToListAsync();
+            foreach (var id in tests.Where(id => rows.All(r => r.ServiceID != id)))
+                db.LabSampleCollections.Add(new LabSampleCollection { MemoID = 5201, ServiceID = id });
+            foreach (var r in rows) r.HandSignFinal = true;
+            await db.SaveChangesAsync();
+            foreach (var r in await db.LabSampleCollections.Where(x => x.MemoID == 5201).ToListAsync()) r.HandSignFinal = true;
+            await db.SaveChangesAsync();
+        }
+        var handSigned = await RenderFinal();
+        Assert.DoesNotContain("alt=\"Consultant Signature\"", handSigned);
+        Assert.Contains("Hand Sign Consultant", handSigned);
     }
 
     private sealed class FixtureActivator : IComponentActivator

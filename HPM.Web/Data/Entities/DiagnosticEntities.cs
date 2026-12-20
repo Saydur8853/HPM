@@ -58,6 +58,10 @@ public sealed class LabSampleCollection
     [StringLength(30)] public string Status { get; set; } = "Pending";
     [StringLength(200)] public string? Remarks { get; set; }
     [StringLength(100)] public string? Technologist { get; set; }
+    /// <summary>Check By signs by hand: the report prints no digital signature for the technologist.</summary>
+    public bool HandSignCheck { get; set; }
+    /// <summary>Finalize By signs by hand: the report prints no digital signature for the consultant.</summary>
+    public bool HandSignFinal { get; set; }
 }
 
 public sealed class LabTestResult

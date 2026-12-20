@@ -1896,6 +1896,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         sample.Property(x => x.Status).HasMaxLength(30);
         sample.Property(x => x.Remarks).HasMaxLength(200);
         sample.Property(x => x.Technologist).HasMaxLength(100);
+        sample.Property(x => x.HandSignCheck).HasColumnName("Hand_Sign_Check");
+        sample.Property(x => x.HandSignFinal).HasColumnName("Hand_Sign_Final");
         sample.HasIndex(x => new { x.MemoID, x.ServiceID }).IsUnique();
         sample.HasOne<Service>().WithMany().HasForeignKey(x => x.ServiceID).OnDelete(DeleteBehavior.Restrict);
 
