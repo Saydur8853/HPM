@@ -6,10 +6,9 @@ namespace HPM.Web.Services;
 
 public sealed record BillScanTest(int ServiceID, string Name);
 
-// What a scanned diagnostic bill needs for the scan decision: money due, which lab reports are published, and
-// whether a lab test still has no tube (NeedsTubes).
+// What a scanned diagnostic bill needs for the scan decision: money due and which lab reports are published.
 public sealed record BillScanInfo(long BillID, string PatientName, decimal Due, bool IsIpd,
-    IReadOnlyList<BillScanTest> Ready, IReadOnlyList<BillScanTest> Pending, bool NeedsTubes = false)
+    IReadOnlyList<BillScanTest> Ready, IReadOnlyList<BillScanTest> Pending)
 {
     public bool HasLabTests => Ready.Count + Pending.Count > 0;
     // An IPD bill is settled with the final bill, so it never blocks a report.
@@ -27,19 +26,19 @@ public enum BillScanStep
     ShowStatus,        // popup: report status, for staff who cannot print
     ShowDue,           // popup: payment due, for staff who cannot open billing or results
     NoLabReport,       // popup: the bill has no lab test
-    CreateTubes        // lab staff: a lab test has no tube yet, so the bill opens in Sample Collection to make them
+    CreateTubes        // Sample Collection: the bill's tube popup opens there (auto tubes, labels, collected)
 }
 
-public sealed record BillScanRoles(bool Admin, bool Lab, bool Billing, bool CanPrint);
+// Collect: the scan belongs to Sample Collection (made on that page, or by a Sample Collector, whose only page it is).
+public sealed record BillScanRoles(bool Admin, bool Lab, bool Billing, bool CanPrint, bool Collect = false);
 
 public static class BillScanRules
 {
     public static BillScanStep Decide(BillScanInfo? info, BillScanRoles roles)
     {
         if (info is null) return BillScanStep.NotFound;
+        if (roles.Collect) return info.HasLabTests ? BillScanStep.CreateTubes : BillScanStep.NoLabReport;
         if (!info.HasLabTests) return roles.Billing ? BillScanStep.OpenBilling : BillScanStep.NoLabReport;
-        // Tubes come first for lab staff; someone who also collects money (Admin) takes a due bill to billing first.
-        if (info.NeedsTubes && roles.Lab && (info.Paid || !roles.Billing)) return BillScanStep.CreateTubes;
         if (!info.Paid)
         {
             // Admin, Cashier and Reception collect the due in billing; lab staff keep working on the results.
@@ -84,26 +83,8 @@ public sealed class BillScanService(IDbContextFactory<HpmDbContext> factory)
         bool Published(int id) => results.Any(r => r.ServiceID == id) && results.Where(r => r.ServiceID == id).All(r => r.IsVerified);
         BillScanTest Test(Service s) => new(s.ID, string.IsNullOrWhiteSpace(s.Name) ? $"Test #{s.ID}" : s.Name.Trim());
 
-        // A tube is wanted for each unit and sample of a test that takes a sample, as in Sample Collection.
-        var sampleTests = labTests.Where(s => !DiagnosticTestRouting.TakesNoSample(s)).Select(s => s.ID).ToHashSet();
-        var needsTubes = false;
-        if (sampleTests.Count > 0)
-        {
-            var samples = LabTestSampleText.ByService(await db.LabTestSamples.AsNoTracking()
-                .Where(x => EF.Constant(sampleTests.ToList()).Contains(x.ServiceID)).ToListAsync(ct));
-            var allocated = (await db.LabSpecimens.AsNoTracking()
-                    .Where(x => x.MemoID == billId && x.Status != "Rejected" && x.Status != "Replaced")
-                    .SelectMany(x => x.Tests.Select(t => new { t.MemoItemID, t.Occurrence, t.SampleNo }))
-                    .ToListAsync(ct))
-                .Select(x => (x.MemoItemID, x.Occurrence, x.SampleNo)).ToHashSet();
-            needsTubes = bill.Items.Where(x => sampleTests.Contains(x.TestID)).Any(item =>
-                Enumerable.Range(1, Math.Max(1, item.Quantity)).Any(n =>
-                    Enumerable.Range(1, LabTestSampleText.Count(samples.GetValueOrDefault(item.TestID))).Any(s => !allocated.Contains((item.ID, n, s)))));
-        }
-
         return new BillScanInfo(bill.ID, bill.PatientName ?? "", due, bill.PatientType == "2",
             labTests.Where(s => Published(s.ID)).Select(Test).ToList(),
-            labTests.Where(s => !Published(s.ID)).Select(Test).ToList(),
-            needsTubes);
+            labTests.Where(s => !Published(s.ID)).Select(Test).ToList());
     }
 }

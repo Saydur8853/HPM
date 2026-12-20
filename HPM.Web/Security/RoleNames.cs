@@ -23,6 +23,8 @@ public static class RoleNames
     public const string Accountant = "Accountant";
     public const string CanteenOperator = "Canteen Operator";
     public const string HROfficer = "HR Officer";
+    /// <summary>Takes samples: only the Sample Collection page (tubes, labels, collected).</summary>
+    public const string SampleCollector = "Sample Collector";
 
     public static readonly string[] All =
     [
@@ -45,6 +47,7 @@ public static class RoleNames
         StoreKeeper,
         Accountant,
         CanteenOperator,
-        HROfficer
+        HROfficer,
+        SampleCollector
     ];
 }

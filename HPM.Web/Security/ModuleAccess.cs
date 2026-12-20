@@ -18,6 +18,8 @@ public static class ModuleAccess
     public static readonly string[] IpdMedicalDischarge = [RoleNames.Administrator, RoleNames.Doctor];
     public static readonly string[] DiagnosticBilling = [RoleNames.Administrator, RoleNames.Cashier, RoleNames.Reception];
     public static readonly string[] DiagnosticWorklist = [RoleNames.Administrator, RoleNames.LabTechnician, RoleNames.Biochemist];
+    /// <summary>Sample Collection: the Sample Collector takes the samples, not the lab.</summary>
+    public static readonly string[] SampleCollection = [RoleNames.Administrator, RoleNames.SampleCollector];
     public static readonly string[] DiagnosticResults = [RoleNames.Administrator, RoleNames.LabTechnician, RoleNames.Biochemist, RoleNames.Doctor];
     /// <summary>Imaging and special (ECG, Echo…) worklists and results: not Biochemist, who works on pathology only.</summary>
     public static readonly string[] DiagnosticImagingResults = [RoleNames.Administrator, RoleNames.LabTechnician, RoleNames.Doctor];

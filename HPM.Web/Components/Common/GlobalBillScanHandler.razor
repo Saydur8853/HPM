@@ -3,7 +3,7 @@
    - paid, some published → asks whether to print only those;
    - paid, nothing published → "Not published yet" (lab staff go to result entry instead);
    - money due → the bill opens in Diagnostic Billing as before (lab staff go to result entry, with a due warning);
-   - lab staff, and a lab test still has no tube → the bill opens in Sample Collection, which offers its auto tubes.
+   - scanned on Sample Collection (or by a Sample Collector anywhere) → that bill's tube popup opens there.
    The decision is BillScanRules.Decide. *@
 @implements IAsyncDisposable
 @using HPM.Web.Components.Pages
@@ -132,7 +132,9 @@
     private DotNetObjectReference<GlobalBillScanHandler>? selfRef;
     private ElementReference dialogRef;
     private LabDepartmentReports? report;
+    private const string CollectionPath = "/diagnostic/sample-collection";
     private BillScanRoles roles = new(false, false, false, false);
+    private bool canCollect, collectorOnly;
     private Popup? popup;
     private PrintJob? print;
     private bool registered, focusDialog, usePad;
@@ -187,6 +189,8 @@
             Lab: admin || In(RoleNames.LabTechnician, RoleNames.Biochemist),
             Billing: admin || In(RoleNames.Cashier, RoleNames.Reception),
             CanPrint: admin || In(RoleNames.LabTechnician, RoleNames.Biochemist, RoleNames.Doctor, RoleNames.Cashier, RoleNames.Reception));
+        canCollect = RolePermissions.CanView(user, CollectionPath, ModuleAccess.SampleCollection);
+        collectorOnly = In(RoleNames.SampleCollector) && !In(RoleNames.All.Where(x => x != RoleNames.SampleCollector).ToArray());
         selfRef = DotNetObjectReference.Create(this);
         try
         {
@@ -206,7 +210,9 @@
         try
         {
             var info = await BillScan.LoadAsync(billId);
-            var step = BillScanRules.Decide(info, roles);
+            // The tube popup belongs to Sample Collection: a scan there, or by a Sample Collector (their only page).
+            var onCollectionPage = new Uri(Nav.Uri).AbsolutePath.TrimEnd('/').Equals(CollectionPath, StringComparison.OrdinalIgnoreCase);
+            var step = BillScanRules.Decide(info, roles with { Collect = canCollect && (onCollectionPage || collectorOnly) });
             if (step == BillScanStep.OpenBilling) return "billing";
             print = null;
             popup = null;
@@ -217,7 +223,7 @@
                     break;
                 case BillScanStep.CreateTubes:
                     await BeepAsync("opened");
-                    Nav.NavigateTo($"/diagnostic/sample-collection?bill={info!.BillID}&at={DateTime.UtcNow.Ticks}");
+                    Nav.NavigateTo($"{CollectionPath}?bill={info!.BillID}&at={DateTime.UtcNow.Ticks}");
                     break;
                 case BillScanStep.OpenResults:
                     await BeepAsync(info!.Paid ? "opened" : "error");
