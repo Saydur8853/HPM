@@ -238,7 +238,12 @@ public sealed class Service
     public int? SupplierID { get; set; }
     public int? InvestigationModuleID { get; set; }
     public string? DiagnosticType { get; set; }
+    /// <summary>Old turnaround in hours; used only while DeliveryDays and DeliveryTime are both empty.</summary>
     public int? DeliveryHours { get; set; }
+    /// <summary>Report ready this many days after the bill (0 = the same day).</summary>
+    public int? DeliveryDays { get; set; }
+    /// <summary>Time of day the report is ready on that day (e.g. 17:00). Empty: the bill's own time.</summary>
+    public TimeSpan? DeliveryTime { get; set; }
     public string? DiscountType { get; set; }
     public decimal? DiscountValue { get; set; }
     public DateTime? DiscountStart { get; set; }

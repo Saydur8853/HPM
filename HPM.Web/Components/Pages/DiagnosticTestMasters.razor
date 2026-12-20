@@ -244,7 +244,7 @@
                                         <strong>@(service.SaleRate is { } rate ? I18n.FormatCurrency(rate) : I18n.T("Rate not set", "দাম নির্ধারিত হয়নি"))</strong>
                                     }
                                 </td>
-                                <td style="text-align:center;"><span class="pill" style="font-size: 11px;">@(service.DeliveryHours > 0 ? $"{service.DeliveryHours}h" : "Std")</span></td>
+                                <td style="text-align:center;"><span class="pill" style="font-size: 11px;">@DiagnosticTestRouting.DeliveryLabel(service)</span></td>
                                 <td><button type="button" class="btn btn-ghost dtm-edit-btn" @onclick="() => SelectServiceAsync(service)" disabled="@editorBusy">@I18n.T("Edit")</button></td>
                             </tr>
                             @if (isExpanded && svcParams.Count > 0)
@@ -338,13 +338,19 @@
                                             <InputNumber class="classic-input" @bind-Value="editor.SaleRate" min="0" readonly="@(!canEditPrices)" title="@PriceLockTitle" />
                                         </div>
                                     </label>
-                                    <label>
-                                        <span>@I18n.T("Delivery time (TAT)", "ডেলিভারি সময়")</span>
-                                        <div class="dtm-affix dtm-affix-end">
-                                            <InputNumber class="classic-input" @bind-Value="editor.DeliveryHours" min="1" max="720" placeholder="6, 24, 48" />
-                                            <span class="dtm-affix-text">@I18n.T("hrs", "ঘণ্টা")</span>
+                                    <div class="dte-tat">
+                                        <span class="dte-tat-label">@I18n.T("Delivery (TAT)", "ডেলিভারি (TAT)")</span>
+                                        <div class="dte-tat-fields">
+                                            <div class="dtm-affix dtm-affix-end">
+                                                <InputNumber class="classic-input" @bind-Value="editor.DeliveryDays" min="0" max="60" placeholder="4"
+                                                             aria-label="@I18n.T("Days after the bill", "বিলের কত দিন পর")" />
+                                                <span class="dtm-affix-text">@I18n.T("days", "দিন")</span>
+                                            </div>
+                                            <input type="time" class="classic-input dte-tat-time" value="@DeliveryTimeText" @onchange="SetDeliveryTime"
+                                                   aria-label="@I18n.T("Ready by (time of day)", "কয়টার মধ্যে")" title="@I18n.T("Ready by (time of day)", "কয়টার মধ্যে")" />
                                         </div>
-                                    </label>
+                                        <small class="dte-tat-hint">@DeliveryHint</small>
+                                    </div>
                                 </div>
                                 @if (editor.DiagnosticType == DiagnosticTestRouting.Pathology)
                                 {
@@ -1518,6 +1524,25 @@
 
     private void MarkEditorChanged() => editorDirty = true;
 
+    private string DeliveryTimeText => editor.DeliveryTime is TimeSpan t ? $"{t.Hours:00}:{t.Minutes:00}" : "";
+
+    private void SetDeliveryTime(ChangeEventArgs e) =>
+        editor.DeliveryTime = TimeSpan.TryParse(e.Value?.ToString(), System.Globalization.CultureInfo.InvariantCulture, out var t) && t >= TimeSpan.Zero && t < TimeSpan.FromDays(1)
+            ? new TimeSpan(t.Hours, t.Minutes, 0) : null;
+
+    // What the receipt will say, worked out for a bill made now.
+    private string DeliveryHint
+    {
+        get
+        {
+            var now = DateTime.Now;
+            var due = DiagnosticTestRouting.PlannedDelivery(new Service { DeliveryDays = editor.DeliveryDays, DeliveryTime = editor.DeliveryTime, DeliveryHours = editor.DeliveryHours }, now);
+            if (due is null) return I18n.T("Empty: standard (billed before 2 PM → 7 PM the same day, else 7 PM next day)", "খালি: সাধারণ নিয়ম (দুপুর ২টার আগে বিল → সেদিন সন্ধ্যা ৭টা, পরে → পরদিন ৭টা)");
+            var text = due.Value.ToString("dd MMM yy, h:mm tt", System.Globalization.CultureInfo.InvariantCulture);
+            return I18n.IsBangla ? $"এখন বিল হলে ডেলিভারি: {text}" : $"Billed now → delivery {text}";
+        }
+    }
+
     private async Task RunEditorActionAsync(Func<Task> action)
     {
         if (editorBusy) return;
@@ -1557,7 +1582,7 @@
             GenericID = service.GenericID, TypeID = service.TypeID, SupplierID = service.SupplierID,
             InvestigationModuleID = service.InvestigationModuleID,
             DiagnosticType = DiagnosticTestRouting.Resolve(service, CategoryById(service.CategoryID)),
-            DeliveryHours = service.DeliveryHours,
+            DeliveryHours = service.DeliveryHours, DeliveryDays = service.DeliveryDays, DeliveryTime = service.DeliveryTime,
             DiscountType = service.DiscountType, DiscountValue = service.DiscountValue,
             DiscountStart = service.DiscountStart, DiscountEnd = service.DiscountEnd,
             NeedsBlood = service.NeedsBlood, IsAutoNeedle = service.IsAutoNeedle, AutoMaterialID = service.AutoMaterialID,
@@ -1655,6 +1680,10 @@
             return;
         }
         editor.LabelName = string.IsNullOrWhiteSpace(editor.LabelName) ? null : editor.LabelName.Trim()[..Math.Min(editor.LabelName.Trim().Length, LabTestShortName.MaxLength)];
+        if (editor.DeliveryDays is < 0 or > 60) { Fail(I18n.IsBangla ? "ডেলিভারির দিন ০ থেকে ৬০-এর মধ্যে দিন।" : "Give delivery days from 0 to 60."); return; }
+        if (editor.DeliveryDays == 0 && editor.DeliveryTime is null) editor.DeliveryDays = null;
+        // Days and time replace the old hours once either is set.
+        if (editor.DeliveryDays.HasValue || editor.DeliveryTime.HasValue) editor.DeliveryHours = null;
         var isNew = editor.ID == 0;
         if (isNew)
         {
@@ -1666,6 +1695,7 @@
             var entity = await db.Services.FindAsync(editor.ID);
             if (entity is null) { Fail(I18n.T("Test was not found.")); return; }
             entity.Name = editor.Name; entity.CategoryID = editor.CategoryID; entity.SaleRate = editor.SaleRate; entity.DiagnosticType = editor.DiagnosticType; entity.DeliveryHours = editor.DeliveryHours;
+            entity.DeliveryDays = editor.DeliveryDays; entity.DeliveryTime = editor.DeliveryTime;
             entity.DiscountType = editor.DiscountType; entity.DiscountValue = editor.DiscountValue; entity.DiscountStart = editor.DiscountStart; entity.DiscountEnd = editor.DiscountEnd;
             entity.NeedsBlood = editor.NeedsBlood;
             entity.AutoMaterialID = editor.AutoMaterialID;

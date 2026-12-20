@@ -67,6 +67,34 @@ public static class DiagnosticTestRouting
     public const string DiscountNotApplicable = "NotApplicable";
 
     /// <summary>No discount on this item: a test set to "Not Applicable", or a material (needle, tube, pot), which is billed at cost.</summary>
+    /// <summary>
+    /// When a test's report is due for a bill made at <paramref name="billedAt"/>: the bill's date plus the test's
+    /// delivery days, at its delivery time (4 days, 17:00, billed 20 Dec 10:30 → 24 Dec 17:00). With days but no
+    /// time, the same clock time as the bill; with a time but no days, that time on the bill's day, or the next day
+    /// once it has passed. A test with neither falls back to its old hours. Null: the test sets no delivery time.
+    /// </summary>
+    public static DateTime? PlannedDelivery(Service? service, DateTime billedAt)
+    {
+        if (service is null) return null;
+        var days = service.DeliveryDays is > 0 ? service.DeliveryDays.Value : 0;
+        if (service.DeliveryTime is TimeSpan time)
+        {
+            var due = billedAt.Date.AddDays(days).Add(time);
+            return due < billedAt ? due.AddDays(1) : due;
+        }
+        if (days > 0) return billedAt.AddDays(days);
+        return service.DeliveryHours is > 0 ? billedAt.AddHours(service.DeliveryHours.Value) : null;
+    }
+
+    /// <summary>Short delivery label for the test list: "4d · 5:00 PM", "4d", "5:00 PM", "96h", or "Std".</summary>
+    public static string DeliveryLabel(Service service)
+    {
+        var days = service.DeliveryDays is > 0 ? $"{service.DeliveryDays}d" : (service.DeliveryTime.HasValue ? "0d" : "");
+        var time = service.DeliveryTime is TimeSpan t ? DateTime.Today.Add(t).ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture) : "";
+        if (days.Length > 0 || time.Length > 0) return string.Join(" · ", new[] { days, time }.Where(x => x.Length > 0));
+        return service.DeliveryHours is > 0 ? $"{service.DeliveryHours}h" : "Std";
+    }
+
     public static bool IsDiscountExcluded(Service? service) =>
         service is not null && (string.Equals(service.DiscountType, DiscountNotApplicable, StringComparison.OrdinalIgnoreCase)
             || string.Equals(service.DiagnosticType, Material, StringComparison.OrdinalIgnoreCase));

@@ -968,6 +968,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         service.Property(x => x.InvestigationModuleID).HasColumnName("Investigation_Module_ID");
         service.Property(x => x.DiagnosticType).HasColumnName("Diagnostic_Type").HasMaxLength(20);
         service.Property(x => x.DeliveryHours).HasColumnName("Delivery_Hours");
+        service.Property(x => x.DeliveryDays).HasColumnName("Delivery_Days");
+        service.Property(x => x.DeliveryTime).HasColumnName("Delivery_Time").HasColumnType("time(0)");
         service.Property(x => x.DiscountType).HasColumnName("Discount_Type").HasMaxLength(15);
         service.Property(x => x.DiscountValue).HasColumnName("Discount_Value").HasColumnType("numeric(18,2)");
         service.Property(x => x.DiscountStart).HasColumnName("Discount_Start");

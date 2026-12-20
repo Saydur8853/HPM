@@ -6510,9 +6510,17 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("int")
                         .HasColumnName("Category_ID");
 
+                    b.Property<int?>("DeliveryDays")
+                        .HasColumnType("int")
+                        .HasColumnName("Delivery_Days");
+
                     b.Property<int?>("DeliveryHours")
                         .HasColumnType("int")
                         .HasColumnName("Delivery_Hours");
+
+                    b.Property<TimeSpan?>("DeliveryTime")
+                        .HasColumnType("time(0)")
+                        .HasColumnName("Delivery_Time");
 
                     b.Property<string>("DiagnosticType")
                         .HasMaxLength(20)
