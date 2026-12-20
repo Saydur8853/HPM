@@ -104,11 +104,34 @@ public static class PagePermissionCatalog
         ["MisReports"] = "MIS Report"
     };
 
+    /// <summary>
+    /// One page that serves separate screens, each with its own switch on the Role Permissions screen: the key, label,
+    /// routes and the roles to leave out of the page's default for that screen. The first keeps the page's own key,
+    /// so overrides saved before the split stay on it.
+    /// </summary>
+    private static readonly Dictionary<string, (string Key, string Label, string[] Routes, string[] NotByDefault)[]> Screens = new(StringComparer.Ordinal)
+    {
+        ["DiagnosticResults"] =
+        [
+            ("DiagnosticResults", "Pathology Results", ["/diagnostic/pathology-results", "/diagnostic/results"], []),
+            // Biochemist works on pathology only.
+            ("DiagnosticResults.Imaging", "Imaging Results", ["/diagnostic/imaging-results"], [RoleNames.Biochemist]),
+            ("DiagnosticResults.Special", "Special Investigation Results", ["/diagnostic/special-results"], [RoleNames.Biochemist])
+        ]
+    };
+
     private static readonly Lazy<(FrozenDictionary<Type, PermissionPage> ByType, FrozenDictionary<string, PermissionPage> ByPath, IReadOnlyList<PermissionPage> All)> Data = new(Build);
 
     public static IReadOnlyList<PermissionPage> All => Data.Value.All;
 
     public static PermissionPage? ForType(Type pageType) => Data.Value.ByType.GetValueOrDefault(pageType);
+
+    /// <summary>Every switch of a page: one, or one per screen for a page split into screens.</summary>
+    public static IEnumerable<PermissionPage> AllForType(Type pageType) => Data.Value.All.Where(x => x.PageType == pageType);
+
+    /// <summary>The switch for a page as opened at a path: that screen's, or the page's own.</summary>
+    public static PermissionPage? ForPage(Type pageType, string? path) =>
+        ForHref(path) is { } screen && screen.PageType == pageType ? screen : ForType(pageType);
 
     /// <summary>The listed page a menu link opens, or null when the link is not to a listed page.</summary>
     public static PermissionPage? ForHref(string? href)
@@ -130,6 +153,7 @@ public static class PagePermissionCatalog
         var moduleOrder = LicensedModules.All.Select((m, i) => (m.Code, i)).ToDictionary(x => x.Code, x => x.i, StringComparer.OrdinalIgnoreCase);
         var byType = new Dictionary<Type, PermissionPage>();
         var byPath = new Dictionary<string, PermissionPage>(StringComparer.Ordinal);
+        var split = new List<PermissionPage>();
 
         foreach (var type in typeof(PagePermissionCatalog).Assembly.GetTypes())
         {
@@ -145,6 +169,17 @@ public static class PagePermissionCatalog
             var module = LicensedModules.ForPage(type);
             var group = module is not null && LicensedModules.ByCode.TryGetValue(module, out var m) ? m.Name : "Other";
             var order = module is not null && moduleOrder.TryGetValue(module, out var o) ? o : int.MaxValue;
+            if (Screens.TryGetValue(type.Name, out var screens))
+            {
+                foreach (var screen in screens)
+                {
+                    var part = new PermissionPage(type, screen.Key, screen.Label, screen.Routes[0], group, order, roles.Except(screen.NotByDefault).ToList());
+                    split.Add(part);
+                    byType.TryAdd(type, part);
+                    foreach (var route in screen.Routes) byPath[NormalizePath(route)] = part;
+                }
+                continue;
+            }
             var main = routes.FirstOrDefault(r => !r.Contains('{')) ?? routes[0];
             var page = new PermissionPage(type, type.Name, Labels.GetValueOrDefault(type.Name) ?? type.Name, main, group, order, roles);
             byType[type] = page;
@@ -152,7 +187,8 @@ public static class PagePermissionCatalog
                 byPath[NormalizePath(route)] = page;
         }
 
-        var all = byType.Values.OrderBy(x => x.GroupOrder).ThenBy(x => x.Group).ThenBy(x => x.Label).ToList();
+        var all = byType.Values.Where(x => !split.Contains(x)).Concat(split)
+            .OrderBy(x => x.GroupOrder).ThenBy(x => x.Group).ThenBy(x => x.Label).ToList();
         return (byType.ToFrozenDictionary(), byPath.ToFrozenDictionary(StringComparer.Ordinal), all);
     }
 }
@@ -186,12 +222,17 @@ public static class RolePermissions
     public static bool RoleAllowed(string role, PermissionPage page, IReadOnlyList<string> defaultRoles) =>
         Override(role, page.Key) ?? defaultRoles.Contains(role);
 
-    /// <summary>The page gate. Pages that are not listed are left to their own [Authorize] rule.</summary>
-    public static bool CanOpenPage(ClaimsPrincipal user, Type pageType)
+    /// <summary>The page gate. Pages that are not listed are left to their own [Authorize] rule. With the path, a page
+    /// split into screens (Pathology, Imaging, Special results) follows that screen's switch.</summary>
+    public static bool CanOpenPage(ClaimsPrincipal user, Type pageType, string? path = null)
     {
-        var page = PagePermissionCatalog.ForType(pageType);
+        var page = PagePermissionCatalog.ForPage(pageType, path);
         return page is null || Allowed(user, page, page.DefaultRoles);
     }
+
+    /// <summary>Whether any screen of a page is open to the user (the router's role check, which has no path).</summary>
+    public static bool CanOpenAnyScreen(ClaimsPrincipal user, Type pageType) =>
+        PagePermissionCatalog.AllForType(pageType).Any(page => Allowed(user, page, page.DefaultRoles));
 
     /// <summary>The menu check: a link to a listed page follows the same rule as the page itself.</summary>
     public static bool CanView(ClaimsPrincipal user, string? href, IReadOnlyList<string> menuRoles)
@@ -227,7 +268,9 @@ public sealed class RolePermissionAuthorizationHandler : AuthorizationHandler<Ro
             HttpContext http => http.GetEndpoint()?.Metadata.GetMetadata<ComponentTypeMetadata>()?.Type,
             _ => null
         };
-        if (pageType is not null && PagePermissionCatalog.ForType(pageType) is not null && RolePermissions.CanOpenPage(context.User, pageType))
+        // The router check has no path, so a page split into screens passes when any of its screens is open to the user;
+        // LicensedRouteView then keeps the screen at hand closed if its own switch is off.
+        if (pageType is not null && PagePermissionCatalog.ForType(pageType) is not null && RolePermissions.CanOpenAnyScreen(context.User, pageType))
             context.Succeed(requirement);
         return Task.CompletedTask;
     }
