@@ -111,4 +111,32 @@ public sealed class BillScanTests
         Assert.Equal(["ALT"], info!.Pending.Select(x => x.Name));
         Assert.True(info.Paid);
     }
+    [Fact]
+    public void A_bill_whose_lab_test_has_no_tube_opens_sample_collection_for_lab_staff()
+    {
+        var bill = Bill(pending: ["CBC"]) with { NeedsTubes = true };
+        Assert.Equal(BillScanStep.CreateTubes, BillScanRules.Decide(bill, LabTech));
+        Assert.Equal(BillScanStep.CreateTubes, BillScanRules.Decide(bill, Admin));
+        Assert.Equal(BillScanStep.NotPublished, BillScanRules.Decide(bill, Doctor));
+
+        var due = Bill(due: 300, pending: ["CBC"]) with { NeedsTubes = true };
+        Assert.Equal(BillScanStep.CreateTubes, BillScanRules.Decide(due, LabTech));
+        Assert.Equal(BillScanStep.OpenBilling, BillScanRules.Decide(due, Admin));
+        Assert.Equal(BillScanStep.OpenBilling, BillScanRules.Decide(due, Cashier));
+    }
+
+    [Fact]
+    public async Task Load_says_a_tube_is_needed_until_every_lab_test_has_one()
+    {
+        var f = await LabSpecimenWorkflowTests.SeedAsync();
+        var service = new BillScanService(f);
+        Assert.True((await service.LoadAsync(5201))!.NeedsTubes);
+
+        var specimens = new LabSpecimenService(f);
+        await specimens.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        Assert.True((await service.LoadAsync(5201))!.NeedsTubes);
+
+        await specimens.CreateAsync(5201, "Serum", [new(12, 1)], 7);
+        Assert.False((await service.LoadAsync(5201))!.NeedsTubes);
+    }
 }

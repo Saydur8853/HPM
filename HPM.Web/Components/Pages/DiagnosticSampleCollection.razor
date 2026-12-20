@@ -718,13 +718,13 @@ else if (showCollectionModal && modalBill != null)
                     @RenderModalTubesCard()
                 }
 
-                @if (modalAutoPlan is { Tubes.Count: > 0 })
+                @if (modalAutoPlan is { Tubes.Count: > 0 } && !modalAutoDeclined)
                 {
                     <section class="sample-modal-card sample-auto-tubes">
                         <div class="sample-modal-card-head">
                             <div>
-                                <h4>@(I18n.IsBangla ? "অটো টিউব" : "Auto tubes")</h4>
-                                <small>@(I18n.IsBangla ? "প্রতিটা টেস্টে সেট করা টিউব অনুযায়ী এক ক্লিকে সব টিউব তৈরি হবে, তারপর লেবেল প্রিন্ট।" : "One click creates every tube from each test's set tube, then prints the labels.")</small>
+                                <h4>@(I18n.IsBangla ? "এই বিলে এই টিউবগুলো তৈরি হবে। এগিয়ে যাবেন?" : "These tubes will be created for this bill. Proceed?")</h4>
+                                <small>@(I18n.IsBangla ? "হ্যাঁ দিলে টিউব তৈরি হবে আর লেবেল প্রিন্ট হবে। না দিলে নিচে হাতে টিউব বানাতে পারবেন।" : "Yes creates the tubes and prints their labels. No lets you create tubes by hand below.")</small>
                             </div>
                         </div>
                         <ul class="sample-auto-tube-list">
@@ -748,7 +748,10 @@ else if (showCollectionModal && modalBill != null)
                         }
                         <div class="sample-modal-create-actions">
                             <button type="button" class="btn btn-primary tickets-btn" disabled="@modalBusy" @onclick="AutoCreateTubesInModalAsync">
-                                @(I18n.IsBangla ? $"{modalAutoPlan.Tubes.Count}টি টিউব তৈরি ও লেবেল প্রিন্ট" : $"Create {modalAutoPlan.Tubes.Count} tube{(modalAutoPlan.Tubes.Count == 1 ? "" : "s")} & print labels")
+                                @(I18n.IsBangla ? $"হ্যাঁ, {modalAutoPlan.Tubes.Count}টি টিউব তৈরি ও প্রিন্ট" : $"Yes, create {modalAutoPlan.Tubes.Count} tube{(modalAutoPlan.Tubes.Count == 1 ? "" : "s")} & print")
+                            </button>
+                            <button type="button" class="btn btn-secondary tickets-btn" disabled="@modalBusy" @onclick="DeclineAutoTubes">
+                                @(I18n.IsBangla ? "না, হাতে বানাব" : "No, create by hand")
                             </button>
                         </div>
                     </section>
@@ -946,6 +949,14 @@ else if (showCollectionModal && modalBill != null)
     private bool showCollectionModal;
     private bool modalLabelOnly;
     private bool modalBusy;
+    // "No, create by hand": the auto tube offer is hidden and every test is ticked for a tube made by hand.
+    private bool modalAutoDeclined;
+    // Set after "Yes, create & print": the label sheet prints by itself once it has rendered.
+    private bool bulkLabelAutoPrint;
+    // A bill barcode scanned anywhere by lab staff, while one of its lab tests has no tube, opens that bill here.
+    [SupplyParameterFromQuery(Name = "bill")] public long? ScanBillId { get; set; }
+    [SupplyParameterFromQuery(Name = "at")] public long? ScanAt { get; set; }
+    private long? handledScanAt;
     private CashMemoDInvestigation? modalBill;
     private List<LabSpecimen> modalTubes = [];
     private List<ModalTestChoice> modalUnallocatedChoices = [];
@@ -999,6 +1010,23 @@ else if (showCollectionModal && modalBill != null)
             try { await JS.InvokeVoidAsync("hpm.fitTubeLabels"); }
             catch (JSDisconnectedException) { }
         }
+        if (bulkLabelAutoPrint && showBulkLabelModal && !bulkLabelBusy)
+        {
+            bulkLabelAutoPrint = false;
+            if (bulkLabelChoices.Any(x => x.Selected)) await PrintSelectedTubeLabelsAsync();
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ScanBillId is not > 0 || ScanAt is null || ScanAt == handledScanAt) return;
+        handledScanAt = ScanAt;
+        var billId = ScanBillId.Value;
+        bulkLabelBusy = false;
+        CloseBulkLabelModal();
+        await OpenCollectionModalAsync(new CollectionItem { MemoID = billId });
+        // Drop the scan from the address, so a refresh does not open the bill again.
+        NavigationManager.NavigateTo("/diagnostic/sample-collection", replace: true);
     }
 
     protected override async Task OnInitializedAsync()
@@ -1287,6 +1315,7 @@ else if (showCollectionModal && modalBill != null)
         modalLabelOnly = labelOnly;
         modalReason = "";
         modalSpecimenType = "";
+        modalAutoDeclined = false;
         showCollectionModal = true;
         await ReloadModalAsync(item.MemoID, labelTubeId, recollectTubeId);
     }
@@ -1676,7 +1705,18 @@ else if (showCollectionModal && modalBill != null)
         var made = I18n.IsBangla ? $"{created.Count}টি টিউব তৈরি হয়েছে: {codes}" : $"{created.Count} tube{(created.Count == 1 ? "" : "s")} created: {codes}";
         modalMessage = error == null ? made : created.Count > 0 ? $"{made}. {error}" : error;
         modalMessageIsError = error != null;
-        if (created.Count > 0) await OpenBulkLabelModalAsync(billId, created.ToHashSet());
+        if (created.Count > 0)
+        {
+            await OpenBulkLabelModalAsync(billId, created.ToHashSet());
+            bulkLabelAutoPrint = true;
+        }
+    }
+
+    private void DeclineAutoTubes()
+    {
+        modalAutoDeclined = true;
+        foreach (var c in modalUnallocatedChoices) c.Selected = true;
+        ApplyModalContainerDefault();
     }
 
     private async Task CollectAllPendingInModalAsync()
