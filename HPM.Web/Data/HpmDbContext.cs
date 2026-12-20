@@ -978,6 +978,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         service.Property(x => x.IsAutoNeedle).HasColumnName("Is_Auto_Needle");
         service.Property(x => x.AutoMaterialID).HasColumnName("Auto_Material_ID");
         service.Property(x => x.OwnAutoMaterial).HasColumnName("Own_Auto_Material");
+        service.Property(x => x.TubeGroup).HasColumnName("Tube_Group").HasMaxLength(40);
         service.Property(x => x.SpecimenType).HasColumnName("Specimen_Type").HasMaxLength(100);
         service.Property(x => x.LabelName).HasColumnName("Label_Name").HasMaxLength(40);
         service.HasIndex(x => new { x.CategoryID, x.Name });

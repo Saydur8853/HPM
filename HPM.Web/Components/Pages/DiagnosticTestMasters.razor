@@ -379,6 +379,22 @@
                                             <input type="checkbox" @bind="editor.OwnAutoMaterial" />
                                             <span>@I18n.T("Takes its own pot/tube (not shared with other tests on the bill)", "নিজের আলাদা পট/টিউব লাগে (বিলের অন্য টেস্টের সাথে শেয়ার হবে না)")</span>
                                         </label>
+                                        @if (!editor.OwnAutoMaterial)
+                                        {
+                                            <label class="dtm-auto-material">
+                                                <span>@(I18n.IsBangla
+                                                    ? "টিউব গ্রুপ (যেমন Hormone): একই গ্রুপের টেস্ট এক টিউবে, অন্য গ্রুপ আলাদা টিউবে"
+                                                    : "Tube group (e.g. Hormone): tests of one group share a tube, other groups get their own")</span>
+                                                <InputText class="classic-input" @bind-Value="editor.TubeGroup" maxlength="40" list="dtm-tube-groups"
+                                                           placeholder="@(I18n.IsBangla ? "খালি: সবার সাথে এক টিউব" : "Empty: one tube with the rest")" />
+                                                <datalist id="dtm-tube-groups">
+                                                    @foreach (var group in tubeGroups)
+                                                    {
+                                                        <option value="@group"></option>
+                                                    }
+                                                </datalist>
+                                            </label>
+                                        }
                                     }
                                     <div class="dtm-samples">
                                         <span class="dtm-samples-title">@(I18n.IsBangla
@@ -997,6 +1013,8 @@
     }
 
     private List<Service> materialOptions = [];
+    // Tube groups already set on tests, offered while typing one.
+    private List<string> tubeGroups = [];
     private int bulkMaterialChoice = -1;
 
     private string? MaterialName(int id) => materialOptions.FirstOrDefault(x => x.ID == id)?.Name;
@@ -1450,6 +1468,9 @@
             await LoadGroupSummaryAsync(db);
             materialOptions = await db.Services.AsNoTracking()
                 .Where(s => s.DiagnosticType == DiagnosticTestRouting.Material).OrderBy(s => s.Name).ToListAsync();
+            tubeGroups = (await db.Services.AsNoTracking().Where(s => s.TubeGroup != null && s.TubeGroup != "")
+                    .Select(s => s.TubeGroup!).Distinct().ToListAsync())
+                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
         }
         await LoadPageAsync();
     }
@@ -1593,7 +1614,7 @@
             DiscountType = service.DiscountType, DiscountValue = service.DiscountValue,
             DiscountStart = service.DiscountStart, DiscountEnd = service.DiscountEnd,
             NeedsBlood = service.NeedsBlood, IsAutoNeedle = service.IsAutoNeedle, AutoMaterialID = service.AutoMaterialID,
-            OwnAutoMaterial = service.OwnAutoMaterial, LabelName = service.LabelName
+            OwnAutoMaterial = service.OwnAutoMaterial, TubeGroup = service.TubeGroup, LabelName = service.LabelName
         };
         editorSamples = (pageSamples.GetValueOrDefault(service.ID) ?? [])
             .Select(x => new LabTestSample { ID = x.ID, ServiceID = x.ServiceID, SortOrder = x.SortOrder, Label = x.Label, MaterialID = x.MaterialID, NewDraw = x.NewDraw })
@@ -1676,6 +1697,8 @@
 
         if (editor.DiagnosticType != DiagnosticTestRouting.Pathology) { editor.NeedsBlood = false; editor.AutoMaterialID = null; editorSamples = []; }
         if (editor.AutoMaterialID is null) editor.OwnAutoMaterial = false;
+        editor.TubeGroup = editor.AutoMaterialID is null || editor.OwnAutoMaterial || string.IsNullOrWhiteSpace(editor.TubeGroup)
+            ? null : editor.TubeGroup.Trim()[..Math.Min(editor.TubeGroup.Trim().Length, 40)];
         foreach (var sample in editorSamples) sample.Label = (sample.Label ?? "").Trim();
         if (editorSamples.Any(x => x.Label.Length == 0 || x.MaterialID is null))
         {
@@ -1708,9 +1731,12 @@
             entity.NeedsBlood = editor.NeedsBlood;
             entity.AutoMaterialID = editor.AutoMaterialID;
             entity.OwnAutoMaterial = editor.OwnAutoMaterial;
+            entity.TubeGroup = editor.TubeGroup;
             entity.LabelName = editor.LabelName;
         }
         await db.SaveChangesAsync();
+        if (editor.TubeGroup is { } savedGroup && !tubeGroups.Contains(savedGroup, StringComparer.OrdinalIgnoreCase))
+            tubeGroups = tubeGroups.Append(savedGroup).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
 
         // Sync Report Parameters for this investigation
         var existingParams = await db.LabTestParameters.Where(p => p.ServiceID == editor.ID).ToListAsync();
@@ -1909,6 +1935,7 @@
             entity.NeedsBlood = false;
             entity.AutoMaterialID = null;
             entity.OwnAutoMaterial = false;
+            entity.TubeGroup = null;
             var auth = await AuthStateProvider.GetAuthenticationStateAsync();
             var appUser = await UserManager.GetUserAsync(auth.User);
             db.AuditLogs.Add(new AuditLog

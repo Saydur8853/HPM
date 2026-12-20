@@ -6508,6 +6508,11 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("bit")
                         .HasColumnName("Own_Auto_Material");
 
+                    b.Property<string>("TubeGroup")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)")
+                        .HasColumnName("Tube_Group");
+
                     b.Property<string>("LabelName")
                         .HasMaxLength(40)
                         .HasColumnType("nvarchar(40)")

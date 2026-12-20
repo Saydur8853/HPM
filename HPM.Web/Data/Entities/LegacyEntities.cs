@@ -256,6 +256,9 @@ public sealed class Service
     public int? AutoMaterialID { get; set; }
     /// <summary>This test takes its auto material for itself (Urine for C/S: a sterile pot), not shared with other tests on the bill.</summary>
     public bool OwnAutoMaterial { get; set; }
+    /// <summary>Tests with the same auto material share a tube only when their tube group matches too (Hormone tests
+    /// take a Tube Red of their own, apart from the biochemistry Tube Red). Empty: the material's common tube.</summary>
+    [StringLength(40)] public string? TubeGroup { get; set; }
     /// <summary>For a tube or pot (a Material): the specimen taken into it, e.g. Whole Blood for Tube Purple (EDTA).</summary>
     [StringLength(100)] public string? SpecimenType { get; set; }
     /// <summary>Short name on tube labels (CBC, S.Creat …). Empty: a short form is made from the name.</summary>

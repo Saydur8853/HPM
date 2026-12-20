@@ -4,6 +4,8 @@ namespace HPM.Web.Services;
 // and per sample number, so a test ordered twice gets two tubes. Tests without a material are left for the user.
 // A test taken in several samples (OGTT: Fasting, 1 hr, 2 hrs) names each sample's tube, and each gets a tube of its own.
 // A test marked "own auto material" (Urine for C/S) also gets a tube of its own.
+// Tests in a tube group (Hormone) share a tube only with tests of the same group: TSH and FT4 get a Tube Red apart
+// from the Creatinine and LFT Tube Red.
 public static class LabAutoTubePlan
 {
     public sealed record Order(long ItemID, int ServiceID, int Occurrence, string Name, int SampleNo = 1, int? MaterialID = null);
@@ -16,9 +18,9 @@ public static class LabAutoTubePlan
 
     // specimenOf: the specimen set on the tube (Whole Blood …); when it is empty the tube's name decides.
     public static Plan Build(IEnumerable<Order> orders, Func<int, int?> materialOf, Func<int, string?> materialName,
-        Func<int, string?>? specimenOf = null, Func<int, bool>? ownMaterial = null)
+        Func<int, string?>? specimenOf = null, Func<int, bool>? ownMaterial = null, Func<int, string?>? tubeGroupOf = null)
     {
-        var tubes = new List<(int Material, string Name, int Occurrence, bool Own, List<Order> Orders)>();
+        var tubes = new List<(int Material, string Name, int Occurrence, bool Own, string Group, List<Order> Orders)>();
         var manual = new List<Order>();
         foreach (var order in orders)
         {
@@ -30,8 +32,9 @@ public static class LabAutoTubePlan
                 continue;
             }
             var own = order.MaterialID.HasValue || ownMaterial?.Invoke(order.ServiceID) == true;
-            var index = own ? -1 : tubes.FindIndex(x => x.Material == materialId && x.Occurrence == order.Occurrence && !x.Own);
-            if (index < 0) tubes.Add((materialId, name.Trim(), order.Occurrence, own, [order]));
+            var group = GroupKey(tubeGroupOf?.Invoke(order.ServiceID));
+            var index = own ? -1 : tubes.FindIndex(x => x.Material == materialId && x.Occurrence == order.Occurrence && !x.Own && x.Group == group);
+            if (index < 0) tubes.Add((materialId, name.Trim(), order.Occurrence, own, group, [order]));
             else tubes[index].Orders.Add(order);
         }
         return new Plan(
@@ -41,6 +44,9 @@ public static class LabAutoTubePlan
                 .ToList(),
             manual);
     }
+
+    /// <summary>The tube group as tests are matched on it: trimmed, case ignored; empty for none.</summary>
+    public static string GroupKey(string? group) => (group ?? "").Trim().ToUpperInvariant();
 
     // What the patient gives, not the tube's additive: "Tube Purple (EDTA)" -> "Whole Blood", "Tube Red (Serum)" -> "Serum",
     // "Tube Gray (Fluoride)" -> "Plasma", "Urine Pot" -> "Urine". Any other name is used as it is.

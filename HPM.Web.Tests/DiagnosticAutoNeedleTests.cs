@@ -319,4 +319,20 @@ public sealed class DiagnosticAutoNeedleTests
         WithMaterials().Sync(shared, true, true, BloodTests.Contains, materialOf.GetValueOrDefault);
         Assert.Equal(1, Assert.Single(shared, x => x.TestID == UrinePot).Quantity);
     }
+    [Fact]
+    public void A_tube_group_adds_one_more_tube_of_the_same_material()
+    {
+        const int Tsh = 17, Ft4 = 18;
+        var needle = WithMaterials();
+        var materialOf = new Dictionary<int, int?>(MaterialOf) { [Tsh] = TubeRed, [Ft4] = TubeRed };
+        var groups = new Dictionary<int, string?> { [Tsh] = "Hormone", [Ft4] = "HORMONE" };
+        var items = new List<CashMemoSubDInvestigation> { Row(Lipid), Row(Creatinine), Row(Tsh), Row(Ft4) };
+
+        Assert.True(needle.Sync(items, true, true, BloodTests.Contains, materialOf.GetValueOrDefault, tubeGroupOf: groups.GetValueOrDefault));
+        Assert.Equal(2, Assert.Single(items, x => x.TestID == TubeRed).Quantity);
+
+        items.RemoveAll(x => x.TestID is Lipid or Creatinine);
+        Assert.True(needle.Sync(items, true, true, BloodTests.Contains, materialOf.GetValueOrDefault, tubeGroupOf: groups.GetValueOrDefault));
+        Assert.Equal(1, Assert.Single(items, x => x.TestID == TubeRed).Quantity);
+    }
 }

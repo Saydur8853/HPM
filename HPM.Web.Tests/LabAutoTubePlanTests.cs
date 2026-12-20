@@ -82,4 +82,18 @@ public class LabAutoTubePlanTests
         Assert.Equal(2, plan.Tubes.Count);
         Assert.All(plan.Tubes, x => { Assert.Single(x.Orders); Assert.Equal("Urine", x.SpecimenType); });
     }
+    [Fact]
+    public void A_tube_group_takes_a_tube_of_the_same_material_apart()
+    {
+        // 2 and 3 are Tube Red tests; 6 and 7 are Tube Red hormone tests.
+        var material = new Dictionary<int, int?>(Material) { [6] = 20, [7] = 20 };
+        var groups = new Dictionary<int, string?> { [6] = "Hormone", [7] = " hormone " };
+        var plan = LabAutoTubePlan.Build(
+            [new(100, 2, 1, "Creatinine"), new(101, 6, 1, "TSH"), new(102, 3, 1, "LFT"), new(103, 7, 1, "FT4"), new(104, 1, 1, "CBC")],
+            id => material.GetValueOrDefault(id), id => Names.GetValueOrDefault(id), tubeGroupOf: id => groups.GetValueOrDefault(id));
+        Assert.Equal(3, plan.Tubes.Count);
+        Assert.Equal(["Creatinine", "LFT"], plan.Tubes[0].Orders.Select(x => x.Name));
+        Assert.Equal(["TSH", "FT4"], plan.Tubes[1].Orders.Select(x => x.Name));
+        Assert.All(plan.Tubes.Take(2), x => Assert.Equal("Tube Red (Serum)", x.MaterialName));
+    }
 }
