@@ -6496,6 +6496,10 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("int")
                         .HasColumnName("Auto_Material_ID");
 
+                    b.Property<bool>("OwnAutoMaterial")
+                        .HasColumnType("bit")
+                        .HasColumnName("Own_Auto_Material");
+
                     b.Property<string>("LabelName")
                         .HasMaxLength(40)
                         .HasColumnType("nvarchar(40)")

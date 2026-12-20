@@ -73,4 +73,13 @@ public class LabAutoTubePlanTests
         Assert.Equal([1, 1, 2, 3], plan.Tubes.Select(x => x.Orders[0].SampleNo));
         Assert.All(plan.Tubes.Skip(1), x => Assert.Equal("Plasma", x.SpecimenType));
     }
+    [Fact]
+    public void A_test_with_its_own_material_gets_a_tube_of_its_own()
+    {
+        var material = new Dictionary<int, int?>(Material) { [6] = 30 };
+        var plan = LabAutoTubePlan.Build([new(100, 4, 1, "Urine R/M/E"), new(101, 6, 1, "Urine for C/S")],
+            id => material.GetValueOrDefault(id), id => Names.GetValueOrDefault(id), ownMaterial: id => id == 6);
+        Assert.Equal(2, plan.Tubes.Count);
+        Assert.All(plan.Tubes, x => { Assert.Single(x.Orders); Assert.Equal("Urine", x.SpecimenType); });
+    }
 }

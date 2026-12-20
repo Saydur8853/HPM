@@ -3,6 +3,7 @@ namespace HPM.Web.Services;
 // Plans the tubes of a bill from each test's auto material (Tube Purple (EDTA), Urine Pot …): one tube per material,
 // and per sample number, so a test ordered twice gets two tubes. Tests without a material are left for the user.
 // A test taken in several samples (OGTT: Fasting, 1 hr, 2 hrs) names each sample's tube, and each gets a tube of its own.
+// A test marked "own auto material" (Urine for C/S) also gets a tube of its own.
 public static class LabAutoTubePlan
 {
     public sealed record Order(long ItemID, int ServiceID, int Occurrence, string Name, int SampleNo = 1, int? MaterialID = null);
@@ -15,7 +16,7 @@ public static class LabAutoTubePlan
 
     // specimenOf: the specimen set on the tube (Whole Blood …); when it is empty the tube's name decides.
     public static Plan Build(IEnumerable<Order> orders, Func<int, int?> materialOf, Func<int, string?> materialName,
-        Func<int, string?>? specimenOf = null)
+        Func<int, string?>? specimenOf = null, Func<int, bool>? ownMaterial = null)
     {
         var tubes = new List<(int Material, string Name, int Occurrence, bool Own, List<Order> Orders)>();
         var manual = new List<Order>();
@@ -28,7 +29,7 @@ public static class LabAutoTubePlan
                 manual.Add(order);
                 continue;
             }
-            var own = order.MaterialID.HasValue;
+            var own = order.MaterialID.HasValue || ownMaterial?.Invoke(order.ServiceID) == true;
             var index = own ? -1 : tubes.FindIndex(x => x.Material == materialId && x.Occurrence == order.Occurrence && !x.Own);
             if (index < 0) tubes.Add((materialId, name.Trim(), order.Occurrence, own, [order]));
             else tubes[index].Orders.Add(order);

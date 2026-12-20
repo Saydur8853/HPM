@@ -7,6 +7,8 @@ namespace HPM.Web.Services;
 /// Keeps the materials a new OPD diagnostic bill needs: one needle while it has a test marked "Needs blood", and one
 /// of each material (a tube, a urine pot) that a test on the bill names as its auto material. Tests inside a package
 /// add nothing. The needle is the service ticked as the auto needle in Investigations Setup. Saved bills are never
+/// A test marked "own auto material" (Urine for C/S) takes a pot of its own, so with Urine R/M/E on the same bill
+/// the bill gets two urine pots. Saved bills are never
 /// changed, a material added by hand or inside a package is left alone, and once the counter removes an auto material
 /// it does not come back on that bill. Auto materials are kept as the last rows.
 /// A test taken in several samples (OGTT: Fasting, 1 h, 2 h) brings one tube per sample and one more needle for each
@@ -50,10 +52,10 @@ public sealed class DiagnosticAutoNeedle
 
     /// <summary>Adds or removes the auto materials to match the bill. Returns true when the rows changed.</summary>
     public bool Sync(List<CashMemoSubDInvestigation> items, bool isNewBill, bool isOpd, Func<int, bool> needsBlood,
-        Func<int, int?>? materialOf = null, Func<int, IReadOnlyList<LabTestSample>>? samplesOf = null)
+        Func<int, int?>? materialOf = null, Func<int, IReadOnlyList<LabTestSample>>? samplesOf = null, Func<int, bool>? ownMaterial = null)
     {
         if (!isNewBill) return false;
-        var wanted = isOpd ? Wanted(items, needsBlood, materialOf, samplesOf) : [];
+        var wanted = isOpd ? Wanted(items, needsBlood, materialOf, samplesOf, ownMaterial) : [];
         var wantedIds = wanted.Select(x => x.Id).ToHashSet();
         var before = items.Select(x => (x.TestID, x.Quantity)).ToList();
 
@@ -87,7 +89,7 @@ public sealed class DiagnosticAutoNeedle
 
     // The needle first, then each material in the order its first test was added, with how many the bill needs.
     private List<(int Id, int Quantity)> Wanted(List<CashMemoSubDInvestigation> items, Func<int, bool> needsBlood,
-        Func<int, int?>? materialOf, Func<int, IReadOnlyList<LabTestSample>>? samplesOf)
+        Func<int, int?>? materialOf, Func<int, IReadOnlyList<LabTestSample>>? samplesOf, Func<int, bool>? ownMaterial)
     {
         var tests = items.Where(x => !x.PackageId.HasValue && !IsAutoRow(x) && x.TestID != Needle?.ID && !Materials.ContainsKey(x.TestID)).ToList();
         var wanted = new List<(int Id, int Quantity)>();
@@ -115,8 +117,11 @@ public sealed class DiagnosticAutoNeedle
                 foreach (var sample in samples)
                     if (sample.MaterialID is int own && Materials.ContainsKey(own)) Want(own, Math.Max(1, test.Quantity));
             }
-            else if (materialOf?.Invoke(test.TestID) is int material && material != test.TestID && Materials.ContainsKey(material) && shared.Add(material))
-                Want(material, 1);
+            else if (materialOf?.Invoke(test.TestID) is int material && material != test.TestID && Materials.ContainsKey(material))
+            {
+                if (ownMaterial?.Invoke(test.TestID) == true) Want(material, Math.Max(1, test.Quantity));
+                else if (shared.Add(material)) Want(material, 1);
+            }
         }
         return wanted;
     }

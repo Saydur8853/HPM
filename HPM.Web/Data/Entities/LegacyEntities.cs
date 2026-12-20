@@ -254,6 +254,8 @@ public sealed class Service
     public bool IsAutoNeedle { get; set; }
     /// <summary>A material (a tube, a urine pot) that a new OPD diagnostic bill adds once when this test is on it.</summary>
     public int? AutoMaterialID { get; set; }
+    /// <summary>This test takes its auto material for itself (Urine for C/S: a sterile pot), not shared with other tests on the bill.</summary>
+    public bool OwnAutoMaterial { get; set; }
     /// <summary>For a tube or pot (a Material): the specimen taken into it, e.g. Whole Blood for Tube Purple (EDTA).</summary>
     [StringLength(100)] public string? SpecimenType { get; set; }
     /// <summary>Short name on tube labels (CBC, S.Creat …). Empty: a short form is made from the name.</summary>

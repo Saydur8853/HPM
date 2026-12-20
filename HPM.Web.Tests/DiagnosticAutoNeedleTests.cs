@@ -300,4 +300,23 @@ public sealed class DiagnosticAutoNeedleTests
         Assert.Equal([Cbc, NeedleId, TubeBlue], items.Select(x => x.TestID));
         Assert.Equal(1, Qty(items, NeedleId));
     }
+    [Fact]
+    public void A_test_with_its_own_material_gets_a_pot_of_its_own()
+    {
+        const int UrineCs = 15;
+        var needle = WithMaterials();
+        var materialOf = new Dictionary<int, int?>(MaterialOf) { [UrineCs] = UrinePot };
+        var items = new List<CashMemoSubDInvestigation> { Row(Urine), Row(UrineCs) };
+
+        Assert.True(needle.Sync(items, true, true, BloodTests.Contains, materialOf.GetValueOrDefault, ownMaterial: id => id == UrineCs));
+        Assert.Equal(2, Assert.Single(items, x => x.TestID == UrinePot).Quantity);
+
+        items.RemoveAll(x => x.TestID == Urine);
+        Assert.True(needle.Sync(items, true, true, BloodTests.Contains, materialOf.GetValueOrDefault, ownMaterial: id => id == UrineCs));
+        Assert.Equal(1, Assert.Single(items, x => x.TestID == UrinePot).Quantity);
+
+        var shared = new List<CashMemoSubDInvestigation> { Row(Urine), Row(UrineCs) };
+        WithMaterials().Sync(shared, true, true, BloodTests.Contains, materialOf.GetValueOrDefault);
+        Assert.Equal(1, Assert.Single(shared, x => x.TestID == UrinePot).Quantity);
+    }
 }
