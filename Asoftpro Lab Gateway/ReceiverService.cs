@@ -33,7 +33,7 @@ public sealed class ReceiverService : ServiceBase
                 store = new GatewayStore(config);
                 await store.InitializeAsync(ct);
                 await Task.WhenAll(config.Connections.Select(c => RunDeviceLoopAsync(config, c.Id, c.Settings, ct))
-                    .Append(HpmSyncWorker.RunAsync(config, ct)));
+                    .Append(HpmSyncWorker.RunAsync(config, ct)).Append(HealthMonitor.RunAsync(config, ct)));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception e)
@@ -49,13 +49,24 @@ public sealed class ReceiverService : ServiceBase
     private static async Task RunDeviceLoopAsync(GatewayConfig config, string id, DeviceConnection settings, CancellationToken ct)
     {
         var store = new GatewayStore(config, id);
+        string? lastFailure = null;
+        var loggedAt = DateTimeOffset.MinValue;
         while (!ct.IsCancellationRequested)
         {
             try { await RunDeviceListenerAsync(settings, store, id, ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception error)
             {
-                GatewayDiagnostics.Error(id, "Receiver", "LISTENER_FAILED", error, "Check the lab adapter IP, listener port, firewall and PostgreSQL. Receiver retries in 5 seconds.");
+                // Retried every 5 seconds: log a failure when it starts or changes, then every 30 minutes while it lasts,
+                // instead of once a minute (2,500 lines for a cable that was out for three days).
+                var failure = $"{error.GetType().Name}: {SafeError.Describe(error)}";
+                if (failure != lastFailure || DateTimeOffset.UtcNow - loggedAt > TimeSpan.FromMinutes(30))
+                {
+                    GatewayDiagnostics.Error(id, "Receiver", "LISTENER_FAILED", error, failure == lastFailure
+                        ? "Still failing. Check the lab adapter IP, listener port, firewall and PostgreSQL. Receiver retries every 5 seconds."
+                        : "Check the lab adapter IP, listener port, firewall and PostgreSQL. Receiver retries every 5 seconds; this is logged again in 30 minutes if it lasts.");
+                    (lastFailure, loggedAt) = (failure, DateTimeOffset.UtcNow);
+                }
                 try { await store.StatusAsync("Error", SafeError.Describe(error), false, ct); } catch { }
                 await Task.Delay(TimeSpan.FromSeconds(5), ct);
             }
@@ -209,6 +220,12 @@ public sealed class ReceiverService : ServiceBase
         }
         finally
         {
+            // A reconnect in the middle of a message drops it: say how much was lost, so a framing problem is visible.
+            if (connection.Replaced && !ct.IsCancellationRequested && receivedBytes > 0 && !receivedMessage)
+                GatewayDiagnostics.Write("Warning", deviceId, "Connection", "INCOMPLETE_BEFORE_RECONNECT",
+                    "Analyzer reconnected before finishing a message; the partial message was discarded.",
+                    $"Received {receivedBytes} bytes on the closed connection; framing {settings.FrameMode}.",
+                    "If this repeats, check the analyzer's protocol and framing settings and resend the sample.");
             if (!connection.Replaced && !ct.IsCancellationRequested)
             {
                 if (!receivedMessage)

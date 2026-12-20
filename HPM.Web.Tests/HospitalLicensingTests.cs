@@ -33,7 +33,7 @@ public sealed class HospitalLicensingTests
         {
             // Bulk uploads select their licensed module from the type query parameter (ForPath).
             // BookAppointment is the public (anonymous) booking page, like the patient portal pages.
-            "AccessDenied", "AppOwnerDashboard", "AppOwnerInvoice", "AuditLogs", "BookAppointment", "BulkDataUpload", "ChangePassword", "ClinicalMasters",
+            "AccessDenied", "AppOwnerDashboard", "AppOwnerInvoice", "AppOwnerLabGateways", "AuditLogs", "BookAppointment", "BulkDataUpload", "ChangePassword", "ClinicalMasters",
             "DoctorsMaster", "Error", "Home", "HospitalSettings", "LegacyModule", "Login", "RolePermissionsAdmin",
             "PatientPortal", "PatientPortalDocument", "PatientPortalLogin", "PublicLabReport", "ServiceMasters", "Setup", "UserAdmin"
         };

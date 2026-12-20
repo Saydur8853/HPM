@@ -114,6 +114,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<LabTestSample> LabTestSamples => Set<LabTestSample>();
     public DbSet<LabReportSetting> LabReportSettings => Set<LabReportSetting>();
     public DbSet<LabGatewayClient> LabGatewayClients => Set<LabGatewayClient>();
+    public DbSet<LabGatewayHealth> LabGatewayHealth => Set<LabGatewayHealth>();
     public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
     public DbSet<LabGatewayIncomingResult> LabGatewayIncomingResults => Set<LabGatewayIncomingResult>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
@@ -1973,6 +1974,10 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     {
         var client = b.Entity<LabGatewayClient>();
         client.ToTable("Lab_Gateway_Client"); client.HasKey(x => x.ID);
+        var health = b.Entity<LabGatewayHealth>();
+        health.ToTable("Lab_Gateway_Health"); health.HasKey(x => x.GatewayID);
+        health.Property(x => x.GatewayID).ValueGeneratedNever();
+        health.HasOne<LabGatewayClient>().WithOne().HasForeignKey<LabGatewayHealth>(x => x.GatewayID).OnDelete(DeleteBehavior.Cascade);
         var mapping = b.Entity<LabGatewayMapping>();
         mapping.ToTable("Lab_Gateway_Mapping"); mapping.HasKey(x => x.ID);
         mapping.Property(x => x.ValueFactor).HasPrecision(18, 6).HasDefaultValue(1m);

@@ -92,7 +92,7 @@ public sealed class HospitalLicenseService(IDbContextFactory<HpmDbContext> dbFac
             allowed = true;
             return true;
         }
-        if (pageType.Name is "AppOwnerDashboard" or "AppOwnerInvoice")
+        if (pageType.Name is "AppOwnerDashboard" or "AppOwnerInvoice" or "AppOwnerLabGateways")
         {
             allowed = false;
             return true;

@@ -34,7 +34,7 @@ public static class PagePermissionCatalog
     /// <summary>Security and owner screens are never handed to other roles from here.</summary>
     private static readonly FrozenSet<string> ProtectedPages = new[]
     {
-        "UserAdmin", "RolePermissionsAdmin", "HospitalSettings", "AppOwnerDashboard", "AppOwnerInvoice", "AuditLogs", "BulkDataUpload"
+        "UserAdmin", "RolePermissionsAdmin", "HospitalSettings", "AppOwnerDashboard", "AppOwnerInvoice", "AppOwnerLabGateways", "AuditLogs", "BulkDataUpload"
     }.ToFrozenSet(StringComparer.Ordinal);
 
     private static readonly Dictionary<string, string> Labels = new(StringComparer.Ordinal)

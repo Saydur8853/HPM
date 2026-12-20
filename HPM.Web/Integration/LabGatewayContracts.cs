@@ -34,3 +34,85 @@ public static class LabSampleCode
             && int.TryParse(match.Groups[2].Value, out serviceId);
     }
 }
+
+/// <summary>
+/// What the lab PC's gateway checks about itself once a minute (network, analyzers, database, HPM Sync) and sends
+/// to HPM, so the App Owner sees the lab's state without visiting it. The gateway runs the checks on its own.
+/// </summary>
+public sealed class GatewayHealthReport
+{
+    public const int MaxBytes = 65536;
+    [Required, StringLength(20)] public string Version { get; set; } = "";
+    [StringLength(100)] public string MachineName { get; set; } = "";
+    public DateTimeOffset GeneratedAt { get; set; }
+    public DateTimeOffset? RunningSince { get; set; }
+    [Required, StringLength(10)] public string Overall { get; set; } = GatewayHealthStatus.Ok;
+    public List<GatewayHealthCheck> Checks { get; set; } = [];
+    public List<GatewayHealthDevice> Devices { get; set; } = [];
+    public GatewayHealthSync Sync { get; set; } = new();
+    public List<GatewayHealthProblem> RecentProblems { get; set; } = [];
+
+    public bool IsValid() =>
+        Valid(this) && GatewayHealthStatus.IsKnown(Overall) && Sync is not null && Valid(Sync)
+        && Checks is { Count: <= 40 } && Checks.All(x => x is not null && Valid(x) && GatewayHealthStatus.IsKnown(x.Status))
+        && Devices is { Count: <= 12 } && Devices.All(x => x is not null && Valid(x))
+        && RecentProblems is { Count: <= 30 } && RecentProblems.All(x => x is not null && Valid(x));
+
+    private static bool Valid(object value) => Validator.TryValidateObject(value, new ValidationContext(value), null, true);
+}
+
+public static class GatewayHealthStatus
+{
+    public const string Ok = "OK", Warning = "Warning", Error = "Error";
+    public static bool IsKnown(string? status) => status is Ok or Warning or Error;
+    public static int Rank(string? status) => status switch { Error => 2, Warning => 1, _ => 0 };
+    public static string Worst(IEnumerable<string> statuses) => statuses.Aggregate(Ok, (a, b) => Rank(b) > Rank(a) ? b : a);
+}
+
+/// <summary>One check: the receiver, its database, the lab network, an analyzer, the internet, HPM Sync.</summary>
+public sealed class GatewayHealthCheck
+{
+    [Required, StringLength(60)] public string Key { get; set; } = "";
+    [Required, StringLength(10)] public string Status { get; set; } = GatewayHealthStatus.Ok;
+    [Required, StringLength(120)] public string Title { get; set; } = "";
+    [StringLength(600)] public string Detail { get; set; } = "";
+    /// <summary>What a person must do; empty when nothing.</summary>
+    [StringLength(600)] public string Action { get; set; } = "";
+    /// <summary>What the gateway fixed on its own during this check; empty when nothing.</summary>
+    [StringLength(300)] public string AutoFixed { get; set; } = "";
+}
+
+public sealed class GatewayHealthDevice
+{
+    [Required, StringLength(40)] public string DeviceId { get; set; } = "";
+    [StringLength(100)] public string Name { get; set; } = "";
+    [StringLength(60)] public string Listener { get; set; } = "";
+    [StringLength(45)] public string DeviceAddress { get; set; } = "";
+    [StringLength(40)] public string ConnectionStatus { get; set; } = "";
+    public bool Connected { get; set; }
+    public bool? Reachable { get; set; }
+    public DateTimeOffset? LastReceivedAt { get; set; }
+    public DateTimeOffset? LastSavedAt { get; set; }
+    [StringLength(600)] public string Detail { get; set; } = "";
+}
+
+public sealed class GatewayHealthSync
+{
+    public bool Enabled { get; set; }
+    public int Pending { get; set; }
+    public int Blocked { get; set; }
+    public int Sent { get; set; }
+    public DateTimeOffset? OldestPendingAt { get; set; }
+    public DateTimeOffset? LastSentAt { get; set; }
+    [StringLength(600)] public string Detail { get; set; } = "";
+}
+
+public sealed class GatewayHealthProblem
+{
+    public DateTimeOffset Time { get; set; }
+    [StringLength(10)] public string Level { get; set; } = "";
+    [StringLength(40)] public string Device { get; set; } = "";
+    [StringLength(60)] public string Code { get; set; } = "";
+    [StringLength(300)] public string Message { get; set; } = "";
+    [StringLength(600)] public string Detail { get; set; } = "";
+}

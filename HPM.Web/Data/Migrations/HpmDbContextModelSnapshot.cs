@@ -8353,6 +8353,41 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Lab_Gateway_Client", (string)null);
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.LabGatewayHealth", b =>
+                {
+                    b.Property<Guid>("GatewayID")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("MachineName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Overall")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<string>("RemoteAddress")
+                        .HasMaxLength(45)
+                        .HasColumnType("nvarchar(45)");
+
+                    b.Property<string>("ReportJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("ReportedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.HasKey("GatewayID");
+
+                    b.ToTable("Lab_Gateway_Health", (string)null);
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.LabGatewayIncomingResult", b =>
                 {
                     b.Property<long>("ID")
@@ -8522,6 +8557,15 @@ namespace HPM.Web.Data.Migrations
                         .HasConstraintName("FK_Lab_Test_Result_MachineSourceResult");
 
                     b.Navigation("MachineSourceResult");
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.LabGatewayHealth", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.LabGatewayClient", null)
+                        .WithOne()
+                        .HasForeignKey("HPM.Web.Data.Entities.LabGatewayHealth", "GatewayID")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("HPM.Web.Data.Entities.LabGatewayIncomingResult", b =>

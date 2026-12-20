@@ -16,15 +16,25 @@ public sealed class HpmSyncSettings
     public void Validate()
     {
         if (!Enabled) return;
-        if (!Uri.TryCreate(BaseUrl, UriKind.Absolute, out var uri) || !string.IsNullOrEmpty(uri.UserInfo)
-            || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment)
-            || !(uri.Scheme == "https" || uri.Scheme == "http" && uri.IsLoopback))
+        if (!SecureUrl(BaseUrl))
             throw new ArgumentException("Use an HTTPS HPM URL without credentials, query or fragment. HTTP is allowed only for local development.");
-        if (GatewayId == Guid.Empty || ApiToken.Length != 64 || !ApiToken.All(Uri.IsHexDigit))
+        if (!ValidCredentials)
             throw new ArgumentException("Enter the Gateway ID and 64-character API token from HPM Gateway Setup.");
     }
+
+    private static bool SecureUrl(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && string.IsNullOrEmpty(uri.UserInfo)
+        && string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment)
+        && (uri.Scheme == "https" || uri.Scheme == "http" && uri.IsLoopback);
+
+    private bool ValidCredentials => GatewayId != Guid.Empty && ApiToken.Length == 64 && ApiToken.All(Uri.IsHexDigit);
+
+    /// <summary>URL, Gateway ID and token are set: the health report can reach HPM even while sending results is off.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool CanReachHpm => SecureUrl(BaseUrl) && ValidCredentials;
     [System.Text.Json.Serialization.JsonIgnore]
     public Uri Endpoint => new(BaseUrl.TrimEnd('/') + "/api/lab-gateway/results");
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Uri HealthEndpoint => new(BaseUrl.TrimEnd('/') + "/api/lab-gateway/health");
 }
 
 public sealed class HpmSyncWorker(GatewayConfig config, HttpClient http)
@@ -33,7 +43,12 @@ public sealed class HpmSyncWorker(GatewayConfig config, HttpClient http)
 
     public static async Task RunAsync(GatewayConfig config, CancellationToken ct)
     {
-        if (!config.HpmSync.Enabled) return;
+        if (!config.HpmSync.Enabled)
+        {
+            GatewayDiagnostics.Write("Warning", "Gateway", "HPM Sync", "SYNC_DISABLED", "HPM Sync is off: analyzer results stay on this PC.",
+                "", "Open the HPM Sync tab, enter the HPM URL, Gateway ID and token, tick Enabled and save.");
+            return;
+        }
         using var http = CreateClient(); var worker = new HpmSyncWorker(config, http);
         while (!ct.IsCancellationRequested)
         {

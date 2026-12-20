@@ -1,0 +1,325 @@
+@page "/app-owner/lab-gateways"
+@attribute [Authorize(Roles = RoleNames.AppOwner)]
+@layout Layout.AppOwnerLayout
+@implements IAsyncDisposable
+@inject LabGatewayService LabGateway
+@inject ILogger<AppOwnerLabGateways> Logger
+@using Hpm.LabIntegration
+@using HPM.Web.Security
+
+<PageTitle>Lab Gateway Status | @Branding.HospitalName</PageTitle>
+
+<div class="lgs-page">
+    <header class="lgs-head">
+        <div>
+            <a href="/app-owner" class="lgs-back">← @I18n.T("App Owner Console", "অ্যাপ ওনার কনসোল")</a>
+            <h1>@I18n.T("Lab Gateway Status", "ল্যাব গেটওয়ের অবস্থা")</h1>
+            <p>@I18n.T("Each lab PC checks itself every minute (network, analyzers, database, HPM Sync) and reports here.",
+                    "প্রতিটা ল্যাব পিসি প্রতি মিনিটে নিজেকে পরীক্ষা করে (নেটওয়ার্ক, মেশিন, ডাটাবেস, HPM Sync) এখানে জানায়।")</p>
+        </div>
+        <div class="lgs-head-side">
+            <span class="lgs-updated">@I18n.T("Updated", "হালনাগাদ") @(loadedAt?.ToString("hh:mm:ss tt") ?? "—")</span>
+            <button type="button" class="lgs-refresh" @onclick="LoadAsync" disabled="@loading">@I18n.T("Refresh", "রিফ্রেশ")</button>
+        </div>
+    </header>
+
+    @if (error is not null)
+    {
+        <div class="lgs-alert lgs-error">@error</div>
+    }
+    @if (rows is null)
+    {
+        <div class="lgs-empty">@I18n.T("Loading…", "লোড হচ্ছে…")</div>
+    }
+    else if (rows.Count == 0)
+    {
+        <div class="lgs-empty">@I18n.T("No lab PC is registered. Add one on Lab Gateway Setup.", "কোনো ল্যাব পিসি নিবন্ধিত নেই। Lab Gateway Setup থেকে যোগ করুন।")</div>
+    }
+    else
+    {
+        <section class="lgs-summary">
+            <div class="lgs-stat"><strong>@rows.Count(x => x.Client.Enabled)</strong><span>@I18n.T("Lab PCs", "ল্যাব পিসি")</span></div>
+            <div class="lgs-stat ok"><strong>@rows.Count(x => State(x) == Live.Online && x.Report?.Overall == GatewayHealthStatus.Ok)</strong><span>@I18n.T("All good", "সব ঠিক")</span></div>
+            <div class="lgs-stat warn"><strong>@rows.Count(x => x.Client.Enabled && State(x) == Live.Online && x.Report?.Overall != GatewayHealthStatus.Ok)</strong><span>@I18n.T("Have problems", "সমস্যা আছে")</span></div>
+            <div class="lgs-stat bad"><strong>@rows.Count(x => x.Client.Enabled && State(x) is Live.Late or Live.Offline or Live.Never)</strong><span>@I18n.T("Not reporting", "রিপোর্ট আসছে না")</span></div>
+        </section>
+
+        @foreach (var row in rows)
+        {
+            var state = State(row);
+            var report = row.Report;
+            <article class="lgs-card @CardClass(row, state)">
+                <header class="lgs-card-head">
+                    <div>
+                        <h2>@row.Client.Name</h2>
+                        <div class="lgs-meta">
+                            @if (row.Health is not null)
+                            {
+                                <span>@I18n.T("PC", "পিসি"): <b>@(row.Health.MachineName ?? "—")</b></span>
+                                <span>@I18n.T("Version", "ভার্সন"): <b>@row.Health.Version</b></span>
+                                @if (report?.RunningSince is { } since)
+                                {
+                                    <span>@I18n.T("Running since", "চালু আছে") <b>@since.ToLocalTime().ToString("dd MMM hh:mm tt")</b></span>
+                                }
+                            }
+                            <span class="lgs-id">ID @row.Client.ID</span>
+                        </div>
+                    </div>
+                    <div class="lgs-pills">
+                        <span class="lgs-pill @LiveClass(state)">@LiveText(state)</span>
+                        @if (report is not null && state != Live.Disabled)
+                        {
+                            <span class="lgs-pill @StatusClass(report.Overall)">@StatusText(report.Overall)</span>
+                        }
+                    </div>
+                </header>
+
+                <p class="lgs-last">
+                    @if (row.Health is null)
+                    {
+                        @I18n.T("This lab PC has never sent a status. It needs Lab Gateway 0.3.0 or later with HPM Sync set (URL, Gateway ID, token).",
+                                "এই ল্যাব পিসি কখনো অবস্থা পাঠায়নি। এতে Lab Gateway 0.3.0 বা নতুন ভার্সন আর HPM Sync (URL, Gateway ID, token) সেট থাকতে হবে।")
+                    }
+                    else
+                    {
+                        var at = Utc(row.Health.ReportedAt);
+                        <span>@I18n.T("Last report", "শেষ রিপোর্ট"): <b>@at.ToLocalTime().ToString("dd MMM yyyy, hh:mm:ss tt")</b> (@Ago(at))</span>
+                        @if (state is Live.Late or Live.Offline)
+                        {
+                            <span class="lgs-offline-note">
+                                @I18n.T("No report since then: the lab PC is off, has no internet, or the gateway service stopped. Analyzer results do not reach HPM meanwhile. What is shown below is the state at the last report.",
+                                        "তারপর আর রিপোর্ট আসেনি: ল্যাব পিসি বন্ধ, ইন্টারনেট নেই, অথবা গেটওয়ে সার্ভিস বন্ধ। এই সময়ে মেশিনের ফলাফলও HPM-এ আসবে না। নিচের তথ্য শেষ রিপোর্টের সময়ের।")
+                            </span>
+                        }
+                    }
+                </p>
+
+                @if (report is not null)
+                {
+                    var problems = report.Checks.Where(c => c.Status != GatewayHealthStatus.Ok).OrderByDescending(c => GatewayHealthStatus.Rank(c.Status)).ToList();
+                    var fixedNow = report.Checks.Where(c => c.AutoFixed.Length > 0).ToList();
+                    @if (problems.Count > 0)
+                    {
+                        <section class="lgs-section">
+                            <h3>@I18n.T("Problems found", "যে সমস্যা পাওয়া গেছে")</h3>
+                            <ul class="lgs-problems">
+                                @foreach (var check in problems)
+                                {
+                                    <li class="@StatusClass(check.Status)">
+                                        <div class="lgs-problem-title"><span class="lgs-dot"></span>@check.Title</div>
+                                        @if (check.Detail.Length > 0) { <div class="lgs-problem-detail">@check.Detail</div> }
+                                        @if (check.Action.Length > 0) { <div class="lgs-problem-action"><b>@I18n.T("What to do", "করণীয়"):</b> @check.Action</div> }
+                                    </li>
+                                }
+                            </ul>
+                        </section>
+                    }
+                    @if (fixedNow.Count > 0)
+                    {
+                        <section class="lgs-section">
+                            <h3>@I18n.T("Fixed automatically", "নিজে থেকে ঠিক করা হয়েছে")</h3>
+                            <ul class="lgs-fixed">
+                                @foreach (var check in fixedNow) { <li><b>@check.Title:</b> @check.AutoFixed</li> }
+                            </ul>
+                        </section>
+                    }
+
+                    <section class="lgs-section">
+                        <h3>@I18n.T("Analyzers", "মেশিন")</h3>
+                        <div class="lgs-table-wrap">
+                            <table class="lgs-table">
+                                <thead>
+                                    <tr>
+                                        <th>@I18n.T("Analyzer", "মেশিন")</th>
+                                        <th>@I18n.T("Connection", "সংযোগ")</th>
+                                        <th>@I18n.T("On network", "নেটওয়ার্কে")</th>
+                                        <th>@I18n.T("Gateway listens on", "গেটওয়ে শুনছে")</th>
+                                        <th>@I18n.T("Last message at lab PC", "ল্যাব পিসিতে শেষ বার্তা")</th>
+                                        <th>@I18n.T("Last result in HPM", "HPM-এ শেষ ফলাফল")</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var device in report.Devices)
+                                    {
+                                        <tr>
+                                            <td><b>@(device.Name.Length > 0 ? device.Name : device.DeviceId)</b><small>@device.DeviceAddress</small></td>
+                                            <td><span class="lgs-tag @(device.Connected ? "ok" : "warn")">@(device.ConnectionStatus.Length > 0 ? device.ConnectionStatus : "—")</span>
+                                                @if (device.Detail.Length > 0) { <small>@device.Detail</small> }</td>
+                                            <td>@(device.Reachable switch { true => I18n.T("Yes", "হ্যাঁ"), false => I18n.T("No reply", "সাড়া নেই"), _ => "—" })</td>
+                                            <td>@device.Listener</td>
+                                            <td>@When(device.LastReceivedAt)</td>
+                                            <td>@When(row.LastResultByDevice.TryGetValue(device.DeviceId, out var hpmAt) ? Utc(hpmAt) : null)</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+
+                    <section class="lgs-section lgs-sync">
+                        <h3>HPM Sync</h3>
+                        <div class="lgs-sync-grid">
+                            <div><span>@I18n.T("Sending to HPM", "HPM-এ পাঠানো")</span><b class="@(report.Sync.Enabled ? "ok" : "bad")">@(report.Sync.Enabled ? I18n.T("On", "চালু") : I18n.T("Off", "বন্ধ"))</b></div>
+                            <div><span>@I18n.T("Waiting to send", "পাঠানোর অপেক্ষায়")</span><b class="@(report.Sync.Pending > 0 ? "warn" : "")">@report.Sync.Pending</b></div>
+                            <div><span>@I18n.T("Stuck (needs review)", "আটকে আছে")</span><b class="@(report.Sync.Blocked > 0 ? "bad" : "")">@report.Sync.Blocked</b></div>
+                            <div><span>@I18n.T("Sent", "পাঠানো হয়েছে")</span><b>@report.Sync.Sent</b></div>
+                            <div><span>@I18n.T("Last sent", "শেষ পাঠানো")</span><b>@When(report.Sync.LastSentAt)</b></div>
+                            <div><span>@I18n.T("Oldest waiting since", "সবচেয়ে পুরোনো অপেক্ষা")</span><b>@When(report.Sync.OldestPendingAt)</b></div>
+                        </div>
+                        @if (report.Sync.Detail.Length > 0) { <p class="lgs-note">@report.Sync.Detail</p> }
+                    </section>
+
+                    <details class="lgs-section">
+                        <summary>@I18n.T("All checks", "সব পরীক্ষা") (@report.Checks.Count)</summary>
+                        <ul class="lgs-checks">
+                            @foreach (var check in report.Checks)
+                            {
+                                <li class="@StatusClass(check.Status)"><span class="lgs-dot"></span><b>@check.Title</b> <span>@check.Detail</span></li>
+                            }
+                        </ul>
+                    </details>
+
+                    @if (report.RecentProblems.Count > 0)
+                    {
+                        <details class="lgs-section">
+                            <summary>@I18n.T("Recent warnings and errors on the lab PC", "ল্যাব পিসির সাম্প্রতিক সতর্কতা ও ত্রুটি") (@report.RecentProblems.Count)</summary>
+                            <div class="lgs-table-wrap">
+                                <table class="lgs-table lgs-log">
+                                    <thead><tr><th>@I18n.T("Time", "সময়")</th><th>@I18n.T("Level", "ধরন")</th><th>@I18n.T("Device", "ডিভাইস")</th><th>@I18n.T("Event", "ঘটনা")</th><th>@I18n.T("What happened", "কী হয়েছে")</th></tr></thead>
+                                    <tbody>
+                                        @foreach (var p in report.RecentProblems.OrderByDescending(x => x.Time))
+                                        {
+                                            <tr class="@StatusClass(p.Level)">
+                                                <td>@p.Time.ToLocalTime().ToString("dd MMM hh:mm:ss tt")</td>
+                                                <td>@p.Level</td><td>@p.Device</td><td><code>@p.Code</code></td>
+                                                <td>@p.Message @if (p.Detail.Length > 0) { <small>@p.Detail</small> }</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </details>
+                    }
+                }
+            </article>
+        }
+    }
+</div>
+
+@code {
+    private enum Live { Online, Late, Offline, Never, Disabled }
+
+    // The gateway reports once a minute: a few missed reports are "late", ten minutes without one is "offline".
+    private static readonly TimeSpan LateAfter = TimeSpan.FromMinutes(3), OfflineAfter = TimeSpan.FromMinutes(10);
+
+    private List<LabGatewayService.GatewayStatus>? rows;
+    private DateTime? loadedAt;
+    private bool loading;
+    private string? error;
+    private readonly CancellationTokenSource stop = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        _ = RefreshLoopAsync();
+    }
+
+    private async Task RefreshLoopAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stop.Token))
+                await InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (loading) return;
+        loading = true;
+        try
+        {
+            rows = await LabGateway.ListStatusAsync(stop.Token);
+            loadedAt = DateTime.Now;
+            error = null;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Lab gateway status could not be loaded");
+            error = I18n.T("Could not load the status. It retries every 30 seconds.", "অবস্থা লোড করা যায়নি। প্রতি ৩০ সেকেন্ডে আবার চেষ্টা হবে।");
+        }
+        finally { loading = false; }
+    }
+
+    private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
+    private static Live State(LabGatewayService.GatewayStatus row)
+    {
+        if (!row.Client.Enabled) return Live.Disabled;
+        if (row.Health is null) return Live.Never;
+        var age = DateTime.UtcNow - row.Health.ReportedAt;
+        return age > OfflineAfter ? Live.Offline : age > LateAfter ? Live.Late : Live.Online;
+    }
+
+    private string LiveText(Live state) => state switch
+    {
+        Live.Online => I18n.T("Online", "অনলাইন"),
+        Live.Late => I18n.T("Late", "দেরি হচ্ছে"),
+        Live.Offline => I18n.T("Offline", "অফলাইন"),
+        Live.Never => I18n.T("Never reported", "কখনো রিপোর্ট করেনি"),
+        _ => I18n.T("Disabled", "বন্ধ করা")
+    };
+
+    private static string LiveClass(Live state) => state switch
+    {
+        Live.Online => "ok", Live.Late => "warn", Live.Disabled => "muted", _ => "bad"
+    };
+
+    private static string CardClass(LabGatewayService.GatewayStatus row, Live state) => state switch
+    {
+        Live.Disabled => "muted",
+        Live.Online => StatusClass(row.Report?.Overall),
+        Live.Late => "warn",
+        _ => "bad"
+    };
+
+    private string StatusText(string? status) => status switch
+    {
+        GatewayHealthStatus.Error => I18n.T("Problem", "সমস্যা"),
+        GatewayHealthStatus.Warning => I18n.T("Warning", "সতর্কতা"),
+        _ => I18n.T("All good", "সব ঠিক")
+    };
+
+    private static string StatusClass(string? status) => status switch
+    {
+        GatewayHealthStatus.Error => "bad", GatewayHealthStatus.Warning => "warn", _ => "ok"
+    };
+
+    private string When(DateTimeOffset? at) => at is { } value ? When(value.UtcDateTime) : "—";
+
+    private string When(DateTime? utc) => utc is { } value
+        ? $"{value.ToLocalTime():dd MMM hh:mm tt} ({Ago(value)})"
+        : "—";
+
+    private string Ago(DateTime utc)
+    {
+        var age = DateTime.UtcNow - utc;
+        if (age < TimeSpan.Zero) age = TimeSpan.Zero;
+        string text = age.TotalSeconds < 60 ? I18n.T($"{(int)age.TotalSeconds} sec ago", $"{(int)age.TotalSeconds} সেকেন্ড আগে")
+            : age.TotalMinutes < 60 ? I18n.T($"{(int)age.TotalMinutes} min ago", $"{(int)age.TotalMinutes} মিনিট আগে")
+            : age.TotalHours < 48 ? I18n.T($"{(int)age.TotalHours} h {age.Minutes} min ago", $"{(int)age.TotalHours} ঘণ্টা {age.Minutes} মিনিট আগে")
+            : I18n.T($"{(int)age.TotalDays} days ago", $"{(int)age.TotalDays} দিন আগে");
+        return I18n.IsBangla ? I18n.ToBanglaDigits(text) : text;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        stop.Cancel();
+        stop.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}
