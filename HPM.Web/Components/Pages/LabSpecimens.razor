@@ -63,7 +63,7 @@
                             <div class="specimen-test-choices">
                                 @foreach (var choice in choices)
                                 {
-                                    <label class="specimen-test-choice"><input type="checkbox" @bind="choice.Selected" @bind:after="ApplyContainerDefault" /><span>@choice.Name @if (choice.Occurrence > 1) { <small> · Sample @choice.Occurrence</small> }<small class="specimen-default-name">@(containerDefaults.GetValueOrDefault(choice.ServiceID) ?? I18n.T("Container default not set"))</small></span></label>
+                                    <label class="specimen-test-choice"><input type="checkbox" @bind="choice.Selected" @bind:after="ApplyContainerDefault" disabled="@(choice.HasAutoTube && PlainCreate)" /><span>@choice.Name @if (choice.Occurrence > 1) { <small> · Sample @choice.Occurrence</small> }<small class="specimen-default-name">@(choice.HasAutoTube && PlainCreate ? (I18n.IsBangla ? "অটো টিউব: Sample Collection থেকে তৈরি হবে" : "Auto tube: made from Sample Collection") : containerDefaults.GetValueOrDefault(choice.ServiceID) ?? I18n.T("Container default not set"))</small></span></label>
                                 }
                                 @if (choices.Count == 0) { <p class="specimen-empty-text">No pathology tests on this bill.</p> }
                             </div>
@@ -239,10 +239,12 @@
             var testSamples = samples.GetValueOrDefault(item.TestID);
             for (var n = 1; n <= item.Quantity; n++)
                 for (var s = 1; s <= LabTestSampleText.Count(testSamples); s++)
-                    choices.Add(new() { ItemID = item.ID, ServiceID = item.TestID, Occurrence = n, SampleNo = s, Name = LabTestSampleText.With(Name(item.TestID), testSamples, s) });
+                    choices.Add(new() { ItemID = item.ID, ServiceID = item.TestID, Occurrence = n, SampleNo = s, Name = LabTestSampleText.With(Name(item.TestID), testSamples, s),
+                        HasAutoTube = ((testSamples is { Count: > 0 } ? testSamples[s - 1].MaterialID : null) ?? service.AutoMaterialID) is int tube
+                            && !string.IsNullOrWhiteSpace(services.FirstOrDefault(x => x.ID == tube)?.Name) });
         }
         await ReloadAsync();
-        if (choices.Count == 1 && !tubes.Any(t => t.Status is not ("Rejected" or "Replaced") &&
+        if (choices.Count == 1 && !choices[0].HasAutoTube && !tubes.Any(t => t.Status is not ("Rejected" or "Replaced") &&
             t.Tests.Any(x => x.MemoItemID == choices[0].ItemID && x.Occurrence == choices[0].Occurrence && x.SampleNo == choices[0].SampleNo))) choices[0].Selected = true;
         ApplyContainerDefault(); message = "";
         if (TubeId is { } selectedId)
@@ -266,6 +268,7 @@
         tubes = await db.LabSpecimens.AsNoTracking().Include(x => x.Tests).Where(x => x.MemoID == bill!.ID).OrderByDescending(x => x.ID).ToListAsync();
     }
     private void ResetSelection() { parentId = replacesId = null; foreach (var c in choices) c.Selected = false; ApplyContainerDefault(); }
+
     private void Prepare(LabSpecimen source, bool replacement)
     {
         parentId = replacement ? null : source.ID; replacesId = replacement ? source.ID : null; specimenType = source.SpecimenType;
@@ -274,6 +277,8 @@
     }
     private Task CreateAsync() => RunAsync(async () =>
     {
+        if (PlainCreate && choices.Any(x => x.Selected && x.HasAutoTube))
+            throw new InvalidOperationException(I18n.IsBangla ? "যে টেস্টে টিউব সেট আছে, তার টিউব Sample Collection-এর অটো টিউব থেকে তৈরি হয়।" : "A test with its tube set gets it from the auto tubes in Sample Collection.");
         var id = await Specimens.CreateAsync(bill!.ID, specimenType, choices.Where(x => x.Selected).Select(x => new LabOrderSelection(x.ItemID, x.Occurrence, x.SampleNo)).ToList(), await UserAsync(), parentId, replacesId, reason);
         ResetSelection(); await ReloadAsync(); await ShowLabel(tubes.Single(x => x.ID == id)); message = "Tube allocated. Confirm patient identity at collection; this is not a collection confirmation.";
     });
@@ -294,5 +299,8 @@
         await JS.InvokeVoidAsync("hpm.printElement", "unique-tube-label", "Tube " + label.Barcode);
         await ShowLabel(label);
     });
-    private sealed class Choice { public long ItemID { get; set; } public int ServiceID { get; set; } public int Occurrence { get; set; } public int SampleNo { get; set; } = 1; public string Name { get; set; } = ""; public bool Selected { get; set; } }
+    private sealed class Choice { public long ItemID { get; set; } public int ServiceID { get; set; } public int Occurrence { get; set; } public int SampleNo { get; set; } = 1; public string Name { get; set; } = ""; public bool Selected { get; set; }
+        // The test's tube is set (its auto material or its sample's tube): a new tube for it comes only from the auto tubes in Sample Collection.
+        public bool HasAutoTube { get; set; } }
+    private bool PlainCreate => parentId == null && replacesId == null;
 }
