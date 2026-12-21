@@ -667,7 +667,7 @@
                                                                 }
                                                             </div>
                                                         }
-                                                        @if (IsPathologyMode && LabCalculation.NoteFor(row, secRows) is { } calcNote)
+                                                        @if (IsPathologyMode && LabCalculation.NoteFor(row, secRows, CalcPatient) is { } calcNote)
                                                         {
                                                             <div class="results-calc-note @(calcNote.IsWarning ? "is-warning" : "")">@calcNote.Text</div>
                                                         }
@@ -1058,7 +1058,12 @@
                                         <strong>B@(o.ID.ToString("D8"))</strong>
                                         @foreach (var tube in o.Tubes)
                                         {
-                                            <small class="results-order-tube" title="@I18n.T("Collection tube", "কালেকশন টিউব")">@tube.Barcode · @tube.Type</small>
+                                            <small class="results-order-tube" title="@I18n.T("Collection tube", "কালেকশন টিউব")">@tube.Barcode · @tube.Type
+                                                @if (tubesWithMachineResults.TryGetValue(tube.Barcode, out var arrival))
+                                                {
+                                                    var arrivalText = TubeArrivalText(arrival);
+                                                    <span class="results-machine-arrival results-tube-arrival" role="img" aria-label="@arrivalText" title="@arrivalText"></span>
+                                                }</small>
                                         }
                                     </td>
                                     <td><strong>@o.PatientName</strong><small>PID: @(o.PatientID ?? "Walk-in") · @o.Age / @o.Sex</small></td>
@@ -2017,6 +2022,8 @@
     private bool IsPathologyMode => !IsImagingMode && !IsSpecialMode;
     private readonly CancellationTokenSource machineArrivalLifetime = new();
     private HashSet<long> billsWithMachineResults = [];
+    // Tube barcode → what the analyzer sent for it: a blinking dot beside that tube in the queue.
+    private Dictionary<string, LabGatewayService.MachineTubeArrival> tubesWithMachineResults = new(StringComparer.OrdinalIgnoreCase);
     private LabGatewayService.MachineDraftOutcome machineDraft = new([]);
     private long? selectedMachineRun;
     private bool confirmedMachineFinalStatus;
@@ -2443,8 +2450,16 @@
             HashSet<long> arrived = openBillIds.Length == 0 ? [] : await LabGateway.BillsWithMachineResultsAsync(openBillIds, ct);
             var openBills = openBillIds.ToHashSet();
             arrived.UnionWith(billsWithMachineResults.Where(id => !openBills.Contains(id) && recentOrderDtos.Any(x => x.ID == id)));
-            if (ct.IsCancellationRequested || !IsPathologyMode || arrived.SetEquals(billsWithMachineResults)) return false;
+            var tubes = (openBillIds.Length == 0 ? [] : await LabGateway.TubesWithMachineResultsAsync(openBillIds, ct))
+                .ToDictionary(x => x.Barcode, StringComparer.OrdinalIgnoreCase);
+            foreach (var kept in tubesWithMachineResults.Values.Where(x => !openBills.Contains(x.MemoID) && recentOrderDtos.Any(o => o.ID == x.MemoID)))
+                tubes.TryAdd(kept.Barcode, kept);
+            if (ct.IsCancellationRequested || !IsPathologyMode) return false;
+            var tubesChanged = tubes.Count != tubesWithMachineResults.Count
+                || tubes.Any(x => !tubesWithMachineResults.TryGetValue(x.Key, out var old) || old != x.Value);
+            if (arrived.SetEquals(billsWithMachineResults) && !tubesChanged) return false;
             billsWithMachineResults = arrived;
+            tubesWithMachineResults = tubes;
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -3859,7 +3874,7 @@
         draftSnapshot = BuildDraftSnapshot();
         // Values from the analyzer (or saved before these rules): fill the empty worked-out rows. Shown as an unsaved change.
         if (IsPathologyMode && !isVerified && !openingPreview)
-            foreach (var calculated in LabCalculation.FillMissing(currentTestResults)) ReflagCalculated(calculated);
+            foreach (var calculated in LabCalculation.FillMissing(currentTestResults, CalcPatient)) ReflagCalculated(calculated);
         if (IsPathologyMode && !openingPreview && !loadingSheet) await LoadSheetAroundAsync(testId);
     }
 
@@ -3874,6 +3889,13 @@
     private static string MachineRunTime(LabGatewayService.MachineRunOption run) =>
         DateTime.TryParseExact(run.AnalyzerTime, "yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.None, out var time) ? time.ToString("dd MMM yyyy HH:mm:ss") : $"{run.ReceivedAt:dd MMM yyyy HH:mm:ss} UTC";
+
+    private string TubeArrivalText(LabGatewayService.MachineTubeArrival arrival)
+    {
+        var devices = string.Join(", ", arrival.Devices.Split(", ").Select(MachineDeviceName));
+        var at = DateTime.SpecifyKind(arrival.LastReceivedAtUtc, DateTimeKind.Utc).ToLocalTime().ToString("dd/MM/yyyy hh:mm tt");
+        return I18n.T($"Machine results received: {devices} · {arrival.Results} result(s) · {at}", $"মেশিন থেকে ফলাফল এসেছে: {devices} · {arrival.Results}টি ফলাফল · {at}");
+    }
 
     private static string MachineDeviceName(string device) => device switch { "BC760" => "BC-760", "BS240" => "BS-240", "MAGLUMI800" => "MAGLUMI 800", _ => device };
 
@@ -4058,8 +4080,11 @@
     private void RecalculateDerived(LabTestResult row)
     {
         if (!IsPathologyMode || !currentTestResults.Contains(row)) return;
-        foreach (var calculated in LabCalculation.Recalculate(currentTestResults, row)) ReflagCalculated(calculated);
+        foreach (var calculated in LabCalculation.Recalculate(currentTestResults, row, CalcPatient)) ReflagCalculated(calculated);
     }
+
+    // The bill's patient, for formulas that need age and sex (eGFR).
+    private LabCalculation.Patient? CalcPatient => selectedMemo == null ? null : LabCalculation.Patient.From(selectedMemo.Age, selectedMemo.Sex);
 
     private void ReflagCalculated(LabTestResult row)
     {

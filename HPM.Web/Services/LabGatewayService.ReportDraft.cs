@@ -22,6 +22,24 @@ public sealed partial class LabGatewayService
         string? Notice = null,
         IReadOnlyList<ExtraMachineParameterOption>? ExtraParameters = null);
 
+    /// <summary>A tube whose analyzer results have arrived: the machine(s), how many results and when the last came.</summary>
+    public sealed record MachineTubeArrival(long MemoID, string Barcode, string Devices, int Results, DateTime LastReceivedAtUtc);
+
+    /// <summary>The tubes of these bills that the analyzer has sent results for (same rules as BillsWithMachineResultsAsync).</summary>
+    public async Task<List<MachineTubeArrival>> TubesWithMachineResultsAsync(long[] billIds, CancellationToken ct = default)
+    {
+        if (billIds.Length == 0) return [];
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var results = db.LabGatewayIncomingResults.Where(x => x.Status != "Rejected" && (x.SourceStatus == "F" || x.SourceStatus == ""));
+        var rows = await (from tube in db.LabSpecimens
+                          join row in results on tube.Barcode equals row.SampleID
+                          where EF.Constant(billIds).Contains(tube.MemoID)
+                          select new { tube.MemoID, tube.Barcode, row.DeviceID, row.ReceivedAt }).ToListAsync(ct);
+        return rows.GroupBy(x => (x.MemoID, x.Barcode))
+            .Select(g => new MachineTubeArrival(g.Key.MemoID, g.Key.Barcode, string.Join(", ", g.Select(x => x.DeviceID).Distinct()), g.Count(), g.Max(x => x.ReceivedAt)))
+            .ToList();
+    }
+
     public async Task<HashSet<long>> BillsWithMachineResultsAsync(long[] billIds, CancellationToken ct = default)
     {
         if (billIds.Length == 0) return [];

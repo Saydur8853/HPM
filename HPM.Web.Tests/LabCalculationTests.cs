@@ -51,7 +51,7 @@ public sealed class LabCalculationTests
     [InlineData("Gamma Globulin", K.None)]
     [InlineData("Anti-Thyroglobulin (Anti-Tg) Antibody", K.None)]
     [InlineData("Serum Immunoglobulin G (IgG)", K.None)]
-    [InlineData("Urine Albumin/Creatinine Ratio (ACR)", K.None)]
+    [InlineData("Urine Albumin/Creatinine Ratio (ACR)", K.Acr)]
     [InlineData("HbA1c", K.HbA1c)]
     [InlineData("Estimated Average Glucose (eAG)", K.Eag)]
     [InlineData("Serum Iron", K.Iron)]
@@ -64,7 +64,7 @@ public sealed class LabCalculationTests
     [InlineData("PSA", K.TotalPsa)]
     [InlineData("Serum Free PSA", K.FreePsa)]
     [InlineData("Free / Total PSA Ratio", K.PsaRatio)]
-    [InlineData("Haemoglobin", K.None)]
+    [InlineData("Haemoglobin", K.Haemoglobin)]
     [InlineData("SGPT (ALT)", K.None)]
     public void Recognizes_parameters(string name, K kind) => Assert.Equal(kind, LabCalculation.KindOf(name));
 
@@ -290,6 +290,7 @@ public sealed class LabCalculationTests
     [InlineData("Anti-insulin antibody", K.None)]
     [InlineData("Estimated Average Glucose", K.Eag)]
     [InlineData("Urine Glucose", K.None)]
+    [InlineData("Chlamydia trachomatis IgG", K.None)]
     public void Homa_rows_are_recognized(string name, K expected) => Assert.Equal(expected, LabCalculation.KindOf(name));
 
     [Fact]
@@ -302,5 +303,120 @@ public sealed class LabCalculationTests
         var mmol = Rows(("Fasting Insulin", "µIU/mL", "10"), ("Fasting Glucose", "mmol/L", ""), ("HOMA-IR", "", ""));
         Type(mmol, "Fasting Glucose", "5.0");
         Assert.Equal("2.22", Value(mmol, "HOMA-IR"));
+    }
+
+    // ---------- CBC, RFT, urine ACR ----------
+
+    [Theory]
+    [InlineData("Haemoglobin", K.Haemoglobin)]
+    [InlineData("Hemoglobin (Hb)", K.Haemoglobin)]
+    [InlineData("HbA1c (Glycated Hemoglobin)", K.HbA1c)]
+    [InlineData("Abnormal Haemoglobin Variant (HbE/HbS/HbD)", K.None)]
+    [InlineData("Blood (Haemoglobin)", K.None)]
+    [InlineData("Urine Haemoglobin (Blood)", K.None)]
+    [InlineData("Haematocrit/PCV", K.Haematocrit)]
+    [InlineData("Hematocrit (PCV / HCT)", K.Haematocrit)]
+    [InlineData("RBC Count", K.RbcCount)]
+    [InlineData("Total RBC Count", K.RbcCount)]
+    [InlineData("Red Blood Cells (RBC)", K.None)]
+    [InlineData("RBC Morphology", K.None)]
+    [InlineData("NRBC", K.None)]
+    [InlineData("MCV", K.Mcv)]
+    [InlineData("MCH", K.Mch)]
+    [InlineData("MCHC", K.Mchc)]
+    [InlineData("Mean Corpuscular Haemoglobin Concentration", K.Mchc)]
+    [InlineData("Total WBC Count", K.Wbc)]
+    [InlineData("Total Leucocyte Count", K.Wbc)]
+    [InlineData("Pus Cells (WBC)", K.None)]
+    [InlineData("WBC Morphology", K.None)]
+    [InlineData("Neutrophil", K.NeutrophilPct)]
+    [InlineData("Lymphocytes", K.LymphocytePct)]
+    [InlineData("Absolute Neutrophil", K.AbsNeutrophil)]
+    [InlineData("Absolute Basophil", K.AbsBasophil)]
+    [InlineData("Total Circulating Eosinophil Count", K.AbsEosinophil)]
+    [InlineData("Neutrophils (Fluid)", K.None)]
+    [InlineData("Lymphocytes & Plasma Cells", K.None)]
+    [InlineData("Sputum Eosinophils", K.None)]
+    [InlineData("Infectious Mononucleosis (Heterophile Antibody)", K.None)]
+    [InlineData("Neutrophil/Lymphocyte Ratio", K.None)]
+    [InlineData("Serum Urea", K.Urea)]
+    [InlineData("Blood Urea", K.Urea)]
+    [InlineData("Blood Urea Nitrogen (BUN)", K.Bun)]
+    [InlineData("Serum Creatinine", K.Creatinine)]
+    [InlineData("Creatinine Clearance", K.None)]
+    [InlineData("Serum Creatine Kinase (CK/CPK)", K.None)]
+    [InlineData("eGFR (CKD-EPI 2021)", K.Egfr)]
+    [InlineData("Urine Microalbumin", K.UrineAlbumin)]
+    [InlineData("Urine Creatinine", K.UrineCreatinine)]
+    [InlineData("24-hour Urine Creatinine", K.None)]
+    [InlineData("Urine Protein/Creatinine Ratio (UPCR)", K.None)]
+    public void Cbc_rft_and_acr_rows_are_recognized(string name, K expected) => Assert.Equal(expected, LabCalculation.KindOf(name));
+
+    [Fact]
+    public void Cbc_indices_and_absolute_counts_follow_the_typed_values()
+    {
+        var rows = Rows(("Haemoglobin", "g/dL", ""), ("Haematocrit/PCV", "%", ""), ("RBC Count", "10^12/L", ""),
+            ("MCV", "fL", ""), ("MCH", "pg", ""), ("MCHC", "g/dL", ""),
+            ("Total WBC Count", "10^9/L", ""), ("Neutrophil", "%", ""), ("Lymphocyte", "%", ""),
+            ("Absolute Neutrophil", "10^9/L", ""), ("Absolute Lymphocyte", "10^9/L", ""));
+        Type(rows, "Haemoglobin", "13.5");
+        Type(rows, "Haematocrit/PCV", "40");
+        Type(rows, "RBC Count", "4.5");
+        Assert.Equal(("88.9", "30.0", "33.8"), (Value(rows, "MCV"), Value(rows, "MCH"), Value(rows, "MCHC")));
+
+        Type(rows, "Total WBC Count", "8.0");
+        Type(rows, "Neutrophil", "60");
+        Assert.Equal("4.80", Value(rows, "Absolute Neutrophil"));
+        Assert.Equal("", Value(rows, "Absolute Lymphocyte"));
+        Type(rows, "Lymphocyte", "30");
+        Assert.Equal("2.40", Value(rows, "Absolute Lymphocyte"));
+        Type(rows, "Total WBC Count", "10"); // a new WBC moves every absolute count
+        Assert.Equal(("6.00", "3.00"), (Value(rows, "Absolute Neutrophil"), Value(rows, "Absolute Lymphocyte")));
+
+        // The analyzer's own absolute count is never replaced.
+        Row(rows, "Absolute Neutrophil").MachineValue = "5.9";
+        Row(rows, "Absolute Neutrophil").ResultValue = "5.9";
+        Type(rows, "Neutrophil", "50");
+        Assert.Equal("5.9", Value(rows, "Absolute Neutrophil"));
+    }
+
+    [Fact]
+    public void Absolute_counts_in_cells_per_cumm_have_no_decimals()
+    {
+        var rows = Rows(("Total WBC Count", "/cumm", "7500"), ("Neutrophil", "%", ""), ("Absolute Neutrophil", "/cumm", ""));
+        Type(rows, "Neutrophil", "62");
+        Assert.Equal("4650", Value(rows, "Absolute Neutrophil"));
+    }
+
+    [Fact]
+    public void Bun_comes_from_urea()
+    {
+        var rows = Rows(("Serum Urea", "mg/dL", ""), ("Blood Urea Nitrogen (BUN)", "mg/dL", ""));
+        Type(rows, "Serum Urea", "30");
+        Assert.Equal("14.0", Value(rows, "Blood Urea Nitrogen (BUN)"));
+    }
+
+    [Fact]
+    public void Egfr_needs_the_patients_age_and_sex()
+    {
+        var rows = Rows(("Serum Creatinine", "mg/dL", ""), ("eGFR (CKD-EPI 2021)", "mL/min/1.73m²", ""));
+        var creatinine = Row(rows, "Serum Creatinine");
+        creatinine.ResultValue = "1.0";
+        LabCalculation.Recalculate(rows, creatinine); // no patient: left empty
+        Assert.Equal("", Value(rows, "eGFR (CKD-EPI 2021)"));
+
+        LabCalculation.Recalculate(rows, creatinine, LabCalculation.Patient.From("50Y", "Male"));
+        Assert.Equal("92", Value(rows, "eGFR (CKD-EPI 2021)"));
+        LabCalculation.Recalculate(rows, creatinine, LabCalculation.Patient.From("50Y", "Female"));
+        Assert.Equal("69", Value(rows, "eGFR (CKD-EPI 2021)"));
+        Assert.Equal(new LabCalculation.Patient(0, true), LabCalculation.Patient.From("8M", "Female"));
+    }
+
+    [Fact]
+    public void Urine_acr_comes_from_albumin_and_creatinine()
+    {
+        var rows = Rows(("Urine Microalbumin", "mg/L", "30"), ("Urine Creatinine", "mg/dL", ""), ("Urine Albumin/Creatinine Ratio (ACR)", "mg/g", ""));
+        Type(rows, "Urine Creatinine", "100");
+        Assert.Equal("30.0", Value(rows, "Urine Albumin/Creatinine Ratio (ACR)"));
     }
 }

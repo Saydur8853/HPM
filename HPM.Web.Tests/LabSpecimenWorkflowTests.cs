@@ -329,6 +329,8 @@ public sealed class LabSpecimenWorkflowTests
         }
         await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "0.5", Unit = "ukat/L", SourceStatus = "F" });
         Assert.Equal(new long[] { 5201 }, await gateway.BillsWithMachineResultsAsync([5201, 5278]));
+        var arrival = Assert.Single(await gateway.TubesWithMachineResultsAsync([5201, 5278]));
+        Assert.Equal((5201L, barcode, "BS240", 1), (arrival.MemoID, arrival.Barcode, arrival.Devices, arrival.Results));
         Assert.Empty((await gateway.FillReportDraftAsync(5201, 41, 7)).Runs);
         await gateway.FillReportDraftAsync(5201, 41, 7);
 
