@@ -52,14 +52,46 @@ public class MindrayTests
     { var p = MindrayAstmParser.Parse(BcMessage.Replace("O|1|40139349110", "O|1|")); Assert.Equal("Rejected", p.Status); Assert.Empty(p.Results); }
 
     [Theory]
-    [InlineData(false, null)]
-    [InlineData(true, "2612110001")]
-    public void BcKeepsBothIdentifiersAndOnlyUsesInpOutpBarcodeWhenConfigured(bool useInpOutp, string? expected)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BcKeepsBothIdentifiersAndAlwaysUsesTheInpOutpBarcode(bool requireTube)
     {
-        var result = Assert.Single(MindrayAstmParser.Parse(BcTubeMessage, useInpOutp).Results);
+        var result = Assert.Single(MindrayAstmParser.Parse(BcTubeMessage, requireTube).Results);
         Assert.Equal("2", result.SampleId);
         Assert.Equal("2612110001", result.InpOutpId);
-        Assert.Equal(expected, result.HpmSampleId);
+        Assert.Equal("2612110001", result.HpmSampleId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BcUsesTheSampleIdWhenItHoldsTheTubeBarcode(bool requireTube)
+    {
+        var message = BcTubeMessage.Replace("O|1|2|", "O|1|2612110001|").Replace("2612110001|Michael", "|Michael");
+        var parsed = MindrayAstmParser.Parse(message, requireTube);
+        var result = Assert.Single(parsed.Results);
+        Assert.Equal("Received", parsed.Status);
+        Assert.Equal("2612110001", result.SampleId);
+        Assert.Null(result.HpmSampleId);
+    }
+
+    [Fact]
+    public void BcAcceptsTheSameTubeBarcodeInBothFields()
+    {
+        var message = BcTubeMessage.Replace("O|1|2|", "O|1|2612110001|");
+        var result = Assert.Single(MindrayAstmParser.Parse(message, requireTubeBarcode: true).Results);
+        Assert.Equal("2612110001", result.SampleId);
+        Assert.Equal("2612110001", result.HpmSampleId);
+    }
+
+    [Fact]
+    public void BcWithoutAnyTubeBarcodeIsSentAsIsUnlessATubeIsRequired()
+    {
+        var message = BcTubeMessage.Replace("2612110001|Michael", "|Michael");
+        var result = Assert.Single(MindrayAstmParser.Parse(message).Results);
+        Assert.Equal("2", result.SampleId);
+        Assert.Null(result.HpmSampleId);
+        Assert.Equal("Rejected", MindrayAstmParser.Parse(message, requireTubeBarcode: true).Status);
     }
 
     [Theory]
@@ -70,7 +102,7 @@ public class MindrayTests
     public void BcHoldsMissingAndConflictingBarcodes(string sample, string inpOutpId, string expected)
     {
         var message = BcTubeMessage.Replace("O|1|2|", $"O|1|{sample}|").Replace("2612110001|Michael", $"{inpOutpId}|Michael");
-        var parsed = MindrayAstmParser.Parse(message, useInpOutpTubeBarcode: true);
+        var parsed = MindrayAstmParser.Parse(message, requireTubeBarcode: true);
         Assert.Equal("Rejected", parsed.Status);
         Assert.Empty(parsed.Results);
         Assert.Contains(expected, parsed.Detail);
@@ -80,7 +112,7 @@ public class MindrayTests
     public void BcDoesNotBorrowAnInpOutpIdFromThePreviousPatient()
     {
         var message = BcTubeMessage.Replace("L|1|N", "P|2\rO|1|3\rR|1|^WBC^^6690-2|14\rL|1|N");
-        var parsed = MindrayAstmParser.Parse(message, useInpOutpTubeBarcode: true);
+        var parsed = MindrayAstmParser.Parse(message, requireTubeBarcode: true);
         Assert.Equal("Rejected", parsed.Status);
         Assert.Empty(parsed.Results);
     }
@@ -89,7 +121,7 @@ public class MindrayTests
     public void BcDoesNotSendTwoAnalyzerSamplesUnderOneInpOutpBarcode()
     {
         var message = BcTubeMessage.Replace("L|1|N", "O|2|3\rR|1|^WBC^^6690-2|14\rL|1|N");
-        var parsed = MindrayAstmParser.Parse(message, useInpOutpTubeBarcode: true);
+        var parsed = MindrayAstmParser.Parse(message, requireTubeBarcode: true);
         Assert.Equal("Rejected", parsed.Status);
         Assert.Empty(parsed.Results);
         Assert.Contains("share the same", parsed.Detail);

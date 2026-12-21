@@ -112,6 +112,10 @@ public sealed class HpmSyncTests
         Assert.Equal(1, await new HpmSyncWorker(cluster.Config, http).SyncOnceAsync());
     }
 
+    // Gateway versions before 0.3.1 matched BC-760 results only by Sample ID, so their rows have no HPM match ID.
+    private static Task SimulateRowStoredBeforeTubeBarcodeMatching(GatewayStore store) =>
+        store.QueryAsync("UPDATE results SET hpm_sample_id=NULL");
+
     [PostgresFact]
     public async Task Resending_bc760_in_barcode_mode_keeps_the_old_event_and_queues_one_corrected_copy()
     {
@@ -120,6 +124,7 @@ public sealed class HpmSyncTests
         var store = new GatewayStore(cluster.Config, "BC760");
         await store.InitializeAsync();
         await store.SaveMessageAsync(MindrayTests.BcTubeMessage, CancellationToken.None);
+        await SimulateRowStoredBeforeTubeBarcodeMatching(store);
         var original = (Guid)(await store.QueryAsync("SELECT sync_event_id FROM results")).Rows[0][0];
         using (var unauthorized = new HttpClient(new Handler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)))))
             Assert.Equal(0, await new HpmSyncWorker(cluster.Config, unauthorized).SyncOnceAsync());
@@ -155,6 +160,7 @@ public sealed class HpmSyncTests
         var store = new GatewayStore(cluster.Config, "BC760");
         await store.InitializeAsync();
         await store.SaveMessageAsync(MindrayTests.BcTubeMessage, CancellationToken.None);
+        await SimulateRowStoredBeforeTubeBarcodeMatching(store);
         var messageId = (long)(await store.QueryAsync("SELECT id FROM raw_messages")).Rows[0][0];
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.QueueSavedBc760ForHpmAsync(messageId, "2612110002", CancellationToken.None));
@@ -178,7 +184,7 @@ public sealed class HpmSyncTests
         var message = MindrayTests.BcTubeMessage.Replace("L|1|N", "P|2\rO|1|3\rR|1|^WBC^^6690-2|14\rL|1|N");
         await store.SaveMessageAsync(message, CancellationToken.None);
         await store.QueryAsync("""
-            UPDATE results SET inp_outp_id='',hpm_sent_at=now() WHERE sample_id='2';
+            UPDATE results SET inp_outp_id='',hpm_sample_id=NULL,hpm_sent_at=now() WHERE sample_id='2';
             DELETE FROM gateway_schema WHERE version=5;
             """);
 

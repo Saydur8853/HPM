@@ -86,8 +86,8 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
     {
         var parsed = deviceId == DeviceId ? AstmParser.Parse(raw) : deviceId == "BC760" ? MindrayAstmParser.Parse(raw, confirmedTube != null || config.GetDevice(deviceId).UseInpOutpTubeBarcode)
             : deviceId == "BS240" ? Bs240Session.Parse(raw) : Hl7Parser.Parse(raw, deviceId);
-        if (confirmedTube != null && (parsed.Results.Count == 0 || parsed.Results.Any(r => r.HpmSampleId != confirmedTube)))
-            throw new InvalidOperationException("The scanned barcode must match the Inp./outp. ID for all results in this message.");
+        if (confirmedTube != null && (parsed.Results.Count == 0 || parsed.Results.Any(r => (r.HpmSampleId ?? r.SampleId) != confirmedTube)))
+            throw new InvalidOperationException("The scanned barcode must match the tube barcode (Sample ID or Inp./outp. ID) of all results in this message.");
         var hash = Convert.ToHexString(SHA256.HashData((deviceId == DeviceId ? Encoding.Latin1 : Encoding.UTF8).GetBytes(raw)));
         await using var db = new NpgsqlConnection(config.ConnectionString);
         await db.OpenAsync(ct);
