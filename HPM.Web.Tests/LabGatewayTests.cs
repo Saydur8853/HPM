@@ -30,7 +30,7 @@ public sealed class LabGatewayTests
 
         var service = new LabGatewayService(factory);
         var outcome = await service.AddBc760CbcMappingsAsync(GatewayId, 32);
-        Assert.Equal(1, outcome.Added);
+        Assert.Equal(2, outcome.Added);
         Assert.Equal(1, outcome.AlreadyMapped);
         Assert.Contains("Haematocrit/PCV", outcome.NeedsReview);
         Assert.Contains("MCV", outcome.NeedsReview);
@@ -38,8 +38,11 @@ public sealed class LabGatewayTests
 
         await using var verify = factory.CreateDbContext();
         var mappings = await verify.LabGatewayMappings.ToListAsync();
-        Assert.Equal(2, mappings.Count);
+        Assert.Equal(3, mappings.Count);
         Assert.Contains(mappings, x => x.TestCode == "HGB" && x.ParameterID == 7);
+        var nrbc = Assert.Single(mappings, x => x.TestCode == "26461-4");
+        Assert.Equal("/100WBC", nrbc.ExpectedUnit);
+        Assert.Equal("%", nrbc.ReportUnit);
         var wbc = Assert.Single(mappings, x => x.TestCode == "6690-2");
         Assert.Equal("10^3/uL", wbc.ExpectedUnit);
         Assert.Equal("10^9/L", wbc.ReportUnit);

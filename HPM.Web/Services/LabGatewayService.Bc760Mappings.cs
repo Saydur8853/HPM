@@ -164,7 +164,7 @@ public sealed partial class LabGatewayService
     }
 
     // Match the BC-760 ASTM test identifiers and the shipped CBC report layout.
-    // Easy-W ESR has a separate method from Westergren. NRBC and PDW need unit review.
+    // Easy-W ESR has a separate method from Westergren. PDW needs unit review.
     private static readonly Bc760Parameter[] Bc760CbcProfile =
     [
         new("718-7", "Haemoglobin", "g/dL", "g/dL"),
@@ -175,6 +175,8 @@ public sealed partial class LabGatewayService
         new("786-4", "MCHC", "g/dL", "g/dL"),
         new("21000-5", "RDW-SD", "fL", "fL"),
         new("788-0", "RDW-CV", "%", "%"),
+        // NRBC per 100 WBC; the report shows the same number with its % unit.
+        new("26461-4", "NRBC", "/100WBC", "%"),
         new("6690-2", "Total Leucocyte Count", "10^3/uL", "10^9/L"),
         new("770-8", "Neutrophil", "%", "%"),
         new("736-9", "Lymphocyte", "%", "%"),
