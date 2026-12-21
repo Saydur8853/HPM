@@ -7,7 +7,7 @@ namespace HPM.Web.Services;
 
 public sealed partial class LabGatewayService
 {
-    public sealed record MachineRunOption(long Id, string Device, string Barcode, string AnalyzerTime, DateTime ReceivedAt, bool NeedsFinalStatusConfirmation);
+    public sealed record MachineRunOption(long Id, string Device, string Barcode, string AnalyzerTime, DateTime ReceivedAt);
     public sealed record ExtraMachineParameterOption(
         long IncomingId,
         string Device,
@@ -54,8 +54,13 @@ public sealed partial class LabGatewayService
         return (await tubeBills.Union(legacyBills).ToListAsync(ct)).ToHashSet();
     }
 
+    /// <summary>
+    /// Fills the report draft from the analyzer as soon as the report is opened: the run already used for this report,
+    /// otherwise the latest run. A run without the analyzer's final status (BC-760 often sends none) is used too: the
+    /// values stay an unverified draft until a person checks and publishes the report.
+    /// </summary>
     public Task<MachineDraftOutcome> FillReportDraftAsync(long memo, int service, int reviewer, long? selectedRun = null,
-        bool confirmMissingStatus = false, CancellationToken ct = default) =>
+        CancellationToken ct = default) =>
         ResilientTransaction.ExecuteAsync(factory, async db =>
         {
             var barcodes = await db.LabSpecimenTests.Where(x => x.ServiceID == service && x.Specimen!.MemoID == memo)
@@ -145,17 +150,17 @@ public sealed partial class LabGatewayService
                 if (runs.Count == 0) return new MachineDraftOutcome([], "A machine run is already saved for this report. Later runs are held for review.");
             }
             var options = runs.Select(run => new MachineRunOption(run.Min(x => x.ID), run.Key.DeviceID, run.Key.SampleID,
-                run.Key.CompletedAtRaw, run.Max(x => x.ReceivedAt), run.Any(x => x.SourceStatus == ""))).ToList();
-            var option = selectedRun.HasValue ? options.SingleOrDefault(x => x.Id == selectedRun) : options.Count == 1 ? options[0] : null;
-            if (option == null || (option.NeedsFinalStatusConfirmation && !confirmMissingStatus))
-                return new MachineDraftOutcome(options);
+                run.Key.CompletedAtRaw, run.Max(x => x.ReceivedAt))).ToList();
+            // Runs are newest first.
+            var option = selectedRun.HasValue ? options.SingleOrDefault(x => x.Id == selectedRun) : options.FirstOrDefault();
+            if (option == null) return new MachineDraftOutcome(options);
 
             var chosenRun = runs.Single(run => run.Min(x => x.ID) == option.Id);
             var matches = new List<(LabGatewayIncomingResult Row, MachineMatch Match)>();
             var issues = new HashSet<string>(StringComparer.Ordinal);
             foreach (var row in chosenRun)
             {
-                var (match, error) = await ResolveImportAsync(db, row, ct, confirmMissingStatus);
+                var (match, error) = await ResolveImportAsync(db, row, ct, confirmMissingStatus: true);
                 if (match?.Memo == memo && match.Service == service) matches.Add((row, match));
                 else issues.Add(error ?? "A machine result could not be matched to this ordered test.");
             }

@@ -199,7 +199,7 @@ public sealed partial class LabGatewayService(IDbContextFactory<HpmDbContext> fa
         row.MemoID = memo; row.ServiceID = service;
         row.SpecimenID = tube?.ID;
         row.Detail = $"Imported as unverified: {parameter.ParameterName}. Review in Pathology Results before verification.";
-        if (tube != null && string.IsNullOrEmpty(row.SourceStatus)) row.Detail += " Missing analyzer final status explicitly reviewed.";
+        if (tube != null && string.IsNullOrEmpty(row.SourceStatus)) row.Detail += " The analyzer sent no final status.";
         sample.Status = "InProcess";
         return null;
     }

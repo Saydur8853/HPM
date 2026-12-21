@@ -306,7 +306,7 @@ public sealed class LabSpecimenWorkflowTests
         await gateway.ReceiveAsync(Gateway, payload);
         long id; await using (var db = f.CreateDbContext()) id = (await db.LabGatewayIncomingResults.SingleAsync()).ID;
         Assert.Contains("explicitly acknowledge", await gateway.ImportAsync(id, 7));
-        Assert.Contains("explicitly reviewed", await gateway.ImportAsync(id, 7, confirmMissingStatus: true));
+        Assert.Contains("no final status", await gateway.ImportAsync(id, 7, confirmMissingStatus: true));
         await using var verify = f.CreateDbContext(); Assert.False((await verify.LabTestResults.SingleAsync()).IsVerified);
         Assert.Equal(7, (await verify.LabGatewayIncomingResults.SingleAsync()).ReviewedBy);
     }
@@ -348,7 +348,7 @@ public sealed class LabSpecimenWorkflowTests
     }
 
     [Fact]
-    public async Task Report_opening_requires_run_selection_and_confirmation_for_missing_final_status()
+    public async Task Report_opening_imports_the_latest_machine_run_even_without_final_status()
     {
         var f = await SeedAsync(); var specimens = new LabSpecimenService(f);
         var tube = await specimens.CreateAsync(5201, "Serum", [new(11, 1)], 7);
@@ -358,14 +358,8 @@ public sealed class LabSpecimenWorkflowTests
         var gateway = new LabGatewayService(f);
         await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "20", Unit = "U/L", SourceStatus = "F", CompletedAtRaw = "20261212110000" });
         await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "25", Unit = "U/L", CompletedAtRaw = "20261212120000" });
-        var runs = (await gateway.FillReportDraftAsync(5201, 41, 7)).Runs;
-        Assert.Equal(2, runs.Count);
-        var chosen = Assert.Single(runs.Where(x => x.NeedsFinalStatusConfirmation));
-        Assert.Equal(2, (await gateway.FillReportDraftAsync(5201, 41, 7, chosen.Id)).Runs.Count);
-        await using (var verify = f.CreateDbContext()) Assert.Empty(await verify.LabTestResults.ToListAsync());
-
-        await gateway.FillReportDraftAsync(5201, 41, 7, chosen.Id, confirmMissingStatus: true);
-        await gateway.FillReportDraftAsync(5201, 41, 7);
+        Assert.Empty((await gateway.FillReportDraftAsync(5201, 41, 7)).Runs);
+        Assert.Empty((await gateway.FillReportDraftAsync(5201, 41, 7)).Runs);
         await using var db = f.CreateDbContext();
         var result = await db.LabTestResults.SingleAsync();
         Assert.Equal("25", result.ResultValue);
