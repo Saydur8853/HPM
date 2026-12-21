@@ -4052,6 +4052,14 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("bit")
                         .HasColumnName("Hand_Sign_Final");
 
+                    b.Property<int?>("CheckByProxyUserId")
+                        .HasColumnType("int")
+                        .HasColumnName("Check_By_Proxy_User_ID");
+
+                    b.Property<int?>("FinalizeByProxyUserId")
+                        .HasColumnType("int")
+                        .HasColumnName("Finalize_By_Proxy_User_ID");
+
                     b.Property<long>("MemoID")
                         .HasColumnType("bigint")
                         .HasColumnName("Memo_ID");

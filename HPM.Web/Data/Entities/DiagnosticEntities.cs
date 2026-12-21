@@ -62,6 +62,10 @@ public sealed class LabSampleCollection
     public bool HandSignCheck { get; set; }
     /// <summary>Finalize By signs by hand: the report prints no digital signature for the consultant.</summary>
     public bool HandSignFinal { get; set; }
+    /// <summary>The user who put someone else's name in Check By (null when they put their own).</summary>
+    public int? CheckByProxyUserId { get; set; }
+    /// <summary>The user who put someone else's name in Finalize By (null when they put their own).</summary>
+    public int? FinalizeByProxyUserId { get; set; }
 }
 
 public sealed class LabTestResult

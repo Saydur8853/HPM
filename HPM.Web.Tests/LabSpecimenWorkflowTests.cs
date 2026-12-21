@@ -239,6 +239,26 @@ public sealed class LabSpecimenWorkflowTests
         }
     }
 
+    [Fact]
+    public async Task Lab_staff_who_sign_for_others_may_finalize_in_another_consultants_name()
+    {
+        var f = await SeedAsync(); var s = new LabSpecimenService(f); var release = new LabReportReleaseService(f);
+        var tube = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await s.TransitionAsync(tube, "Collect", 7); await s.TransitionAsync(tube, "Receive", 8);
+        await ImportAsync(f, tube, "ALT", "25");
+        await using (var db = f.CreateDbContext())
+        {
+            db.LabConsultants.Add(new LabConsultant { ID = 32, Name = "Someone Else", Is_Active = true });
+            db.Users.Add(new HPM.Web.Security.AppUser { Id = 71, UserName = "tech" });
+            await db.SaveChangesAsync();
+        }
+        // A lab technician with no signatory of their own picks another consultant: published in that name.
+        await release.VerifyAsync(5201, [41], -32, 71, false, anySigner: true);
+        await using var check = f.CreateDbContext();
+        var row = await check.LabTestResults.SingleAsync(x => x.ServiceID == 41);
+        Assert.True(row.IsVerified); Assert.Equal(-32, row.ReportedBy);
+    }
+
     [Theory]
     [InlineData("2612080001", true)] [InlineData("100000000001", true)] [InlineData("100000000001\n", false)]
     [InlineData("010000000001", false)] [InlineData("261208001", false)] [InlineData("P000125", false)] [InlineData("SMP-5201-41", false)]

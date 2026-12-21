@@ -176,14 +176,15 @@ public static class LabReportRules
 public sealed class LabReportReleaseService(IDbContextFactory<HpmDbContext> factory)
 {
     // The UI authorizes the caller; this service also validates the selected verifier against current records.
-    public Task<bool> VerifyAsync(long memo, int[] serviceIds, int doctor, int user, bool administrator, CancellationToken ct = default) =>
+    // anySigner: the caller may finalize in another doctor's or consultant's name (pathology sign-off for others).
+    public Task<bool> VerifyAsync(long memo, int[] serviceIds, int doctor, int user, bool administrator, CancellationToken ct = default, bool anySigner = false) =>
         ResilientTransaction.ExecuteAsync(factory, async db =>
         {
             if (serviceIds.Length == 0) throw new InvalidOperationException("Select report tests.");
             if (doctor > 0)
             {
                 if (!await db.Doctors.AnyAsync(x => x.ID == doctor, ct)) throw new InvalidOperationException("Select a valid verifying doctor.");
-                if (!administrator && !await db.Users.AnyAsync(x => x.Id == user && x.DoctorProfileID == doctor, ct))
+                if (!administrator && !anySigner && !await db.Users.AnyAsync(x => x.Id == user && x.DoctorProfileID == doctor, ct))
                     throw new InvalidOperationException("Only your linked doctor profile can verify this report.");
             }
             else
@@ -191,7 +192,7 @@ public sealed class LabReportReleaseService(IDbContextFactory<HpmDbContext> fact
                 if (!await db.LabConsultants.AnyAsync(x => x.ID == -doctor && x.Is_Active, ct))
                     throw new InvalidOperationException("Select an authorized verifying doctor or active lab consultant.");
                 // A Lab Technician / Biochemist signs only as the Lab Consultant linked to their own account.
-                if (!administrator && !await db.Users.AnyAsync(x => x.Id == user && x.LabConsultantID == -doctor, ct))
+                if (!administrator && !anySigner && !await db.Users.AnyAsync(x => x.Id == user && x.LabConsultantID == -doctor, ct))
                     throw new InvalidOperationException("Only your linked signatory profile can verify this report.");
             }
             await ValidateAsync(db, memo, serviceIds, requireVerified: false, ct);
