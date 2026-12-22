@@ -100,6 +100,7 @@ builder.Services.AddSingleton<StoreInventoryService>();
 builder.Services.AddSingleton<LedgerReportingService>();
 builder.Services.AddSingleton<IBarcodeQrService, BarcodeQrService>();
 builder.Services.AddSingleton<LabGatewayService>();
+builder.Services.AddSingleton<DiscountCardService>();
 builder.Services.AddSingleton<LabSpecimenService>();
 builder.Services.AddSingleton<LabSpecimenTypeService>();
 builder.Services.AddSingleton<BillScanService>();

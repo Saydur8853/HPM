@@ -1,0 +1,348 @@
+@page "/discount-cards"
+@attribute [Authorize(Roles = RoleNames.Administrator + "," + RoleNames.Reception + "," + RoleNames.Accountant)]
+@inject DiscountCardService Cards
+@inject AuthenticationStateProvider Authentication
+@inject IBarcodeQrService BarcodeQr
+@inject IJSRuntime JS
+@using System.Security.Claims
+
+<PageTitle>@I18n.T("Discount Cards") | @Branding.HospitalName</PageTitle>
+
+<div class="page-heading">
+    <div>
+        <span class="eyebrow">@I18n.T("CAMPAIGNS", "ক্যাম্পেইন")</span>
+        <h1>@I18n.T("Discount Cards", "ডিসকাউন্ট কার্ড")</h1>
+        <p>@I18n.T("Create and print cards, link them to patients at registration, and keep each use.", "কার্ড তৈরি ও প্রিন্ট, রেজিস্ট্রেশনে রোগীর সাথে লিংক, আর প্রতিটা ব্যবহারের হিস্ট্রি।")</p>
+    </div>
+    <button type="button" class="btn btn-primary" @onclick="ToggleCreate">@(showCreate ? I18n.T("Close", "বন্ধ") : "+ " + I18n.T("Create card", "কার্ড তৈরি"))</button>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(message)) { <div class="alert @(messageIsError ? "danger" : "success") discount-card-message" role="status">@message</div> }
+
+<fieldset class="discount-card-page" disabled="@busy">
+    @if (showCreate)
+    {
+        <section class="panel discount-card-create">
+            <div class="panel-heading"><h3>@I18n.T("New discount card", "নতুন ডিসকাউন্ট কার্ড")</h3></div>
+            <div class="discount-card-form">
+                <label class="discount-card-field"><span>@I18n.T("Valid from", "শুরুর তারিখ")</span><input type="date" class="form-control" @bind="newFrom" /></label>
+                <label class="discount-card-field"><span>@I18n.T("Valid to", "শেষ তারিখ")</span><input type="date" class="form-control" @bind="newTo" /></label>
+                <label class="discount-card-field discount-card-field-wide"><span>@I18n.T("Campaign name", "ক্যাম্পেইনের নাম")</span><input class="form-control" maxlength="150" @bind="newCampaign" placeholder="@I18n.T("e.g. Winter health camp 2027")" /></label>
+                <label class="discount-card-field">
+                    <span>@I18n.T("Discount", "ডিসকাউন্ট")</span>
+                    <div class="discount-card-inline">
+                        <input type="number" class="form-control" min="0" step="0.01" @bind="newDiscount" />
+                        <select class="form-select" @bind="newDiscountType">
+                            <option value="@DiscountCardTypes.Percent">%</option>
+                            <option value="@DiscountCardTypes.Amount">Tk</option>
+                        </select>
+                    </div>
+                </label>
+                <div class="discount-card-field">
+                    <span>@I18n.T("Uses", "ব্যবহার")</span>
+                    <div class="discount-card-inline">
+                        <label class="discount-card-radio"><input type="radio" name="discount-card-uses" checked="@(!newLimited)" @onchange="() => newLimited = false" /> @I18n.T("Unlimited", "আনলিমিটেড")</label>
+                        <label class="discount-card-radio"><input type="radio" name="discount-card-uses" checked="@newLimited" @onchange="() => newLimited = true" /> @I18n.T("Limited", "লিমিটেড")</label>
+                        @if (newLimited) { <input type="number" class="form-control discount-card-count" min="1" @bind="newUseLimit" aria-label="@I18n.T("Number of uses")" /> }
+                    </div>
+                </div>
+            </div>
+            <div class="discount-card-form-actions">
+                <button type="button" class="btn btn-primary" @onclick="CreateAsync">@I18n.T("Create card", "কার্ড তৈরি")</button>
+                <small>@I18n.T("The card number (DC…) is given automatically.", "কার্ড নম্বর (DC…) নিজে থেকে বসবে।")</small>
+            </div>
+        </section>
+    }
+
+    <section class="panel discount-card-scan">
+        <div class="discount-card-scan-bar">
+            <label for="discount-card-scan">@I18n.T("Scan card", "কার্ড স্ক্যান")</label>
+            <input id="discount-card-scan" class="form-control" @bind="scanText" @onkeydown="ScanKeyAsync" placeholder="@I18n.T("Scan or type a card number (DC…)")" autocomplete="off" />
+            <button type="button" class="btn btn-secondary" @onclick="() => OpenAsync(scanText)">@I18n.T("Open", "খুলুন")</button>
+        </div>
+
+        @if (selected is { } detail)
+        {
+            var card = detail.Row.Card;
+            var status = DiscountCardService.Status(card, detail.Row.Uses, DateTime.Today);
+            <div class="discount-card-detail">
+                <div class="discount-card-detail-head">
+                    <div>
+                        <div class="discount-card-no">@card.CardNo</div>
+                        <div class="discount-card-campaign">@card.CampaignName</div>
+                    </div>
+                    <span class="discount-card-status @StatusClass(status)">@StatusText(status)</span>
+                </div>
+                <div class="discount-card-facts">
+                    <div><b>@I18n.T("Discount", "ডিসকাউন্ট")</b>@DiscountCardService.DiscountText(card)</div>
+                    <div><b>@I18n.T("Validity", "মেয়াদ")</b>@card.ValidFrom.ToString("dd/MM/yyyy") – @card.ValidTo.ToString("dd/MM/yyyy")</div>
+                    <div><b>@I18n.T("Uses", "ব্যবহার")</b>@UsesCell(detail.Row)</div>
+                    <div>
+                        <b>@I18n.T("Holder", "হোল্ডার")</b>
+                        @if (card.PatientID != null) { <span>@(detail.Row.HolderName ?? "—") · @card.PatientID</span> }
+                        else
+                        {
+                            <span class="discount-card-inline">
+                                <input class="form-control discount-card-pid" @bind="linkPatientId" placeholder="@I18n.T("Patient ID")" />
+                                <button type="button" class="btn btn-sm btn-secondary" @onclick="LinkAsync">@I18n.T("Link", "লিংক")</button>
+                            </span>
+                        }
+                    </div>
+                </div>
+                <div class="discount-card-actions">
+                    <button type="button" class="btn btn-primary" disabled="@(status != "Active")" @onclick="RecordUseAsync">@I18n.T("Record use", "ব্যবহার লিখুন")</button>
+                    <button type="button" class="btn btn-secondary" @onclick="() => PrintAsync([card])">🏷 @I18n.T("Print label", "লেবেল প্রিন্ট")</button>
+                    <span class="discount-card-inline discount-card-duplicate">
+                        <input type="number" class="form-control discount-card-count" min="1" max="@DiscountCardService.MaxCopies" @bind="duplicateCount" aria-label="@I18n.T("How many copies")" />
+                        <button type="button" class="btn btn-secondary" @onclick="DuplicateAsync">⧉ @I18n.T("Duplicate", "ডুপ্লিকেট")</button>
+                    </span>
+                    @if (card.PatientID == null && detail.History.Count == 0)
+                    {
+                        <button type="button" class="btn btn-ghost discount-card-delete" @onclick="DeleteAsync">@I18n.T("Delete", "মুছুন")</button>
+                    }
+                </div>
+                <div class="discount-card-history">
+                    <h4>@I18n.T("Uses history", "ব্যবহারের হিস্ট্রি")</h4>
+                    @if (detail.History.Count == 0) { <div class="empty-state">@I18n.T("Not linked or used yet.", "এখনো লিংক বা ব্যবহার হয়নি।")</div> }
+                    else
+                    {
+                        <table class="data-table">
+                            <thead><tr><th>@I18n.T("Date & time")</th><th>@I18n.T("Action")</th><th>@I18n.T("Patient")</th></tr></thead>
+                            <tbody>
+                                @foreach (var e in detail.History)
+                                {
+                                    <tr>
+                                        <td>@e.At.ToString("dd/MM/yyyy hh:mm tt")</td>
+                                        <td>@(e.Action == DiscountCardActions.Linked ? I18n.T("Linked to patient", "রোগীর সাথে লিংক") : I18n.T("Used", "ব্যবহার"))</td>
+                                        <td>@(e.PatientID == null ? "—" : $"{e.PatientName ?? "—"} · {e.PatientID}")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                </div>
+            </div>
+        }
+    </section>
+
+    <section class="panel">
+        <div class="panel-heading discount-card-list-head">
+            <h3>@I18n.T("Cards", "কার্ডসমূহ")</h3>
+            <input class="form-control" placeholder="@I18n.T("Search card, campaign, patient…")" @bind="search" @bind:after="LoadAsync" />
+            <button type="button" class="btn btn-secondary" disabled="@(checkedIds.Count == 0)" @onclick="PrintCheckedAsync">🏷 @I18n.T("Print selected", "সিলেক্টেড প্রিন্ট") (@checkedIds.Count)</button>
+        </div>
+        <div class="data-table-wrap">
+            <table class="data-table discount-card-table">
+                <thead>
+                    <tr>
+                        <th><input type="checkbox" checked="@(rows.Count > 0 && rows.All(r => checkedIds.Contains(r.Card.ID)))" @onchange="ToggleAll" aria-label="@I18n.T("Select all")" /></th>
+                        <th>@I18n.T("Card No")</th><th>@I18n.T("Campaign")</th><th>@I18n.T("Validity")</th><th>@I18n.T("Discount")</th>
+                        <th>@I18n.T("Uses")</th><th>@I18n.T("Holder")</th><th>@I18n.T("Status")</th><th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in rows)
+                    {
+                        var status = DiscountCardService.Status(row.Card, row.Uses, DateTime.Today);
+                        <tr class="@(selected?.Row.Card.ID == row.Card.ID ? "is-selected" : "")">
+                            <td><input type="checkbox" checked="@checkedIds.Contains(row.Card.ID)" @onchange="e => ToggleChecked(row.Card.ID, e)" aria-label="@row.Card.CardNo" /></td>
+                            <td><strong>@row.Card.CardNo</strong></td>
+                            <td>@row.Card.CampaignName</td>
+                            <td>@row.Card.ValidFrom.ToString("dd/MM/yyyy") – @row.Card.ValidTo.ToString("dd/MM/yyyy")</td>
+                            <td>@DiscountCardService.DiscountText(row.Card)</td>
+                            <td><span>@UsesCell(row)</span> @if (row.LastUsedAt is { } last) { <small class="cell-note">@I18n.T("Last"): @last.ToString("dd/MM/yyyy hh:mm tt")</small> }</td>
+                            <td>@if (row.Card.PatientID != null) { <span>@(row.HolderName ?? "—")</span><small class="cell-note">@row.Card.PatientID</small> } else { <span class="cell-note">—</span> }</td>
+                            <td><span class="discount-card-status @StatusClass(status)">@StatusText(status)</span></td>
+                            <td class="discount-card-row-actions">
+                                <button type="button" class="btn btn-sm btn-ghost" @onclick="() => OpenAsync(row.Card.CardNo)">@I18n.T("Open", "খুলুন")</button>
+                                <button type="button" class="btn btn-sm btn-ghost" title="@I18n.T("Print label")" @onclick="() => PrintAsync([row.Card])">🏷</button>
+                            </td>
+                        </tr>
+                    }
+                    @if (rows.Count == 0) { <tr><td colspan="9"><div class="empty-state">@I18n.T("No discount cards yet.", "এখনো কোনো ডিসকাউন্ট কার্ড নেই।")</div></td></tr> }
+                </tbody>
+            </table>
+        </div>
+    </section>
+</fieldset>
+
+@* Labels to print: tube-sticker size, one card per label. *@
+<div class="sample-test-label-source" aria-hidden="true">
+    <div id="discount-card-labels-print" class="lab-tube-label-batch" data-label-width="@LabelMm" data-label-height="@LabelMm">
+        @foreach (var card in printCards)
+        {
+            var svg = BarcodeQr.GenerateBarcodeSvg(card.CardNo, 42, false).Replace("<svg ", "<svg preserveAspectRatio=\"none\" ");
+            <div class="lab-unique-tube-label is-sticker discount-card-label" style="width:@(LabelMm)mm;height:@(LabelMm)mm;min-height:@(LabelMm)mm">
+                <div class="sample-sticker-body">
+                    <div class="sample-sticker-patient-name @(card.CampaignName.Length > 24 ? "is-long" : "")">@card.CampaignName</div>
+                    <div class="discount-card-label-offer">@DiscountCardService.DiscountText(card) @I18n.T("Discount", "ছাড়")</div>
+                    <div class="sample-sticker-barcode" style="--bc-units:@BarcodeUnits(svg)">@((MarkupString)svg)</div>
+                    <div class="sample-modal-sticker-code"><strong>@card.CardNo</strong></div>
+                    <div class="discount-card-label-uses">@DiscountCardService.UsesText(card)</div>
+                    <div class="discount-card-label-valid">@I18n.T("Valid", "মেয়াদ"): @card.ValidFrom.ToString("dd/MM/yy") – @card.ValidTo.ToString("dd/MM/yy")</div>
+                </div>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private const int LabelMm = 35;
+    private List<DiscountCardService.CardRow> rows = [];
+    private DiscountCardService.CardDetail? selected;
+    private readonly HashSet<int> checkedIds = [];
+    private List<DiscountCard> printCards = [];
+    private bool showCreate, busy, messageIsError, newLimited;
+    private string message = "", search = "", scanText = "", linkPatientId = "", newCampaign = "", newDiscountType = DiscountCardTypes.Percent;
+    private DateTime newFrom = DateTime.Today, newTo = DateTime.Today.AddMonths(1);
+    private decimal newDiscount;
+    private int newUseLimit = 1, duplicateCount = 1;
+    private bool focusScan;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender && !focusScan) return;
+        focusScan = false;
+        try { await JS.InvokeVoidAsync("hpm.focusElementById", "discount-card-scan"); } catch { }
+    }
+
+    private async Task LoadAsync() => rows = await Cards.ListAsync(search);
+
+    private void ToggleCreate() { showCreate = !showCreate; message = ""; }
+
+    private async Task<int> UserAsync() => int.Parse((await Authentication.GetAuthenticationStateAsync()).User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        if (busy) return;
+        busy = true; message = ""; messageIsError = false;
+        try { await action(); }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { message = ex.Message; messageIsError = true; }
+        finally { busy = false; }
+    }
+
+    private Task CreateAsync() => RunAsync(async () =>
+    {
+        var terms = new DiscountCardService.CardTerms(newCampaign, newFrom, newTo, newDiscountType, newDiscount, newLimited ? newUseLimit : null);
+        var card = (await Cards.CreateAsync(terms, 1, await UserAsync())).Single();
+        showCreate = false;
+        newCampaign = ""; newDiscount = 0; newLimited = false; newUseLimit = 1;
+        await LoadAsync();
+        await ShowAsync(card.CardNo);
+        message = I18n.T($"Card {card.CardNo} created.", $"কার্ড {card.CardNo} তৈরি হয়েছে।");
+    });
+
+    private Task DuplicateAsync() => RunAsync(async () =>
+    {
+        var created = await Cards.DuplicateAsync(selected!.Row.Card.ID, duplicateCount, await UserAsync());
+        await LoadAsync();
+        checkedIds.Clear();
+        foreach (var card in created) checkedIds.Add(card.ID);
+        message = I18n.T($"{created.Count} card(s) created: {created[0].CardNo}{(created.Count > 1 ? " – " + created[^1].CardNo : "")}. They are selected below for printing.",
+            $"{created.Count}টি কার্ড তৈরি হয়েছে: {created[0].CardNo}{(created.Count > 1 ? " – " + created[^1].CardNo : "")}। প্রিন্টের জন্য নিচে সিলেক্ট করা আছে।");
+        duplicateCount = 1;
+    });
+
+    private Task LinkAsync() => RunAsync(async () =>
+    {
+        var number = selected!.Row.Card.CardNo;
+        await Cards.LinkToPatientAsync(number, linkPatientId, await UserAsync());
+        linkPatientId = "";
+        await LoadAsync();
+        await ShowAsync(number);
+        message = I18n.T($"Card {number} linked to the patient.", $"কার্ড {number} রোগীর সাথে লিংক হয়েছে।");
+    });
+
+    private Task RecordUseAsync() => RunAsync(async () =>
+    {
+        var number = selected!.Row.Card.CardNo;
+        await Cards.RecordUseAsync(number, await UserAsync());
+        await LoadAsync();
+        await ShowAsync(number);
+        message = I18n.T($"Use of card {number} recorded.", $"কার্ড {number}-এর ব্যবহার লেখা হয়েছে।");
+    });
+
+    private async Task DeleteAsync()
+    {
+        var card = selected!.Row.Card;
+        if (!await JS.InvokeAsync<bool>("hpm.confirm", I18n.T($"Delete discount card {card.CardNo}? It was never linked or used.", $"ডিসকাউন্ট কার্ড {card.CardNo} মুছবেন? এটা কখনো লিংক বা ব্যবহার হয়নি।"),
+                new { title = I18n.T("Delete card?", "কার্ড মুছবেন?"), okText = I18n.T("Delete", "মুছুন"), cancelText = I18n.T("Keep", "রাখুন"), variant = "danger" }))
+            return;
+        await RunAsync(async () =>
+        {
+            await Cards.DeleteAsync(card.ID);
+            checkedIds.Remove(card.ID);
+            selected = null;
+            await LoadAsync();
+            message = I18n.T($"Card {card.CardNo} deleted.", $"কার্ড {card.CardNo} মুছে ফেলা হয়েছে।");
+        });
+    }
+
+    private async Task ScanKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await OpenAsync(scanText);
+    }
+
+    private Task OpenAsync(string? cardNo) => RunAsync(async () =>
+    {
+        if (!await ShowAsync(cardNo)) throw new ArgumentException(I18n.T($"Discount card {DiscountCardService.NormalizeCardNo(cardNo)} was not found.", $"ডিসকাউন্ট কার্ড {DiscountCardService.NormalizeCardNo(cardNo)} পাওয়া যায়নি।"));
+        scanText = "";
+    });
+
+    private async Task<bool> ShowAsync(string? cardNo)
+    {
+        selected = await Cards.FindAsync(cardNo);
+        linkPatientId = "";
+        duplicateCount = 1;
+        focusScan = selected != null;
+        return selected != null;
+    }
+
+    private void ToggleChecked(int id, ChangeEventArgs e)
+    {
+        if (e.Value is true) checkedIds.Add(id); else checkedIds.Remove(id);
+    }
+
+    private void ToggleAll(ChangeEventArgs e)
+    {
+        if (e.Value is true) foreach (var row in rows) checkedIds.Add(row.Card.ID);
+        else checkedIds.Clear();
+    }
+
+    private Task PrintCheckedAsync() => PrintAsync(rows.Where(r => checkedIds.Contains(r.Card.ID)).Select(r => r.Card).OrderBy(c => c.CardNo).ToList());
+
+    private async Task PrintAsync(List<DiscountCard> cards)
+    {
+        if (cards.Count == 0) return;
+        printCards = cards;
+        StateHasChanged();
+        await Task.Yield();
+        await JS.InvokeVoidAsync("hpm.printElement", "discount-card-labels-print", cards.Count == 1 ? $"Discount card {cards[0].CardNo}" : $"{cards.Count} discount cards");
+    }
+
+    private static int BarcodeUnits(string svg)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(svg, "viewBox=\"0 0 (\\d+)");
+        return m.Success ? int.Parse(m.Groups[1].Value) : 110;
+    }
+
+    private string UsesCell(DiscountCardService.CardRow row) =>
+        row.Card.UseLimit is { } limit ? $"{row.Uses} / {limit}" : $"{row.Uses} · {I18n.T("Unlimited", "আনলিমিটেড")}";
+
+    private static string StatusClass(string status) => status switch
+    {
+        "Active" => "is-active",
+        "Not yet valid" => "is-waiting",
+        _ => "is-closed"
+    };
+
+    private string StatusText(string status) => status switch
+    {
+        "Active" => I18n.T("Active", "চালু"),
+        "Not yet valid" => I18n.T("Not yet valid", "এখনো শুরু হয়নি"),
+        "Expired" => I18n.T("Expired", "মেয়াদ শেষ"),
+        _ => I18n.T("Uses finished", "ব্যবহার শেষ")
+    };
+}

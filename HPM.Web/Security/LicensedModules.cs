@@ -24,7 +24,7 @@ public static class LicensedModules
 
     public static readonly IReadOnlyList<LicensedModule> All =
     [
-        new(Registration, "Patient Registration", [], ["Patients"]),
+        new(Registration, "Patient Registration", [], ["Patients", "DiscountCards"]),
         new(Appointments, "Doctor Appointments", [Registration], ["Appointments"]),
         new(Diagnostics, "Diagnostics & Lab", [Registration], ["DiagnosticBilling", "DiagnosticPackages", "DiagnosticCashMemoReturns", "DiagnosticResults", "DiagnosticWorklist", "DiagnosticSampleCollection", "DiagnosticImagingWorklist", "DiagnosticMasters", "DiagnosticTestMasters", "LabGatewaySetup", "LabSpecimens", "LabDepartmentReports"]),
         new(Doctor, "Doctor & Prescriptions", [Registration], ["DoctorDesk", "DoctorQueue", "DoctorFollowUps", "DoctorMyEarnings", "PharmacyPrescriptions", "DiagnosticOrders", "PatientDocuments", "MedicalCertificates", "DoctorCommissionMaster"]),
@@ -72,7 +72,7 @@ public static class LicensedModules
         if (path == "/blood-bank") return BloodBank;
         if (path == "/admin/patient-queries") return PatientPortal;
         if (path == "/appointments") return Appointments;
-        if (path == "/patients") return Registration;
+        if (path == "/patients" || path == "/discount-cards") return Registration;
         if (path.StartsWith("/masters/doctor-commission")) return Doctor;
         if (path.StartsWith("/patients/documents") || path.StartsWith("/patient-documents")) return Doctor;
         if (path == "/doctor" || path.StartsWith("/doctor/")) return Doctor;

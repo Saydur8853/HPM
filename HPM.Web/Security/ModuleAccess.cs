@@ -7,6 +7,7 @@ public static class ModuleAccess
     public static readonly string[] AdministratorOnly = [RoleNames.Administrator];
     public static readonly string[] PatientRegistration = [RoleNames.Administrator, RoleNames.Reception];
     public static readonly string[] Appointments = [RoleNames.Administrator, RoleNames.Reception];
+    public static readonly string[] DiscountCards = [RoleNames.Administrator, RoleNames.Reception, RoleNames.Accountant];
     public static readonly string[] OpdTickets = [RoleNames.Administrator, RoleNames.Reception, RoleNames.Cashier];
     public static readonly string[] EmergencyServices = [RoleNames.Administrator, RoleNames.Cashier, RoleNames.EmergencyOperator];
     public static readonly string[] OtCashMemos = [RoleNames.Administrator, RoleNames.Cashier, RoleNames.OTOperator];

@@ -115,6 +115,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<LabReportSetting> LabReportSettings => Set<LabReportSetting>();
     public DbSet<LabGatewayClient> LabGatewayClients => Set<LabGatewayClient>();
     public DbSet<LabGatewayHealth> LabGatewayHealth => Set<LabGatewayHealth>();
+    public DbSet<DiscountCard> DiscountCards => Set<DiscountCard>();
+    public DbSet<DiscountCardUse> DiscountCardUses => Set<DiscountCardUse>();
     public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
     public DbSet<LabGatewayIncomingResult> LabGatewayIncomingResults => Set<LabGatewayIncomingResult>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
@@ -203,6 +205,35 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         ConfigureBloodBank(modelBuilder);
         ConfigurePatientPortal(modelBuilder);
         ConfigureLicensing(modelBuilder);
+        ConfigureDiscountCards(modelBuilder);
+    }
+
+    private static void ConfigureDiscountCards(ModelBuilder b)
+    {
+        var card = b.Entity<DiscountCard>();
+        card.ToTable("Discount_Card"); card.HasKey(x => x.ID);
+        card.Property(x => x.CardNo).HasColumnName("Card_No");
+        card.Property(x => x.CampaignName).HasColumnName("Campaign_Name");
+        card.Property(x => x.ValidFrom).HasColumnName("Valid_From").HasColumnType("date");
+        card.Property(x => x.ValidTo).HasColumnName("Valid_To").HasColumnType("date");
+        card.Property(x => x.DiscountType).HasColumnName("Discount_Type");
+        card.Property(x => x.DiscountValue).HasColumnName("Discount_Value").HasPrecision(18, 2);
+        card.Property(x => x.UseLimit).HasColumnName("Use_Limit");
+        card.Property(x => x.PatientID).HasColumnName("Patient_ID");
+        card.Property(x => x.LinkedAt).HasColumnName("Linked_At");
+        card.Property(x => x.LinkedBy).HasColumnName("Linked_By");
+        card.Property(x => x.CreatedAt).HasColumnName("Created_At");
+        card.Property(x => x.CreatedBy).HasColumnName("Created_By");
+        card.Property(x => x.CopiedFromID).HasColumnName("Copied_From_ID");
+        card.HasIndex(x => x.CardNo).IsUnique();
+        card.HasIndex(x => x.PatientID);
+        var use = b.Entity<DiscountCardUse>();
+        use.ToTable("Discount_Card_Use"); use.HasKey(x => x.ID);
+        use.Property(x => x.CardID).HasColumnName("Card_ID");
+        use.Property(x => x.PatientID).HasColumnName("Patient_ID");
+        use.Property(x => x.UserID).HasColumnName("User_ID");
+        use.HasIndex(x => new { x.CardID, x.At });
+        use.HasOne<DiscountCard>().WithMany().HasForeignKey(x => x.CardID).OnDelete(DeleteBehavior.Restrict);
     }
 
     private static void ConfigureLicensing(ModelBuilder b)

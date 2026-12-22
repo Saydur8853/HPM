@@ -2,6 +2,8 @@
    the Patient ID is generated on Save. Existing patients are edited on /patients. *@
 @inject IDbContextFactory<HpmDbContext> DbFactory
 @inject IJSRuntime JS
+@inject AuthenticationStateProvider Authentication
+@using System.Security.Claims
 
 <div class="patient-new-backdrop">
     <div class="patient-new-modal patient-classic-fit" role="dialog" aria-modal="true" aria-labelledby="patient-new-title">
@@ -31,6 +33,28 @@
                                            value="@editor.Contact"
                                            @oninput="e => editor.Contact = e.Value?.ToString()"
                                            placeholder="@I18n.T("Mobile No.")" />
+                                </div>
+                                <div class="sketch-row">
+                                    <span class="sketch-label">@I18n.T("Voucher card", "ভাউচার কার্ড")</span>
+                                    <div class="patient-voucher-field">
+                                        <input id="new-patient-voucher"
+                                               class="classic-input"
+                                               tabindex="2"
+                                               autocomplete="off"
+                                               value="@voucherText"
+                                               @oninput="OnVoucherInput"
+                                               @onkeydown="OnVoucherKeyDown"
+                                               @onblur="CheckVoucherAsync"
+                                               placeholder="@I18n.T("Scan discount card (optional)", "ডিসকাউন্ট কার্ড স্ক্যান করুন (ঐচ্ছিক)")" />
+                                        @if (voucherProblem != null)
+                                        {
+                                            <small class="patient-voucher-note is-error">@voucherProblem</small>
+                                        }
+                                        else if (voucherCard != null)
+                                        {
+                                            <small class="patient-voucher-note is-ok">✓ @voucherCard.CampaignName · @DiscountCardService.DiscountText(voucherCard) · @I18n.T("valid to", "মেয়াদ") @voucherCard.ValidTo.ToString("dd/MM/yyyy")</small>
+                                        }
+                                    </div>
                                 </div>
                             </IdentityRows>
                         </PatientProfileFields>
@@ -116,6 +140,10 @@
     private bool saving;
     private Registration? saved;
     private string? focusAfterRenderId;
+    // Discount card scanned at registration: linked to the patient when the patient is saved.
+    private string voucherText = string.Empty;
+    private DiscountCard? voucherCard;
+    private string? voucherProblem;
 
     public bool IsBusy => saving;
     public Registration? SavedPatient => saved;
@@ -142,11 +170,41 @@
         cleanContact = editor.Contact;
         message = string.Empty;
         saved = null;
+        voucherText = string.Empty;
+        voucherCard = null;
+        voucherProblem = null;
         focusAfterRenderId = string.IsNullOrWhiteSpace(editor.Contact) ? "new-patient-contact" : "new-patient-name";
     }
 
     public bool HasUnsavedInput() => saved is null
-        && (PatientProfileFields.Snapshot(editor) != cleanSnapshot || (editor.Contact ?? "") != (cleanContact ?? ""));
+        && (PatientProfileFields.Snapshot(editor) != cleanSnapshot || (editor.Contact ?? "") != (cleanContact ?? "") || voucherText.Trim().Length > 0);
+
+    private void OnVoucherInput(ChangeEventArgs e)
+    {
+        voucherText = e.Value?.ToString() ?? string.Empty;
+        voucherCard = null;
+        voucherProblem = null;
+    }
+
+    // A scanner ends the card number with Enter.
+    private async Task OnVoucherKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await CheckVoucherAsync();
+    }
+
+    /// <summary>Shows whether the scanned card can be linked; an empty field is fine.</summary>
+    private async Task<bool> CheckVoucherAsync()
+    {
+        voucherCard = null;
+        voucherProblem = null;
+        if (voucherText.Trim().Length == 0) return true;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var (card, problem) = await DiscountCardService.CheckLinkAsync(db, voucherText, null, DateTime.Today);
+        voucherText = DiscountCardService.NormalizeCardNo(voucherText);
+        voucherCard = problem == null ? card : null;
+        voucherProblem = problem;
+        return problem == null;
+    }
 
     /// <summary>Esc: close the camera first, then the modal (asking before typed details are lost).</summary>
     public async Task HandleEscapeAsync()
@@ -204,6 +262,7 @@
         {
             problems.AddRange(editContext.GetValidationMessages().Distinct());
         }
+        if (!await CheckVoucherAsync()) problems.Add(voucherProblem!);
         if (problems.Count > 0)
         {
             message = "Not saved: " + string.Join(" • ", problems) + ".";
@@ -233,6 +292,8 @@
 
     private async Task<Registration> CreatePatientAsync()
     {
+        var voucher = voucherText.Trim();
+        var user = int.TryParse((await Authentication.GetAuthenticationStateAsync()).User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
         await using var strategyDb = await DbFactory.CreateDbContextAsync();
         var strategy = strategyDb.Database.CreateExecutionStrategy();
         Registration? created = null;
@@ -276,6 +337,7 @@
 
             db.Registrations.Add(entity);
             await db.SaveChangesAsync();
+            if (voucher.Length > 0) await DiscountCardService.LinkAsync(db, voucher, entity.PatientID, user);
             await transaction.CommitAsync();
             created = entity;
         });
