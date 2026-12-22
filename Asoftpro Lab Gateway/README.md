@@ -52,7 +52,7 @@ Automatic PostgreSQL installation downloads the pinned EnterpriseDB PostgreSQL *
 | Socket IP | Mother PC lab adapter IPv4 |
 | Socket port | Same as gateway listener, normally 2001 |
 | Automatic Uploading | Enabled after controlled connection testing |
-| Automatic Downloading | Disabled: this release does not answer test-order queries |
+| Automatic Downloading | Enabled for order download (0.4.0); Sample ID mode, so the query carries the tube barcode |
 | Auto Upload Control Data | Disabled for the initial patient-result rollout |
 | Checksum Check | Disabled for MAGLUMI legacy; enabled only with matching standard checksum framing |
 
@@ -60,7 +60,17 @@ Preserve the analyzer/host IDs already in use until qualification. Record all cu
 
 The gateway acknowledges the legacy ENQ and STX, commits the complete STX...ETX message before its result ACK, and acknowledges EOT as shown in the supplied manual. The standard decoder validates frame sequence and checksum, handles ETB continuation/ETX record frames and exact retransmissions, and stores intermediate frames before ACK. TCP fragments are buffered. Active transmissions have a 30-second read timeout and a 1 MiB message limit. Incomplete sessions are not promoted to results; the analyzer must resend them. Intermediate standard frames remain in `frame_receipts` for investigation and are not automatically replayed after a restart.
 
-An acknowledgement means the message was durably captured, **not** that a result was clinically approved. Malformed/unmatched messages and unsupported queries are retained for review. `Q` query records do not create results. Non-ASCII wire bytes are preserved byte-for-byte through Latin-1 storage; field encoding must be confirmed if the analyzer sends localized patient text.
+### Order download (0.4.0)
+
+When MAGLUMI reads a tube barcode it asks the host which tests to run (`Q|1|<barcode>^^…||ALL||||||||O`). After its EOT the gateway asks HPM (`POST /api/lab-gateway/orders`, 2.5 s) and answers on the same connection in the legacy exchange: ENQ, STX, `H|…`, `P|1`, one `O|n|<echoed specimen field>||^^^<code>|R` per test, `L|1|N`, ETX, EOT, each answered by ACK. With nothing to run it sends ENQ then EOT, as the Host Interface Manual asks.
+
+- HPM answers with the analyzer codes mapped to the tube's tests for this gateway and device (the same codes MAGLUMI sends with results). It follows the import rules: the tube must be received in the lab and not rejected or replaced, the test still on the bill and not returned, the report not completed or verified. Codes over 10 characters are left out.
+- Only the barcode goes to the analyzer; no patient name.
+- Every minute the gateway keeps HPM's worklist of tubes received in the last 2 days (`POST /api/lab-gateway/orders/worklist`, table `order_cache`). If HPM is slow or unreachable the answer comes from it; otherwise ENQ, EOT.
+- Each query is kept in `order_queries` and logged as ORDER_SENT, ORDER_NONE (with HPM's reason) or ORDER_NOT_DELIVERED.
+- Needs HPM Sync enabled and MAGLUMI legacy framing. If the analyzer starts sending at the same moment, it goes first (ASTM contention).
+
+An acknowledgement means the message was durably captured, **not** that a result was clinically approved. Malformed/unmatched messages are retained for review. `Q` query records do not create results. Non-ASCII wire bytes are preserved byte-for-byte through Latin-1 storage; field encoding must be confirmed if the analyzer sends localized patient text.
 
 ## Mindray device settings
 
@@ -89,6 +99,8 @@ All three receivers operate concurrently and retry independently. Each listener 
 
 - **Connections:** six devices, connection status, last stored message and last result.
 - **Device tabs:** ST-200 Aqua, Finecare Plus, BW-200, MAGLUMI 800, BS-240 and BC-760. Each opens its own results/messages panel and queries data only for that device.
+- **Status dots and status card (0.3.2):** every device tab and the HPM Sync tab carry a dot: green = connected and receiving, amber = connected without a result yet or the analyzer PC is online but not connected, red = receiver stopped, lab IP missing or in conflict, analyzer PC not answering, or HPM refusing; grey = not configured. The device tab's card lists each check (lab IP, receiver port, analyzer on the network, connection time, last message/result, sending to HPM) with the next step. The receiver service runs its self-check every 15 seconds and stores it in the gateway database; the portal only reads it. The Connections tab shows the same colour and a "What to do" column.
+- **Automatic recovery (0.3.2):** when the lab IP disappears (cable out, switch off, adapter down) the receiver closes the connection, waits for the IP and reopens the listener by itself within seconds of its return. Each gap without an analyzer connection of a minute or more is logged (OUTAGE_ENDED) and shown on the card with its times, so results finished in that window can be resent from the analyzer. Four or more reconnects within 10 minutes turn the device red (CONNECTION_FLAPPING: usually two PCs with the same lab IP or a loose cable). The tray warns once when a device turns red or stays unconnected for 2 minutes while its PC answers, and once when it is connected again. Setup and every Connection save turn off sleep/hibernation on AC power and Windows' power saving on the lab adapter; the self-check warns if sleep is back. The gateway is the listening side: an analyzer that never reconnects cannot be forced, only reported.
 - **Results:** latest 500 stored values, including sample ID, test code, value, unit, range, flags and original analyzer timestamp; Mindray rows also show test name and source result status.
 - **Messages:** latest 200 original ASTM/HL7 messages, parse status and rejection/query reason. Select a row to view its original payload.
 - MAGLUMI, BS-240 and BC-760 each have a **Connection** button. ST-200, Finecare and BW-200 remain **Driver not configured**.

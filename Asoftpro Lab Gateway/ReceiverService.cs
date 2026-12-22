@@ -32,8 +32,12 @@ public sealed class ReceiverService : ServiceBase
                 var config = GatewayConfig.Load();
                 store = new GatewayStore(config);
                 await store.InitializeAsync(ct);
-                await Task.WhenAll(config.Connections.Select(c => RunDeviceLoopAsync(config, c.Id, c.Settings, ct))
-                    .Append(HpmSyncWorker.RunAsync(config, ct)).Append(HealthMonitor.RunAsync(config, ct)));
+                var workers = config.Connections.Select(c => RunDeviceLoopAsync(config, c.Id, c.Settings, ct))
+                    .Append(HpmSyncWorker.RunAsync(config, ct)).Append(HealthMonitor.RunAsync(config, ct));
+                // Order download: keep MAGLUMI's worklist for the moments HPM cannot be reached.
+                if (config.Connections.Any(c => c.Id == GatewayStore.DeviceId && OrdersOn(c.Settings)))
+                    workers = workers.Append(OrderLookup.RunWorklistAsync(config, GatewayStore.DeviceId, ct));
+                await Task.WhenAll(workers);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception e)
@@ -49,11 +53,12 @@ public sealed class ReceiverService : ServiceBase
     private static async Task RunDeviceLoopAsync(GatewayConfig config, string id, DeviceConnection settings, CancellationToken ct)
     {
         var store = new GatewayStore(config, id);
+        var link = new LinkTracker(DateTimeOffset.UtcNow); // Kept across listener restarts, so an outage spans them.
         string? lastFailure = null;
         var loggedAt = DateTimeOffset.MinValue;
         while (!ct.IsCancellationRequested)
         {
-            try { await RunDeviceListenerAsync(settings, store, id, ct); }
+            try { await RunDeviceListenerAsync(settings, store, id, ct, link); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception error)
             {
@@ -76,8 +81,9 @@ public sealed class ReceiverService : ServiceBase
     public static Task RunListenerAsync(GatewayConfig config, GatewayStore store, CancellationToken ct)
         => RunDeviceListenerAsync(config.GetDevice("MAGLUMI800"), store, "MAGLUMI800", ct);
 
-    public static async Task RunDeviceListenerAsync(DeviceConnection settings, GatewayStore store, string deviceId, CancellationToken ct)
+    public static async Task RunDeviceListenerAsync(DeviceConnection settings, GatewayStore store, string deviceId, CancellationToken ct, LinkTracker? link = null)
     {
+        link ??= new LinkTracker(DateTimeOffset.UtcNow);
         if (!settings.Enabled)
         {
             while (!ct.IsCancellationRequested)
@@ -87,8 +93,20 @@ public sealed class ReceiverService : ServiceBase
             }
             return;
         }
+        if (!LabNetwork.HasAddress(settings.BindAddress))
+        {
+            // Cable out, switch off or the IP removed: wait for it instead of failing every 5 seconds, then reopen at once.
+            var waiting = $"This PC does not have the lab IP {settings.BindAddress} on a connected adapter; the receiver reopens by itself when it is back.";
+            GatewayDiagnostics.Write("Warning", deviceId, "Connection", "LAB_IP_MISSING", $"Lab IP {settings.BindAddress} is not available; waiting for it.",
+                waiting, "Connect the lab LAN cable and check the switch. Nothing else is needed: the receiver reopens on its own.");
+            await LabNetwork.WaitForAddressAsync(settings.BindAddress, () => store.StatusAsync("Waiting for lab IP", waiting, false, ct), ct);
+            GatewayDiagnostics.Write("Info", deviceId, "Connection", "LAB_IP_BACK", $"Lab IP {settings.BindAddress} is back; the receiver reopened.",
+                "", "Nothing to do. The analyzer reconnects by itself; results finished meanwhile may need to be resent.");
+        }
         var listener = new TcpListener(IPAddress.Parse(settings.BindAddress), settings.Port);
         listener.Start(4);
+        using var labIpLost = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var labIpWatch = LabNetwork.WatchAddressAsync(settings.BindAddress, labIpLost, labIpLost.Token);
         GatewayDiagnostics.Write("Info", deviceId, "Connection", "LISTENING", "Waiting for analyzer connection.",
             $"Gateway {settings.BindAddress}:{settings.Port}; expected analyzer {settings.DeviceAddress}; framing {settings.FrameMode}",
             "The analyzer must connect to this PC IP and listener port.");
@@ -107,7 +125,7 @@ public sealed class ReceiverService : ServiceBase
         Connection? active = null;
         try
         {
-            while (!ct.IsCancellationRequested)
+            while (!labIpLost.IsCancellationRequested)
             {
                 if (active == null || active.Task.IsCompleted)
                 {
@@ -117,7 +135,7 @@ public sealed class ReceiverService : ServiceBase
                 // Keep accepting while a connection is open: an analyzer that reconnects (its PC or the network
                 // restarted and the old connection died without notice) is taken at once, instead of waiting
                 // behind the dead connection, where its results were lost.
-                var client = await listener.AcceptTcpClientAsync(ct);
+                var client = await listener.AcceptTcpClientAsync(labIpLost.Token);
                 var remote = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
                 if (!remote.Equals(IPAddress.Parse(settings.DeviceAddress)))
                 {
@@ -134,21 +152,42 @@ public sealed class ReceiverService : ServiceBase
                             $"Peer {remote}; port {settings.Port}.", "Nothing to do. Results sent on the new connection are received normally.");
                     await active.CloseAsync();
                 }
+                var now = DateTimeOffset.UtcNow;
+                var outage = link.Connected(now, out var startedFlapping);
+                if (outage is { } o)
+                    GatewayDiagnostics.Write("Warning", deviceId, "Connection", "OUTAGE_ENDED", $"Analyzer reconnected after {LinkTracker.Span(o.From, o.To)} without a connection.",
+                        $"Peer {remote}; port {settings.Port}.", "Results finished in that time were probably not sent: on the analyzer, select them and send again (MAGLUMI: Result → Online).");
+                if (startedFlapping)
+                    GatewayDiagnostics.Write("Warning", deviceId, "Connection", "CONNECTION_FLAPPING", $"The analyzer connection dropped and reconnected {link.FlapCount} times in 10 minutes.",
+                        $"Peer {remote}; lab IP {settings.BindAddress}.", $"Usually another PC also uses the lab IP {settings.BindAddress}, a loose LAN cable or a failing switch port. Make sure only this PC uses {settings.BindAddress} and reseat the cables.");
+                try { await store.SaveLinkAsync(link, ct); }
+                catch (Npgsql.NpgsqlException error) { GatewayDiagnostics.Error(deviceId, "Database", "HEARTBEAT_FAILED", error, "Check the PostgreSQL service."); }
                 active = new Connection(client, CancellationTokenSource.CreateLinkedTokenSource(ct));
-                active.Task = HandleClientAsync(active, remote, settings, store, deviceId, state, ct);
+                active.Task = HandleClientAsync(active, remote, settings, store, deviceId, state, link, ct);
             }
+        }
+        catch (OperationCanceledException) when (labIpLost.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            if (active != null && !active.Task.IsCompleted) link.Lost(DateTimeOffset.UtcNow);
+            GatewayDiagnostics.Write("Warning", deviceId, "Connection", "LAB_IP_LOST", $"Lab IP {settings.BindAddress} disappeared; the connection was closed.",
+                "Cable out, adapter down or the IP changed.", "Reconnect the lab LAN cable. The receiver reopens by itself as soon as the IP is back.");
+            try { await store.SaveLinkAsync(link, ct); } catch (Npgsql.NpgsqlException) { }
         }
         finally
         {
+            labIpLost.Cancel();
             if (active != null) await active.CloseAsync();
             listener.Stop(); heartbeatStop.Cancel();
             try { await heartbeat; } catch (OperationCanceledException) { }
-            try { await store.StatusAsync("Stopped", "Receiver service stopped.", false, CancellationToken.None); } catch { }
+            try { await labIpWatch; } catch (OperationCanceledException) { }
+            // Only a real stop says "Stopped": a reopen after a lost lab IP goes straight to "Waiting for lab IP".
+            if (ct.IsCancellationRequested)
+                try { await store.StatusAsync("Stopped", "Receiver service stopped.", false, CancellationToken.None); } catch { }
         }
     }
 
     private static async Task HandleClientAsync(Connection connection, IPAddress remote, DeviceConnection settings, GatewayStore store,
-        string deviceId, ReceiverState state, CancellationToken ct)
+        string deviceId, ReceiverState state, LinkTracker link, CancellationToken ct)
     {
         await Task.Yield();
         using var client = connection.Client;
@@ -164,10 +203,17 @@ public sealed class ReceiverService : ServiceBase
             GatewayDiagnostics.Write("Info", deviceId, "Connection", "TCP_CONNECTED", "Analyzer TCP connection accepted.",
                 $"Peer {remote}; port {settings.Port}.", "TCP connected alone does not mean a result was sent. Check automatic upload or resend one completed sample.");
             await using var stream = client.GetStream();
+            var orders = deviceId == GatewayStore.DeviceId && OrdersOn(settings) ? new OrderLookup(store.Config, store) : null;
+            (MaglumiQuery? Query, Task<OrderLookupResult> Lookup)? asked = null;
             var session = new AstmSession(deviceId == "BC760" || settings.FrameMode == "StandardChecksum", async (message, token) =>
             {
                 if (deviceId == "BC760") message = new System.Text.UTF8Encoding(false, true).GetString(System.Text.Encoding.Latin1.GetBytes(message));
                 await store.SaveMessageAsync(message, token);
+                // A host query: ask HPM now, answer once the analyzer has ended its transmission (EOT).
+                if (orders != null && IsQuery(message))
+                    asked = MaglumiQuery.TryParse(message) is { } query
+                        ? (query, orders.FindAsync(deviceId, query.SampleId, ct))
+                        : (null, Task.FromResult(new OrderLookupResult(null, "None", "The query has no readable tube barcode or sample number.")));
                 receivedMessage = true;
                 state.Set("Connected", "ASTM message stored. Review received results and raw-message status.", true);
             }, async (b, token) => await stream.WriteAsync(new byte[] { b }, token), store.StageFrameAsync, mindrayChecksum: deviceId == "BC760",
@@ -190,6 +236,14 @@ public sealed class ReceiverService : ServiceBase
                 if (chemistry != null) await chemistry.FeedAsync(buffer.AsMemory(0, count), ct);
                 else await session.FeedAsync(buffer.AsMemory(0, count), ct);
                 midTransmission = chemistry?.InTransmission ?? session.InTransmission;
+                if (!midTransmission && asked is { } ask)
+                {
+                    asked = null;
+                    state.Set("Receiving", "Sending the tube's tests to the analyzer.", true);
+                    var leftover = await AnswerOrderAsync(stream, ask.Query, ask.Lookup, store, deviceId, connection.Cancel.Token);
+                    if (leftover.Length > 0) await session.FeedAsync(leftover, ct);
+                    midTransmission = session.InTransmission;
+                }
                 if (!midTransmission)
                     state.Set(receivedMessage ? "Connected" : "TCP connected", receivedMessage
                         ? "Transmission finished. Waiting for the next result."
@@ -233,8 +287,10 @@ public sealed class ReceiverService : ServiceBase
                         receivedBytes == 0 ? "Analyzer disconnected without sending result data." : "Analyzer disconnected without a complete saved message.",
                         $"Received {receivedBytes} bytes; framing {settings.FrameMode}.",
                         "Check the analyzer's automatic upload, completed sample selection and protocol/checksum settings; resend one sample.");
+                link.Lost(DateTimeOffset.UtcNow);
                 try
                 {
+                    await store.SaveLinkAsync(link, ct);
                     await store.StatusAsync("Disconnected", state.Detail, false, ct);
                     state.Set("Listening", "Waiting for the configured device PC.", false);
                     await store.StatusAsync(state.Status, state.Detail, false, ct);
@@ -258,6 +314,41 @@ public sealed class ReceiverService : ServiceBase
             socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 4);
         }
         catch (SocketException) { } // Older Windows: the reconnect rule above still applies.
+    }
+
+    private static bool OrdersOn(DeviceConnection settings) => settings.FrameMode == "MaglumiLegacy";
+
+    private static bool IsQuery(string message) =>
+        message.Replace("\r\n", "\r").Replace('\n', '\r').Split('\r').Any(r => r.StartsWith("Q|", StringComparison.Ordinal));
+
+    // Tells MAGLUMI the tube's tests (or ENQ, EOT: nothing for it) and logs what was sent; returns bytes read past the reply.
+    private static async Task<byte[]> AnswerOrderAsync(NetworkStream stream, MaglumiQuery? query, Task<OrderLookupResult> lookup,
+        GatewayStore store, string deviceId, CancellationToken ct)
+    {
+        OrderLookupResult found;
+        try { found = await lookup; }
+        catch (Exception error) when (error is not OperationCanceledException || !ct.IsCancellationRequested)
+        { found = new(null, "None", "Order lookup failed: " + SafeError.Describe(error)); }
+        var assays = query != null && found.Answer?.Status == Hpm.LabIntegration.GatewayOrderStatus.Orders
+            ? found.Answer.Assays.Select(a => a.Trim()).Where(MaglumiOrderReply.UsableCode).Distinct(StringComparer.Ordinal).ToList() : [];
+        var transmitter = new HostTransmitter((memory, token) => stream.ReadAsync(memory, token), async (bytes, token) => await stream.WriteAsync(bytes, token));
+        var outcome = await transmitter.SendAsync(assays.Count > 0 ? MaglumiOrderReply.Build(query!, assays, DateTime.Now) : null, ct);
+        var tube = query?.SampleId ?? "(unreadable)";
+        var reason = found.Answer?.Detail is { Length: > 0 } d ? d : found.Detail;
+        if (outcome == HostSendOutcome.Sent)
+            GatewayDiagnostics.Write("Info", deviceId, "Orders", "ORDER_SENT", $"Tube {tube}: sent {string.Join(", ", assays)} to the analyzer.",
+                found.Source == "HPM" ? reason : $"{found.Detail}", "Nothing to do. The analyzer runs these tests; results come back to HPM as usual.");
+        else if (outcome == HostSendOutcome.NoOrdersSent)
+            GatewayDiagnostics.Write("Warning", deviceId, "Orders", "ORDER_NONE", $"Tube {tube}: no tests sent to the analyzer.", reason,
+                "Check the tube in HPM (billed, collected and received in the lab) and that its tests are mapped to MAGLUMI codes. Or select the tests on the analyzer by hand.");
+        else
+            GatewayDiagnostics.Write("Warning", deviceId, "Orders", "ORDER_NOT_DELIVERED", $"Tube {tube}: the analyzer did not take the test list ({outcome}).",
+                outcome == HostSendOutcome.AnalyzerBusy ? "The analyzer started sending at the same moment." : "No ACK, or NAK, from the analyzer.",
+                "Read the barcode again on MAGLUMI, or select the tests by hand.");
+        if (query != null)
+            try { await store.SaveOrderQueryAsync(query, found, outcome == HostSendOutcome.Sent ? assays : [], outcome.ToString(), ct); }
+            catch (Npgsql.NpgsqlException) { }
+        return transmitter.Leftover;
     }
 
     private sealed class Connection(TcpClient client, CancellationTokenSource cancel)

@@ -189,6 +189,7 @@ public static class WindowsInstaller
             await RunAsync("sc.exe", ["config", GatewayConfig.ServiceName, "depend=", config.DatabaseService ?? "/"], TimeSpan.FromSeconds(30), log: log);
             await RunAsync("sc.exe", ["failure", GatewayConfig.ServiceName, "reset=", "86400", "actions=", "restart/10000/restart/30000/restart/60000"], TimeSpan.FromSeconds(30), log: log);
             await ConfigureFirewallAsync(config, log);
+            await ConfigurePowerAsync(config, log);
             // Per-user startup: normal portal launch does not request UAC. Service starts before login.
             using (var run = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
                 run.SetValue("AsoftproLabGateway", $"\"{exe}\" --tray");
@@ -337,6 +338,7 @@ public static class WindowsInstaller
                 try { probe.Start(); } finally { probe.Stop(); }
             }
             await ConfigureFirewallAsync(config);
+            await ConfigurePowerAsync(config);
             config.Save();
             foreach (var (id, settings) in config.Connections)
                 await new GatewayStore(config, id).StatusAsync(settings.Enabled ? "Starting" : "Not configured", settings.Enabled
@@ -350,6 +352,20 @@ public static class WindowsInstaller
             finally { await RunAsync("sc.exe", ["start", GatewayConfig.ServiceName], TimeSpan.FromSeconds(30), true); }
             throw;
         }
+    }
+
+    /// <summary>
+    /// Keeps the lab PC receiving: no sleep or hibernation on AC power, and Windows may not switch the lab adapter off
+    /// to save power. Best effort: a PC or adapter that does not support a setting keeps working, and the self-check warns.
+    /// </summary>
+    private static async Task ConfigurePowerAsync(GatewayConfig config, SetupLog? log = null)
+    {
+        if (!config.Connections.Any(c => c.Settings.Enabled)) return;
+        await RunAsync("powercfg.exe", ["/change", "standby-timeout-ac", "0"], TimeSpan.FromSeconds(30), allowFailure: true, log: log);
+        await RunAsync("powercfg.exe", ["/change", "hibernate-timeout-ac", "0"], TimeSpan.FromSeconds(30), allowFailure: true, log: log);
+        foreach (var bind in config.Connections.Where(c => c.Settings.Enabled).Select(c => c.Settings.BindAddress).Distinct())
+            await RunAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", PowerSettings.AdapterScript(bind)],
+                TimeSpan.FromSeconds(60), allowFailure: true, log: log);
     }
 
     private static async Task ConfigureFirewallAsync(GatewayConfig config, SetupLog? log = null)

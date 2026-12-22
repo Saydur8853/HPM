@@ -49,7 +49,7 @@ HTTP 200 returns `{ "eventId": "...", "status": "Stored" }` only after the inbox
 
 The Gateway refuses redirects and checks the returned event ID/status. Authentication/rate-limit/server/network failures retain unsent data; server response retries use increasing delays up to 30 minutes. Transport failures retry on the worker's 10-second cycle. HTTP 400/409/413 and locally invalid payloads are retained as **HPM sync needs review**. Their original data remains available. After a driver/field-limit correction, an administrator must reconcile the original event; this release has no general clinical-data editor or automatic blocked-record replay button.
 
-The first acknowledged delivery binds that PostgreSQL database to a Gateway ID and API endpoint. Changing hospitals requires a separate gateway database, protecting against accidental cross-hospital backlog delivery. Token replacement at the same destination is supported. There is no cloud-to-analyzer order download in this version.
+The first acknowledged delivery binds that PostgreSQL database to a Gateway ID and API endpoint. Changing hospitals requires a separate gateway database, protecting against accidental cross-hospital backlog delivery. Token replacement at the same destination is supported. Order download (Gateway 0.4.0, MAGLUMI 800 only): the lab PC asks `POST /api/lab-gateway/orders` with the tube barcode read by the analyzer and gets the analyzer codes mapped to that received tube's tests; `POST /api/lab-gateway/orders/worklist` gives the tubes received in the last 2 days so the lab PC can still answer while HPM is unreachable. Both use the same ID, token and licence check as results.
 
 ## Validation boundaries
 

@@ -42,6 +42,37 @@ public static class LabGatewayEndpoints
             await service.SaveHealthAsync(id, report, context.Connection.RemoteIpAddress?.ToString(), ct);
             return Results.Ok(new { status = "Stored", serverTime = DateTimeOffset.UtcNow });
         }).AllowAnonymous().DisableAntiforgery().RequireRateLimiting("lab-gateway");
+
+        // Order download: the analyzer read a tube barcode and asks which of its tests to run.
+        app.MapPost("/api/lab-gateway/orders", async (HttpContext context, IDbContextFactory<HpmDbContext> factory,
+            LabGatewayService service, HPM.Web.Security.HospitalLicenseService licenses, IWebHostEnvironment environment, CancellationToken ct) =>
+        {
+            var (id, denied) = await AuthorizeAsync(context, factory, licenses, environment, 4096, ct);
+            if (denied != null) return denied;
+            var (query, invalid) = await ReadJsonAsync<GatewayOrderQuery>(context, 4096, q => q.IsValid(), ct);
+            return invalid ?? Results.Ok(await service.ResolveOrdersAsync(id, query!, ct));
+        }).AllowAnonymous().DisableAntiforgery().RequireRateLimiting("lab-gateway");
+
+        // The tubes waiting on one analyzer, kept on the lab PC so it can still answer while HPM is unreachable.
+        app.MapPost("/api/lab-gateway/orders/worklist", async (HttpContext context, IDbContextFactory<HpmDbContext> factory,
+            LabGatewayService service, HPM.Web.Security.HospitalLicenseService licenses, IWebHostEnvironment environment, CancellationToken ct) =>
+        {
+            var (id, denied) = await AuthorizeAsync(context, factory, licenses, environment, 4096, ct);
+            if (denied != null) return denied;
+            var (query, invalid) = await ReadJsonAsync<GatewayWorklistQuery>(context, 4096, q => q.IsValid(), ct);
+            return invalid ?? Results.Ok(await service.WorklistAsync(id, query!, ct));
+        }).AllowAnonymous().DisableAntiforgery().RequireRateLimiting("lab-gateway");
+    }
+
+    private static async Task<(T? Value, IResult? Invalid)> ReadJsonAsync<T>(HttpContext context, int maxBytes, Func<T, bool> isValid, CancellationToken ct) where T : class
+    {
+        var (body, tooLarge) = await ReadBodyAsync(context, maxBytes, ct);
+        if (tooLarge) return (null, Results.StatusCode(413));
+        T? value;
+        try { value = System.Text.Json.JsonSerializer.Deserialize<T>(body, Json); }
+        catch (System.Text.Json.JsonException) { return (null, Results.BadRequest(new { error = "Invalid JSON." })); }
+        if (value == null || !isValid(value)) return (null, Results.BadRequest(new { error = "Invalid request or field length." }));
+        return (value, null);
     }
 
     private static readonly System.Text.Json.JsonSerializerOptions Json = new(System.Text.Json.JsonSerializerDefaults.Web);

@@ -27,10 +27,29 @@ public partial class DevicePanel : UserControl
         SetStatus(device.DriverAvailable ? "Not configured" : "Driver not configured");
         ClearData(); ready = true; UpdatePaging();
     }
-    public void SetStatus(string status, string? detail = null)
+    /// <summary>Raised when the colour changes, so the window can colour this device's tab dot.</summary>
+    public event EventHandler<Light>? LightChanged;
+    public Light CurrentLight { get; private set; } = Light.Grey;
+    public sealed record RowView(string Label, string Value, System.Windows.Media.Brush Brush);
+
+    /// <summary>A plain status without checks: used before the first refresh and when the database cannot be read.</summary>
+    public void SetStatus(string status, string? detail = null) =>
+        SetIndicator(new DeviceIndicator(status is "Not configured" or "Driver not configured" ? Light.Grey : Light.Amber, status, [], detail ?? ""));
+
+    public void SetIndicator(DeviceIndicator indicator)
     {
-        DeviceStatus.Text = status; DeviceStatus.ToolTip = detail;
-        DeviceStatus.Foreground = Theme.Brush(status == "Connected" ? "#087F8C" : "#5B6D80");
+        StatusDot.Fill = Theme.Brush(StatusIndicator.Hex(indicator.Light));
+        StatusHeadline.Text = indicator.Headline;
+        StatusHeadline.Foreground = Theme.Brush(indicator.Light switch
+        { Light.Green => "#13814A", Light.Amber => "#9A6500", Light.Red => "#B42F2F", _ => "#3D5166" });
+        StatusRows.ItemsSource = indicator.Rows.Select(r => new RowView(r.Label, r.Value, Theme.Brush(r.Light switch
+        { Light.Green => "#13814A", Light.Amber => "#9A6500", Light.Red => "#B42F2F", _ => "#6B7C8F" }))).ToList();
+        StatusRows.Visibility = indicator.Rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ActionText.Text = indicator.Action.Length > 0 ? "What to do: " + indicator.Action : "";
+        ActionBox.Visibility = indicator.Action.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ActionBox.Background = Theme.Brush(indicator.Light == Light.Red ? "#FDECEC" : indicator.Light == Light.Grey ? "#EEF2F6" : "#FFF6E0");
+        ActionBox.BorderBrush = Theme.Brush(indicator.Light == Light.Red ? "#D43C3C" : indicator.Light == Light.Grey ? "#9AA7B4" : "#E89B00");
+        if (indicator.Light != CurrentLight) { CurrentLight = indicator.Light; LightChanged?.Invoke(this, indicator.Light); }
     }
     public void SetConnectionEditorOpen(bool open) => ConfigureButton.IsEnabled = !open;
     public void SetLoading(bool value, string? error = null)

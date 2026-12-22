@@ -35,6 +35,10 @@ public sealed class HpmSyncSettings
     public Uri Endpoint => new(BaseUrl.TrimEnd('/') + "/api/lab-gateway/results");
     [System.Text.Json.Serialization.JsonIgnore]
     public Uri HealthEndpoint => new(BaseUrl.TrimEnd('/') + "/api/lab-gateway/health");
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Uri OrdersEndpoint => new(BaseUrl.TrimEnd('/') + "/api/lab-gateway/orders");
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Uri WorklistEndpoint => new(BaseUrl.TrimEnd('/') + "/api/lab-gateway/orders/worklist");
 }
 
 public sealed class HpmSyncWorker(GatewayConfig config, HttpClient http)

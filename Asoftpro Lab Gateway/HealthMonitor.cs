@@ -136,6 +136,18 @@ public static class HealthChecks
         return check;
     }
 
+    /// <summary>A lab PC that sleeps on AC power stops receiving: the analyzers' results in that time are lost.</summary>
+    public static GatewayHealthCheck Power(int? acSleepMinutes)
+    {
+        var check = new GatewayHealthCheck { Key = "power", Title = "Sleep on AC power" };
+        if (acSleepMinutes is null) { check.Detail = "Windows did not report the sleep setting."; return check; }
+        if (acSleepMinutes == 0) { check.Detail = "Never sleeps on AC power."; return check; }
+        check.Status = GatewayHealthStatus.Warning;
+        check.Detail = $"This PC goes to sleep after {acSleepMinutes} minutes on AC power. While it sleeps, analyzer results are not received.";
+        check.Action = "Open a device's Connection window and save (this turns sleep off), or set Sleep to Never in Windows power settings.";
+        return check;
+    }
+
     public static string Fallback(string? text) => string.IsNullOrWhiteSpace(text) ? "none" : text;
 
     /// <summary>Cuts every text to the contract's limits so a long Windows message never makes the report invalid.</summary>
@@ -157,18 +169,22 @@ public static class HealthChecks
 }
 
 /// <summary>
-/// Runs inside the receiver service: once a minute, and at once when the network changes, it checks the lab network,
+/// Runs inside the receiver service: every 15 seconds (the portal's status card reads the result), and at once when the network changes, it checks the lab network,
 /// each analyzer, the gateway database and HPM Sync, fixes what is safe to fix on its own (DNS cache, a stopped
 /// database service, results waiting on a long retry while HPM is reachable), logs each problem when it starts and
-/// when it ends, and sends the report to HPM for the App Owner's Lab Gateway Status page.
+/// when it ends, and sends the report to HPM for the App Owner's Lab Gateway Status page once a minute, or at once when
+/// the overall status changes.
 /// </summary>
 public sealed class HealthMonitor(GatewayConfig config, HttpClient http)
 {
-    public static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
+    public static readonly TimeSpan Interval = TimeSpan.FromSeconds(15);
+    public static readonly TimeSpan PublishInterval = TimeSpan.FromMinutes(1);
     public static DateTimeOffset StartedAt { get; } = new(System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime());
     private readonly Dictionary<string, string> lastStatus = [];
     private HttpStatusCode? lastHttp;
     private string? lastFailure;
+    private DateTimeOffset lastPublishedAt = DateTimeOffset.MinValue;
+    private string? lastPublishedOverall;
 
     public static async Task RunAsync(GatewayConfig config, CancellationToken ct)
     {
@@ -187,7 +203,7 @@ public sealed class HealthMonitor(GatewayConfig config, HttpClient http)
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
                 catch (Exception error)
                 {
-                    GatewayDiagnostics.Error("Gateway", "Health", "HEALTH_CHECK_FAILED", error, "The self-check retries in a minute. Contact support if it repeats.");
+                    GatewayDiagnostics.Error("Gateway", "Health", "HEALTH_CHECK_FAILED", error, "The self-check retries in 15 seconds. Contact support if it repeats.");
                 }
                 if (await wake.WaitAsync(Interval, ct))
                     await Task.Delay(TimeSpan.FromSeconds(5), ct); // A network change comes in bursts: check once it settles.
@@ -205,7 +221,14 @@ public sealed class HealthMonitor(GatewayConfig config, HttpClient http)
     {
         var report = await CheckAsync(ct);
         LogChanges(report);
-        await PublishAsync(report, ct);
+        await SaveSnapshotAsync(report, ct);
+        // HPM's own answer is left out of the trigger: a refused report would otherwise change the status and resend at once.
+        var trigger = GatewayHealthStatus.Worst(report.Checks.Where(c => c.Key != "hpm").Select(c => c.Status));
+        if (DateTimeOffset.UtcNow - lastPublishedAt >= PublishInterval || trigger != lastPublishedOverall)
+        {
+            await PublishAsync(report, ct);
+            (lastPublishedAt, lastPublishedOverall) = (DateTimeOffset.UtcNow, trigger);
+        }
         return report;
     }
 
@@ -277,12 +300,20 @@ public sealed class HealthMonitor(GatewayConfig config, HttpClient http)
         if (GatewayDiagnostics.Current?.LastFailure is { } logFailure)
             report.Checks.Add(new GatewayHealthCheck { Key = "logs", Title = "Gateway log files", Status = GatewayHealthStatus.Warning, Detail = logFailure, Action = "Free disk space on the lab PC." });
         report.Checks.Add(Disk());
+        if (devices.Count > 0) report.Checks.Add(HealthChecks.Power(PowerSettings.AcSleepMinutes()));
 
         report.RecentProblems = (GatewayDiagnostics.Current?.RecentProblems() ?? []).Select(e => new GatewayHealthProblem
         { Time = e.Time, Level = e.Level, Device = e.Device, Code = e.Code, Message = e.Message, Detail = e.Detail }).ToList();
         report.Overall = GatewayHealthStatus.Worst(report.Checks.Select(c => c.Status));
         HealthChecks.Clip(report);
         return report;
+    }
+
+    private async Task SaveSnapshotAsync(GatewayHealthReport report, CancellationToken ct)
+    {
+        try { await new GatewayStore(config).SaveHealthSnapshotAsync(System.Text.Json.JsonSerializer.Serialize(report, StatusIndicator.Json), ct); }
+        catch (Exception error) when (error is NpgsqlException or System.TimeoutException or InvalidOperationException)
+        { } // The database check in the same report already says the database is unreachable.
     }
 
     private async Task<(Dictionary<string, DeviceState>, string?)> ReadDatabaseAsync(GatewayHealthSync sync, CancellationToken ct)

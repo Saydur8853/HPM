@@ -116,3 +116,43 @@ public sealed class GatewayHealthProblem
     [StringLength(300)] public string Message { get; set; } = "";
     [StringLength(600)] public string Detail { get; set; } = "";
 }
+
+/// <summary>The analyzer read a tube barcode and asks which tests to run on it (MAGLUMI host query).</summary>
+public sealed class GatewayOrderQuery
+{
+    [Required, StringLength(40)] public string DeviceId { get; set; } = "";
+    [Required, StringLength(100)] public string SampleId { get; set; } = "";
+    public bool IsValid() => Validator.TryValidateObject(this, new ValidationContext(this), null, true);
+}
+
+/// <summary>The gateway's request for the tubes waiting on one analyzer, so it can answer while HPM is unreachable.</summary>
+public sealed class GatewayWorklistQuery
+{
+    [Required, StringLength(40)] public string DeviceId { get; set; } = "";
+    public bool IsValid() => Validator.TryValidateObject(this, new ValidationContext(this), null, true);
+}
+
+public static class GatewayOrderStatus
+{
+    /// <summary>Assays holds the analyzer test codes to run.</summary>
+    public const string Orders = "Orders";
+    /// <summary>A known HPM tube with nothing for this analyzer now (not received, done, cancelled …): Detail says why.</summary>
+    public const string NoOrders = "NoOrders";
+    /// <summary>Not an HPM tube barcode, or no such tube.</summary>
+    public const string Unknown = "Unknown";
+}
+
+/// <summary>HPM's answer for one tube: the analyzer's own test codes (as in its result records), never guessed.</summary>
+public sealed class GatewayOrderAnswer
+{
+    public string SampleId { get; set; } = "";
+    public string Status { get; set; } = GatewayOrderStatus.Unknown;
+    public List<string> Assays { get; set; } = [];
+    public string Detail { get; set; } = "";
+}
+
+public sealed class GatewayWorklist
+{
+    public DateTimeOffset GeneratedAt { get; set; }
+    public List<GatewayOrderAnswer> Items { get; set; } = [];
+}

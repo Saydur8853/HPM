@@ -7,6 +7,7 @@ namespace Asoftpro.LabGateway;
 
 public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUMI800")
 {
+    public GatewayConfig Config => config;
     public const string DeviceId = "MAGLUMI800";
     public async Task InitializeAsync(CancellationToken ct = default)
     {
@@ -161,13 +162,63 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
         update.Parameters.AddWithValue("device", deviceId);
         await update.ExecuteNonQueryAsync(ct);
         await tx.CommitAsync(ct);
-        if (parsed.Status is "Rejected" or "Unsupported" or "Query")
+        if (parsed.Status is "Rejected" or "Unsupported")
             GatewayDiagnostics.Write("Warning", deviceId, "Parser", "MESSAGE_REVIEW", "Received message requires review.", parsed.Detail,
-                "Open this device's Messages tab for the original message. Check protocol, sample ID and test mapping; order downloads are not supported.");
+                "Open this device's Messages tab for the original message. Check protocol, sample ID and test mapping.");
+        else if (parsed.Status == "Query" && deviceId != DeviceId)
+            GatewayDiagnostics.Write("Warning", deviceId, "Parser", "MESSAGE_REVIEW", "The analyzer asked for orders; order download is only for MAGLUMI 800.", parsed.Detail,
+                "Turn off order download (host query) on this analyzer.");
         else if (id != null)
             GatewayDiagnostics.Write("Info", deviceId, "Results", "MESSAGE_SAVED", "Analyzer message saved.",
                 $"Status: {parsed.Status}; result rows: {resultsToSave.Count}.", "Open the device Results or Messages tab. Capture does not mean clinical approval.");
         return id != null;
+    }
+
+    /// <summary>Replaces this analyzer's kept worklist with HPM's latest one.</summary>
+    public async Task ReplaceOrderCacheAsync(IReadOnlyList<(string SampleId, List<string> Assays)> items, CancellationToken ct)
+    {
+        await using var db = new NpgsqlConnection(config.ConnectionString);
+        await db.OpenAsync(ct);
+        await using var tx = await db.BeginTransactionAsync(ct);
+        await using (var clear = new NpgsqlCommand("DELETE FROM order_cache WHERE device_id=@device", db, tx))
+        { clear.Parameters.AddWithValue("device", deviceId); await clear.ExecuteNonQueryAsync(ct); }
+        foreach (var (sample, assays) in items.DistinctBy(i => i.SampleId))
+        {
+            await using var add = new NpgsqlCommand("INSERT INTO order_cache(device_id,sample_id,assays) VALUES(@device,@sample,@assays)", db, tx);
+            add.Parameters.AddWithValue("device", deviceId); add.Parameters.AddWithValue("sample", sample);
+            add.Parameters.AddWithValue("assays", string.Join('\n', assays));
+            await add.ExecuteNonQueryAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+    }
+
+    /// <summary>The kept worklist entry for a tube, if it is at most a day old.</summary>
+    public async Task<(List<string> Assays, DateTime RefreshedAt)?> CachedOrderAsync(string sampleId, CancellationToken ct)
+    {
+        await using var db = new NpgsqlConnection(config.ConnectionString);
+        await db.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand("SELECT assays,refreshed_at FROM order_cache WHERE device_id=@device AND sample_id=@sample AND refreshed_at>now()-interval '1 day'", db);
+        cmd.Parameters.AddWithValue("device", deviceId); cmd.Parameters.AddWithValue("sample", sampleId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) return null;
+        var assays = r.GetString(0).Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
+        return assays.Count == 0 ? null : (assays, DateTime.SpecifyKind(r.GetDateTime(1), DateTimeKind.Utc));
+    }
+
+    /// <summary>Keeps each order query and what the analyzer was told, for the Orders log.</summary>
+    public async Task SaveOrderQueryAsync(MaglumiQuery query, OrderLookupResult lookup, IReadOnlyList<string> sent, string outcome, CancellationToken ct)
+    {
+        await using var db = new NpgsqlConnection(config.ConnectionString);
+        await db.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand("""
+            INSERT INTO order_queries(device_id,sample_id,specimen,status,assays,source,outcome,detail)
+            VALUES(@device,@sample,@specimen,@status,@assays,@source,@outcome,@detail)
+            """, db);
+        cmd.Parameters.AddWithValue("device", deviceId); cmd.Parameters.AddWithValue("sample", query.SampleId);
+        cmd.Parameters.AddWithValue("specimen", query.Specimen); cmd.Parameters.AddWithValue("status", lookup.Answer?.Status ?? "No answer");
+        cmd.Parameters.AddWithValue("assays", string.Join(", ", sent)); cmd.Parameters.AddWithValue("source", lookup.Source);
+        cmd.Parameters.AddWithValue("outcome", outcome); cmd.Parameters.AddWithValue("detail", lookup.Detail);
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
     public async Task StageFrameAsync(byte[] frame, CancellationToken ct)
@@ -183,10 +234,52 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
     {
         await using var db = new NpgsqlConnection(config.ConnectionString);
         await db.OpenAsync(ct);
-        await using var cmd = new NpgsqlCommand("UPDATE devices SET connection_status=@status,detail=@detail,connected=@connected,heartbeat_at=now() WHERE id=@id", db);
+        await using var cmd = new NpgsqlCommand("""
+            UPDATE devices SET connection_status=@status,detail=@detail,connected=@connected,heartbeat_at=now(),
+              connected_since=CASE WHEN @connected THEN COALESCE(connected_since,now()) END WHERE id=@id
+            """, db);
         cmd.Parameters.AddWithValue("status", status); cmd.Parameters.AddWithValue("detail", detail);
         cmd.Parameters.AddWithValue("connected", connected); cmd.Parameters.AddWithValue("id", deviceId);
         await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>The link history the receiver keeps: when it was lost, the last outage and whether it keeps dropping.</summary>
+    public async Task SaveLinkAsync(LinkTracker link, CancellationToken ct)
+    {
+        await using var db = new NpgsqlConnection(config.ConnectionString);
+        await db.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand("""
+            UPDATE devices SET disconnected_at=@lost,last_outage_from=@from,last_outage_to=@to,flapping_until=@flap,flap_count=@count WHERE id=@id
+            """, db);
+        static object Db(DateTimeOffset? at) => at is { } v ? v.UtcDateTime : DBNull.Value;
+        cmd.Parameters.AddWithValue("lost", NpgsqlTypes.NpgsqlDbType.TimestampTz, Db(link.DisconnectedAt));
+        cmd.Parameters.AddWithValue("from", NpgsqlTypes.NpgsqlDbType.TimestampTz, Db(link.LastOutageFrom));
+        cmd.Parameters.AddWithValue("to", NpgsqlTypes.NpgsqlDbType.TimestampTz, Db(link.LastOutageTo));
+        cmd.Parameters.AddWithValue("flap", NpgsqlTypes.NpgsqlDbType.TimestampTz, Db(link.FlappingUntil));
+        cmd.Parameters.AddWithValue("count", link.FlapCount);
+        cmd.Parameters.AddWithValue("id", deviceId);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>The service's latest self-check, kept so the portal can show it without pinging or probing itself.</summary>
+    public async Task SaveHealthSnapshotAsync(string json, CancellationToken ct)
+    {
+        await using var db = new NpgsqlConnection(config.ConnectionString);
+        await db.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand("""
+            INSERT INTO health_snapshot(id,report,updated_at) VALUES(1,@report,now())
+            ON CONFLICT(id) DO UPDATE SET report=excluded.report,updated_at=excluded.updated_at
+            """, db);
+        cmd.Parameters.AddWithValue("report", json);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<string?> ReadHealthSnapshotAsync(CancellationToken ct)
+    {
+        await using var db = new NpgsqlConnection(config.ConnectionString);
+        await db.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand("SELECT report FROM health_snapshot WHERE id=1", db);
+        return await cmd.ExecuteScalarAsync(ct) as string;
     }
 
     public async Task<DataTable> QueryAsync(string sql, string? deviceId = null, CancellationToken ct = default)
@@ -243,6 +336,13 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
           ('BS240','Mindray BS-240 — Biochemistry',false),('BC760','Mindray BC-760 — Hematology',false)
           ON CONFLICT(id) DO NOTHING;
         UPDATE devices SET enabled=true WHERE id IN ('BS240','BC760');
+        ALTER TABLE devices ADD COLUMN IF NOT EXISTS connected_since timestamptz;
+        ALTER TABLE devices ADD COLUMN IF NOT EXISTS disconnected_at timestamptz;
+        ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_outage_from timestamptz;
+        ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_outage_to timestamptz;
+        ALTER TABLE devices ADD COLUMN IF NOT EXISTS flapping_until timestamptz;
+        ALTER TABLE devices ADD COLUMN IF NOT EXISTS flap_count integer NOT NULL DEFAULT 0;
+        CREATE TABLE IF NOT EXISTS health_snapshot(id integer PRIMARY KEY CHECK(id=1),report text NOT NULL,updated_at timestamptz NOT NULL);
         CREATE TABLE IF NOT EXISTS raw_messages(
           id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, device_id text NOT NULL REFERENCES devices(id),
           fingerprint text NOT NULL, payload text NOT NULL, parse_status text NOT NULL, detail text NOT NULL,
@@ -271,6 +371,14 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
         CREATE INDEX IF NOT EXISTS results_sync_pending_idx ON results(sync_next_at,id) WHERE hpm_sent_at IS NULL AND NOT sync_blocked;
         CREATE TABLE IF NOT EXISTS hpm_sync_binding(id integer PRIMARY KEY CHECK(id=1),gateway_id uuid NOT NULL,endpoint text NOT NULL);
         CREATE TABLE IF NOT EXISTS hpm_sync_state(id integer PRIMARY KEY CHECK(id=1),detail text NOT NULL,updated_at timestamptz NOT NULL);
+        CREATE TABLE IF NOT EXISTS order_cache(
+          device_id text NOT NULL REFERENCES devices(id),sample_id text NOT NULL,assays text NOT NULL,
+          refreshed_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(device_id,sample_id));
+        CREATE TABLE IF NOT EXISTS order_queries(
+          id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,device_id text NOT NULL REFERENCES devices(id),
+          sample_id text NOT NULL,specimen text NOT NULL,status text NOT NULL,assays text NOT NULL,source text NOT NULL,
+          outcome text NOT NULL,detail text NOT NULL,asked_at timestamptz NOT NULL DEFAULT now());
+        CREATE INDEX IF NOT EXISTS order_queries_device_idx ON order_queries(device_id,id DESC);
         -- Earlier collection builds assigned F to every BC-760 result without a transmitted status.
         -- Remove that assumption when upgrading; raw messages remain available for review.
         UPDATE results SET source_status='' WHERE device_id='BC760' AND NOT EXISTS(SELECT 1 FROM gateway_schema WHERE version=4);
