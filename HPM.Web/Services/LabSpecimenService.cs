@@ -8,10 +8,11 @@ namespace HPM.Web.Services;
 // SampleNo: which sample of a test taken more than once (OGTT: 1 Fasting, 2 after 1 hr …); 1 for any other test.
 public sealed record LabOrderSelection(long ItemID, int Occurrence, int SampleNo = 1);
 
-public enum TubeScanResult { Received, CollectedAndReceived, AlreadyReceived, Unusable, NotFound }
+// Collected / Recollected / AlreadyCollected: a scan at sample collection. Received / AlreadyReceived / NotCollected: a scan in the lab.
+public enum TubeScanResult { Received, AlreadyReceived, NotCollected, Collected, Recollected, AlreadyCollected, Unusable, NotFound }
 
 public sealed record TubeScanOutcome(TubeScanResult Result, string Barcode, long MemoID, long SpecimenID, string Status,
-    DateTime? ReceivedAt, int? ReceivedBy, IReadOnlyList<int> ServiceIDs);
+    DateTime? ReceivedAt, int? ReceivedBy, IReadOnlyList<int> ServiceIDs, DateTime? CollectedAt = null, int? CollectedBy = null);
 
 public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
 {
@@ -163,25 +164,41 @@ public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
             return true;
         }, IsolationLevel.Serializable, ct);
 
-    // A scanned tube is received in the lab. A tube not collected yet is collected and received together,
-    // by the person scanning. A received tube is left as it is. Nothing changes for a rejected or replaced tube.
+    // A tube scanned at sample collection is collected now, by the person scanning: a later sample
+    // (glucose 2 hours after) keeps the time it was really taken. A rejected tube scanned again is collected
+    // again with the new time and collector. A collected or received tube is left as it is; a replaced one too.
+    public Task<TubeScanOutcome> ScanCollectAsync(string barcode, int user, CancellationToken ct = default) =>
+        ScanAsync(barcode, status => status switch
+        {
+            "Pending" => TubeScanResult.Collected,
+            "Rejected" => TubeScanResult.Recollected,
+            "Collected" or "Received" or "Completed" => TubeScanResult.AlreadyCollected,
+            _ => TubeScanResult.Unusable
+        }, user, ct);
+
+    // A tube scanned in the lab is received. A tube not collected yet is left as it is: it must be collected first.
+    // A received tube is left as it is. Nothing changes for a rejected or replaced tube.
     public Task<TubeScanOutcome> ScanReceiveAsync(string barcode, int user, CancellationToken ct = default) =>
+        ScanAsync(barcode, status => status switch
+        {
+            "Pending" => TubeScanResult.NotCollected,
+            "Collected" => TubeScanResult.Received,
+            "Received" or "Completed" => TubeScanResult.AlreadyReceived,
+            _ => TubeScanResult.Unusable
+        }, user, ct);
+
+    private Task<TubeScanOutcome> ScanAsync(string barcode, Func<string, TubeScanResult> decide, int user, CancellationToken ct) =>
         ResilientTransaction.ExecuteAsync(factory, async db =>
         {
             var code = barcode.Trim();
             var tube = await db.LabSpecimens.Include(x => x.Tests).SingleOrDefaultAsync(x => x.Barcode == code, ct);
             if (tube == null) return new TubeScanOutcome(TubeScanResult.NotFound, code, 0, 0, "", null, null, []);
-            var result = tube.Status switch
-            {
-                "Pending" => TubeScanResult.CollectedAndReceived,
-                "Collected" => TubeScanResult.Received,
-                "Received" or "Completed" => TubeScanResult.AlreadyReceived,
-                _ => TubeScanResult.Unusable
-            };
-            if (result == TubeScanResult.CollectedAndReceived) await ApplyTransitionAsync(db, tube, "Collect", user, "Collected and received by scan", ct);
-            if (result is TubeScanResult.Received or TubeScanResult.CollectedAndReceived) await ApplyTransitionAsync(db, tube, "Receive", user, "", ct);
+            var result = decide(tube.Status);
+            if (result == TubeScanResult.Collected) await ApplyTransitionAsync(db, tube, "Collect", user, "Collected by scan", ct);
+            if (result == TubeScanResult.Recollected) await ApplyTransitionAsync(db, tube, "Recollect", user, "Collected again by scan", ct);
+            if (result == TubeScanResult.Received) await ApplyTransitionAsync(db, tube, "Receive", user, "", ct);
             return new TubeScanOutcome(result, tube.Barcode, tube.MemoID, tube.ID, tube.Status, tube.ReceivedAt, tube.ReceivedBy,
-                tube.Tests.Select(x => x.ServiceID).Distinct().ToList());
+                tube.Tests.Select(x => x.ServiceID).Distinct().ToList(), tube.CollectedAt, tube.CollectedBy);
         }, IsolationLevel.Serializable, ct);
 
     private static async Task ApplyTransitionAsync(HpmDbContext db, LabSpecimen tube, string action, int user, string reason, CancellationToken ct)
@@ -190,6 +207,21 @@ public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
         var now = DateTime.Now;
         if (action == "Collect" && tube.Status == "Pending")
         { tube.Status = "Collected"; tube.CollectedAt = now; tube.CollectedBy = user; }
+        else if (action == "Recollect" && tube.Status == "Rejected")
+        {
+            // The same tube, taken again after rejection: only while no other tube has taken over its tests.
+            if (tube.ParentID != null) throw new InvalidOperationException("An aliquot cannot be collected again. Make a new aliquot from the received tube.");
+            var slots = tube.Tests.Select(x => new { x.MemoItemID, x.Occurrence, x.SampleNo }).ToList();
+            var itemIds = slots.Select(x => x.MemoItemID).Distinct().ToArray();
+            var others = await db.LabSpecimenTests.Where(x => itemIds.Contains(x.MemoItemID) && x.SpecimenID != id
+                    && x.Specimen!.Status != "Rejected" && x.Specimen.Status != "Replaced")
+                .Select(x => new { x.MemoItemID, x.Occurrence, x.SampleNo }).ToListAsync(ct);
+            if (others.Any(slots.Contains)) throw new InvalidOperationException("Another tube already has this tube's tests. Use that tube.");
+            var services = tube.Tests.Select(x => x.ServiceID).ToArray();
+            if (await db.LabTestResults.AnyAsync(x => x.MemoID == tube.MemoID && services.Contains(x.ServiceID) && x.IsVerified, ct))
+                throw new InvalidOperationException("A linked report is verified. Use the amendment workflow.");
+            tube.Status = "Collected"; tube.CollectedAt = now; tube.CollectedBy = user; tube.ReceivedAt = null; tube.ReceivedBy = null;
+        }
         else if (action == "Receive" && tube.Status == "Collected")
         {
             if (!await AncestorsUsableAsync(db, tube, ct)) throw new InvalidOperationException("Parent specimen was rejected or replaced.");
@@ -224,7 +256,7 @@ public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
                 throw new InvalidOperationException("Patient identity changed. Reconcile the bill before reprinting.");
         }
         else throw new InvalidOperationException("This specimen cannot advance using that action. Refresh its status.");
-        if (action is "Collect" or "Receive")
+        if (action is "Collect" or "Recollect" or "Receive")
         {
             foreach (var service in tube.Tests.Select(x => x.ServiceID).Distinct())
             {
@@ -235,6 +267,7 @@ public sealed class LabSpecimenService(IDbContextFactory<HpmDbContext> factory)
                     tracking.Status = tube.Status; tracking.SpecimenType = tube.SpecimenType;
                     tracking.CollectedAt = tube.CollectedAt; tracking.CollectedBy = tube.CollectedBy;
                     if (action == "Receive") { tracking.ReceivedAt = now; tracking.ReceivedBy = user; }
+                    if (action == "Recollect") { tracking.ReceivedAt = null; tracking.ReceivedBy = null; }
                 }
             }
         }

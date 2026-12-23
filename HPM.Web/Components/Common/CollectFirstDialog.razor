@@ -1,0 +1,70 @@
+@* A tube scanned in the lab before it was collected: nothing changes, and this popup asks to collect it first
+   (at Sample Collection, by scanning the tube there or with the Collect button). *@
+@inject IJSRuntime JS
+@inject IDbContextFactory<HpmDbContext> DbFactory
+
+@if (Outcome is { } tube)
+{
+    <div class="cfd-backdrop" @onclick="CloseAsync">
+        <section class="cfd-dialog" role="alertdialog" aria-modal="true" aria-labelledby="cfd-title" aria-describedby="cfd-message" tabindex="-1"
+                 @ref="dialogRef" @onclick:stopPropagation="true" @onkeydown="OnKeyAsync">
+            <header class="cfd-head">
+                <span class="cfd-icon" aria-hidden="true">!</span>
+                <div class="cfd-head-text">
+                    <h2 id="cfd-title">@I18n.T("Collect first", "আগে Collect করুন")</h2>
+                    <p>
+                        <span class="cfd-bill">B@(tube.MemoID.ToString("D8"))</span>
+                        <span>@tube.Barcode</span>
+                        @if (!string.IsNullOrWhiteSpace(patient)) { <span>@patient</span> }
+                    </p>
+                </div>
+            </header>
+            <div class="cfd-body">
+                <p id="cfd-message">
+                    @I18n.T("This tube has not been collected yet, so it was not received in the lab. Collect it first at Sample Collection (scan the tube there or press Collect), then scan it here again.",
+                            "এই টিউব এখনো Collect হয়নি, তাই ল্যাবে রিসিভ হয়নি। আগে Sample Collection-এ Collect করুন (সেখানে টিউব স্ক্যান করুন বা Collect চাপুন), তারপর এখানে আবার স্ক্যান করুন।")
+                </p>
+                @if (!string.IsNullOrWhiteSpace(tests)) { <p class="cfd-tests">@tests</p> }
+            </div>
+            <footer class="cfd-actions">
+                <button type="button" class="btn btn-primary" data-bsh-primary @onclick="CloseAsync">@I18n.T("OK", "ঠিক আছে")</button>
+            </footer>
+        </section>
+    </div>
+}
+
+@code {
+    [Parameter] public TubeScanOutcome? Outcome { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private ElementReference dialogRef;
+    private TubeScanOutcome? shown;
+    private string? patient, tests;
+    private bool focus;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ReferenceEquals(Outcome, shown)) return;
+        shown = Outcome;
+        patient = tests = null;
+        if (Outcome is null) return;
+        focus = true;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var memoId = Outcome.MemoID;
+        patient = await db.EmergencyMemos.AsNoTracking().Where(x => x.ID == memoId).Select(x => x.PatientName).SingleOrDefaultAsync();
+        var ids = Outcome.ServiceIDs.ToList();
+        tests = string.Join(", ", await db.Services.AsNoTracking().Where(x => EF.Constant(ids).Contains(x.ID)).OrderBy(x => x.Name).Select(x => x.Name).ToListAsync());
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focus || Outcome is null) return;
+        focus = false;
+        try { await JS.InvokeVoidAsync("hpmBillScan.focus", dialogRef); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    private Task OnKeyAsync(KeyboardEventArgs e) => e.Key is "Escape" ? CloseAsync() : Task.CompletedTask;
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+}

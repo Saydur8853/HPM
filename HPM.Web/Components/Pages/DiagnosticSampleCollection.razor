@@ -9,7 +9,7 @@
 @inject LabSpecimenTypeService SpecimenTypes
 @inject IServiceProvider ServiceProvider
 @using CollectionItem = HPM.Web.Services.SampleCollectionQueueItem
-@implements IDisposable
+@implements IAsyncDisposable
 @using System.Security.Claims
 @using HPM.Web.Components.Common
 @using HPM.Web.Data
@@ -899,6 +899,9 @@ else if (showCollectionModal && modalBill != null)
     </div>
 }
 
+
+<ScanPopup @ref="scanPopup" />
+
 @code {
     private List<CollectionItem> items = [];
     private List<CollectionItem> filteredItems = [];
@@ -944,6 +947,9 @@ else if (showCollectionModal && modalBill != null)
 
     // Simple Collection Modal State
     private bool showCollectionModal;
+    private ScanPopup? scanPopup;
+    private DotNetObjectReference<DiagnosticSampleCollection>? scannerRef;
+    private readonly SemaphoreSlim scanGate = new(1, 1);
     private bool modalLabelOnly;
     private bool modalBusy;
     // Set after "Yes, create & print": the label sheet prints by itself once it has rendered.
@@ -999,6 +1005,13 @@ else if (showCollectionModal && modalBill != null)
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        // A tube scanned anywhere on this page (its popup open or not) is collected.
+        if (firstRender)
+        {
+            scannerRef = DotNetObjectReference.Create(this);
+            try { await JS.InvokeVoidAsync("hpmLabScanner.register", scannerRef); }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+        }
         // Label previews: fit each tall sticker's test list so the preview matches the print.
         if (showBulkLabelModal || modalLabelTube != null)
         {
@@ -1126,10 +1139,90 @@ else if (showCollectionModal && modalBill != null)
 
     private async Task HandleSearchKeyDown(KeyboardEventArgs e)
     {
-        if (e.Key == "Enter")
+        if (e.Key != "Enter") return;
+        // A tube scanned into the search box is collected, like a scan anywhere else on the page.
+        var term = search?.Trim();
+        if (LabTubeCode.IsTubeCode(term))
         {
-            await ResetAndLoadAsync();
+            search = "";
+            await CollectScannedTubeAsync(term!);
+            return;
         }
+        await ResetAndLoadAsync();
+    }
+
+    [JSInvokable]
+    public async Task HandleBarcodeScanAsync(string rawCode)
+    {
+        var code = rawCode?.Trim() ?? "";
+        if (LabTubeCode.IsTubeCode(code)) await CollectScannedTubeAsync(code);
+    }
+
+    // Scan to collect: a pending tube is collected now by the person scanning, a rejected one is collected again;
+    // a tube scanned again after collection shows "Already collected!". Each message closes by itself in 2 seconds.
+    private async Task CollectScannedTubeAsync(string code)
+    {
+        await scanGate.WaitAsync();
+        try
+        {
+            TubeScanOutcome outcome;
+            try { outcome = await Specimens.ScanCollectAsync(code, await GetCurrentUserIdAsync()); }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                await ScanMessageAsync("error", I18n.T($"Tube {code} was not collected", $"টিউব {code} Collect হয়নি"), ex.Message, "error");
+                return;
+            }
+            var bill = $"B{outcome.MemoID:D8}";
+            string? patient = null;
+            if (outcome.MemoID > 0)
+            {
+                await using var db = await DbFactory.CreateDbContextAsync();
+                patient = await db.EmergencyMemos.AsNoTracking().Where(x => x.ID == outcome.MemoID).Select(x => x.PatientName).SingleOrDefaultAsync();
+            }
+            string Line(params string?[] parts) => string.Join(" · ", parts.Where(x => !string.IsNullOrWhiteSpace(x)));
+            var at = outcome.CollectedAt?.ToString("dd MMM, hh:mm tt");
+            var by = outcome.CollectedBy is int u && userNames.TryGetValue(u, out var name) ? name : null;
+            switch (outcome.Result)
+            {
+                case TubeScanResult.NotFound:
+                    await ScanMessageAsync("error", I18n.T($"Tube {code} not found", $"টিউব {code} পাওয়া যায়নি"),
+                        I18n.T("Check the label and scan again.", "লেবেল দেখে আবার স্ক্যান করুন।"), "error");
+                    return;
+                case TubeScanResult.Collected or TubeScanResult.Recollected:
+                    await ScanMessageAsync("ok", outcome.Result == TubeScanResult.Collected
+                            ? I18n.T("Collected", "Collect হয়েছে")
+                            : I18n.T("Collected again", "আবার Collect হয়েছে"),
+                        Line(bill, patient, outcome.Barcode, at), "received");
+                    break;
+                case TubeScanResult.AlreadyCollected:
+                    await ScanMessageAsync("warn", I18n.T("Already collected!", "আগেই Collect করা হয়েছে!"),
+                        Line(bill, outcome.Barcode, at, by, outcome.Status == "Collected" ? null : I18n.T(outcome.Status)), "error");
+                    return;
+                default:
+                    await ScanMessageAsync("error", outcome.Status == "Replaced"
+                            ? I18n.T("Tube replaced: use the new tube", "টিউব বদলানো হয়েছে: নতুন টিউব ব্যবহার করুন")
+                            : I18n.T($"Tube {outcome.Barcode} cannot be collected", $"টিউব {outcome.Barcode} Collect করা যাবে না"),
+                        Line(bill, outcome.Barcode, I18n.T(outcome.Status)), "error");
+                    return;
+            }
+            await LoadAsync();
+            if (showCollectionModal && modalBill?.ID == outcome.MemoID)
+                await ReloadModalAsync(outcome.MemoID, labelTubeId: modalLabelTube?.ID);
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception ex)
+        {
+            await ScanMessageAsync("error", I18n.T($"Tube {code} was not collected", $"টিউব {code} Collect হয়নি"),
+                I18n.T("Please try again, or press Collect.", "আবার চেষ্টা করুন, অথবা Collect চাপুন।") + " " + ex.GetBaseException().Message, "error");
+        }
+        finally { scanGate.Release(); }
+    }
+
+    private async Task ScanMessageAsync(string kind, string title, string? detail, string beep)
+    {
+        await InvokeAsync(() => scanPopup?.Show(kind, title, detail));
+        try { await JS.InvokeVoidAsync("hpmLabScanner.playBeep", beep); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
     }
 
     private async Task ClearSearch()
@@ -1190,7 +1283,16 @@ else if (showCollectionModal && modalBill != null)
     private void Success(string text) { messageClass = "success"; message = text; }
     private void Fail(string text) { messageClass = "danger"; message = text; }
     private void LanguageChanged() => InvokeAsync(StateHasChanged);
-    public void Dispose() => I18n.OnLanguageChanged -= LanguageChanged;
+    public async ValueTask DisposeAsync()
+    {
+        I18n.OnLanguageChanged -= LanguageChanged;
+        if (scannerRef is not null)
+        {
+            try { await JS.InvokeVoidAsync("hpmLabScanner.unregister"); }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException or TaskCanceledException) { }
+            scannerRef.Dispose();
+        }
+    }
 
     private string FormatPatientMeta(CollectionItem item)
     {
