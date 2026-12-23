@@ -5,6 +5,7 @@
 @inject PatientReportHistoryService History
 @inject NavigationManager Nav
 @inject IJSRuntime JS
+@implements IDisposable
 
 <div class="prh-backdrop" @onclick="CloseAsync">
     <section class="prh-modal" role="dialog" aria-modal="true" aria-labelledby="prh-title" tabindex="-1"
@@ -37,7 +38,7 @@
             @if (patient is null)
             {
                 <form class="prh-search" @onsubmit="SearchAsync" @onsubmit:preventDefault>
-                    <input class="classic-input" @ref="searchBox" @bind="query" @bind:event="oninput" disabled="@busy"
+                    <input class="classic-input" @ref="searchBox" @bind="query" @bind:event="oninput" @bind:after="SuggestAsync" autocomplete="off"
                            placeholder="@I18n.T("Patient ID, phone or name", "রোগীর ID, ফোন বা নাম")" aria-label="@I18n.T("Patient ID, phone or name", "রোগীর ID, ফোন বা নাম")" />
                     <button type="submit" class="btn btn-primary" disabled="@busy">@I18n.T("Search")</button>
                 </form>
@@ -174,8 +175,31 @@
         catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
     }
 
+    private CancellationTokenSource? typing;
+
+    // Matching patients while typing (from 2 letters, a moment after the last key); choosing one opens their reports.
+    private async Task SuggestAsync()
+    {
+        typing?.Cancel();
+        typing = new CancellationTokenSource();
+        var token = typing.Token;
+        var text = query;
+        if (text.Trim().Length < 2) { matches = []; message = null; return; }
+        try
+        {
+            await Task.Delay(300, token);
+            var found = await Documents.SearchAsync(text, token);
+            if (token.IsCancellationRequested || text != query) return;
+            matches = found;
+            message = found.Count == 0 ? I18n.T("No patient found.", "কোনো রোগী পাওয়া যায়নি।") : null;
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    // Search / Enter: the same list now; a single match opens straight away.
     private async Task SearchAsync()
     {
+        typing?.Cancel();
         message = null;
         matches = [];
         if (query.Trim().Length < 2) { message = I18n.T("Type at least 2 letters or digits.", "অন্তত ২টি অক্ষর বা সংখ্যা লিখুন।"); return; }
@@ -185,6 +209,8 @@
         if (matches.Count == 0) message = I18n.T("No patient found.", "কোনো রোগী পাওয়া যায়নি।");
         else if (matches.Count == 1) await SelectAsync(matches[0]);
     }
+
+    public void Dispose() => typing?.Cancel();
 
     private async Task SelectAsync(Registration p)
     {
