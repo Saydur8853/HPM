@@ -2327,6 +2327,13 @@ window.hpmLabScanner = (function () {
         return match ? Number(match[1]) : 0;
     }
 
+    // A printed report's barcode (R + bill number): at the delivery counter it takes the copy in;
+    // anyone else gets what the bill barcode would do.
+    function reportBillIdFromCode(code) {
+        const match = /^R(\d{6,12})$/i.exec(code);
+        return match ? Number(match[1]) : 0;
+    }
+
     // Same rule as LabSampleCode.IsTubeBarcode: 10 or 12 digits, not starting with 0.
     function isTubeCode(code) {
         return /^[1-9](?:\d{9}|\d{11})$/.test(code);
@@ -2345,8 +2352,8 @@ window.hpmLabScanner = (function () {
 
     // The server answers "billing" when the bill should open in Diagnostic Billing as before
     // (money due, or no lab report); anything else it has handled itself.
-    function handleBill(billId, code) {
-        billScanRef.invokeMethodAsync('HandleBillScanAsync', billId)
+    function handleBill(billId, code, report) {
+        billScanRef.invokeMethodAsync(report ? 'HandleReportScanAsync' : 'HandleBillScanAsync', billId)
             .catch(() => 'billing')
             .then(function (answer) {
                 if (answer !== 'billing') return;
@@ -2360,6 +2367,15 @@ window.hpmLabScanner = (function () {
         const trimmed = (code || '').trim();
         clearState();
         if (trimmed.length < 6) return false;
+        const reportBillId = billScanRef ? reportBillIdFromCode(trimmed) : 0;
+        if (reportBillId) {
+            const now = Date.now();
+            if (trimmed === lastDispatchedCode && now - lastDispatchedAt < 1200) { lastDispatchedAt = now; return true; }
+            lastDispatchedCode = trimmed;
+            lastDispatchedAt = now;
+            handleBill(reportBillId, 'B' + trimmed.slice(1), true);
+            return true;
+        }
         const billId = billIdFromCode(trimmed);
         const tube = !billId && !dotNetRef && Boolean(tubeReceiverRef) && isTubeCode(trimmed);
         if (!billId && !dotNetRef && !tube) return false;
@@ -2448,7 +2464,7 @@ window.hpmLabScanner = (function () {
 
     // Wanted: a page listens for scans, the code may be a bill barcode, or (for lab staff) a tube barcode.
     function wanted(code) {
-        return Boolean(dotNetRef) || /^B\d*$/i.test(code) || (Boolean(tubeReceiverRef) && /^\d{1,12}$/.test(code));
+        return Boolean(dotNetRef) || /^[BR]\d*$/i.test(code) || (Boolean(tubeReceiverRef) && /^\d{1,12}$/.test(code));
     }
 
     // Installed once for every page, so a bill barcode works wherever the user is.
@@ -2488,7 +2504,7 @@ window.hpmLabScanner = (function () {
         // if a complete Patient ID (P...), Bill No (B...), or Tube barcode (10-12 digits)
         // arrives at scanner speed, dispatch after brief idle.
         if (autoSubmitTimer) clearTimeout(autoSubmitTimer);
-        if (/^(?:[PBD]\d{6,12}|\d{10,12})$/i.test(buffer)) {
+        if (/^(?:[PBDR]\d{6,12}|\d{10,12})$/i.test(buffer)) {
             const avgMs = buffer.length > 1 ? (lastKeyAt - firstKeyAt) / (buffer.length - 1) : 0;
             if (avgMs <= 80) {
                 const candidate = buffer;

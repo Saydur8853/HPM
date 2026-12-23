@@ -104,6 +104,8 @@ builder.Services.AddSingleton<DiscountCardService>();
 builder.Services.AddSingleton<LabSpecimenService>();
 builder.Services.AddSingleton<LabSpecimenTypeService>();
 builder.Services.AddSingleton<BillScanService>();
+builder.Services.AddSingleton<ReportDeliveryService>();
+builder.Services.AddScoped<ReportDeliveryScans>();
 builder.Services.AddScoped<ReportPrintRequests>();
 builder.Services.AddSingleton<LabReportReleaseService>();
 builder.Services.AddSingleton(sp => new LabCatalogService(AppSettingsFiles.PathFor(

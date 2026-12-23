@@ -1,0 +1,219 @@
+@page "/diagnostic/report-delivery"
+@attribute [Authorize(Roles = RoleNames.Administrator + "," + RoleNames.Reception + "," + RoleNames.Cashier)]
+@implements IDisposable
+@using System.Security.Claims
+@using HPM.Web.Components.Common
+@inject ReportDeliveryService Delivery
+@inject ReportDeliveryScans Scans
+@inject AuthenticationStateProvider AuthStateProvider
+@inject IJSRuntime JS
+
+<PageTitle>@I18n.T("Report Delivery", "রিপোর্ট ডেলিভারি") | @Branding.HospitalName</PageTitle>
+
+@* The delivery counter. Copies from the lab: scan each printed report's barcode (R…); the bill's published reports
+   are at the counter. A patient with the bill: scan the receipt's barcode (B…) and the delivery popup shows where
+   each report is; Delivered records who handed which report over, and when. *@
+
+<div class="worklist-classic-fit rdp">
+    <div class="worklist-classic-topbar">
+        <div class="tickets-top-left">
+            <h1 class="tickets-page-title"><span>@I18n.T("Report Delivery", "রিপোর্ট ডেলিভারি")</span></h1>
+            <span class="tickets-count-pill">@rows.Count @I18n.T("Bills", "বিল")</span>
+        </div>
+        <div class="tickets-top-actions">
+            @if (tab != ReportDeliveryList.AtCounter)
+            {
+                <label class="rdp-date"><span>@I18n.T("From")</span><input type="date" class="classic-input" @bind="dateFrom" @bind:after="LoadAsync" disabled="@loading" /></label>
+                <label class="rdp-date"><span>@I18n.T("To")</span><input type="date" class="classic-input" @bind="dateTo" @bind:after="LoadAsync" disabled="@loading" /></label>
+            }
+            <input class="classic-input rdp-search" @bind="search" @bind:event="oninput" @onkeydown="SearchKeyAsync"
+                   placeholder="@I18n.T("Scan report or bill / Bill No / Name / Phone", "রিপোর্ট বা বিল স্ক্যান / বিল নং / নাম / ফোন")" aria-label="@I18n.T("Search bills", "বিল খুঁজুন")" />
+            <button type="button" class="btn btn-secondary tickets-btn" @onclick="LoadAsync" disabled="@loading">@I18n.T("Refresh")</button>
+        </div>
+    </div>
+
+    <section class="rdp-help">
+        <p><strong>@I18n.T("Copy from the lab:", "ল্যাব থেকে কপি এলে:")</strong> @I18n.T("scan the report's barcode (R…), it is received at the counter.", "রিপোর্টের barcode (R…) স্ক্যান করুন, কাউন্টারে গ্রহণ হবে।")</p>
+        <p><strong>@I18n.T("Patient with the bill:", "রোগী বিল নিয়ে এলে:")</strong> @I18n.T("scan the receipt's barcode (B…), then scan the report in hand (R…) or press Delivered.", "রিসিটের barcode (B…) স্ক্যান করুন, তারপর হাতের রিপোর্টের barcode (R…) স্ক্যান করুন বা Delivered চাপুন।")</p>
+    </section>
+
+    <div class="worklist-card">
+        <nav class="rdp-tabs" aria-label="@I18n.T("Report delivery lists", "রিপোর্ট ডেলিভারির তালিকা")">
+            @foreach (var (list, label) in Tabs)
+            {
+                <button type="button" class="rdp-tab @(tab == list ? "active" : "")" aria-pressed="@(tab == list ? "true" : "false")"
+                        disabled="@loading" @onclick="() => SetTabAsync(list)">@label</button>
+            }
+        </nav>
+        <div class="worklist-table-scroll data-table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th style="width: 120px;">@I18n.T("Bill No")</th>
+                        <th style="min-width: 170px;">@I18n.T("Patient Details")</th>
+                        <th>@I18n.T("Reports", "রিপোর্ট")</th>
+                        @if (tab != ReportDeliveryList.NotFromLab)
+                        {
+                            <th style="width: 220px;">@(tab == ReportDeliveryList.AtCounter ? I18n.T("Received at counter", "কাউন্টারে গ্রহণ") : I18n.T("Delivered", "ডেলিভারি"))</th>
+                        }
+                        <th style="width: 90px;"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (loading && rows.Count == 0)
+                    {
+                        <tr><td colspan="5" class="rdp-empty">@I18n.T("Loading…", "লোড হচ্ছে…")</td></tr>
+                    }
+                    else if (rows.Count == 0)
+                    {
+                        <tr><td colspan="5" class="rdp-empty">@I18n.T("Nothing here.", "কিছু নেই।")</td></tr>
+                    }
+                    @foreach (var row in rows)
+                    {
+                        <tr @key="row.BillID">
+                            <td><strong>B@(row.BillID.ToString("D8"))</strong></td>
+                            <td>
+                                <div>@row.PatientName</div>
+                                <small class="rdp-muted">@string.Join(" · ", new[] { row.PatientID, row.Contact }.Where(x => !string.IsNullOrWhiteSpace(x)))</small>
+                            </td>
+                            <td>@string.Join(", ", row.Tests)</td>
+                            @if (tab != ReportDeliveryList.NotFromLab)
+                            {
+                                <td>
+                                    <div>@row.At?.ToString("dd MMM, hh:mm tt")</div>
+                                    @if (!string.IsNullOrWhiteSpace(row.By)) { <small class="rdp-muted">@row.By</small> }
+                                </td>
+                            }
+                            <td><button type="button" class="btn btn-light btn-sm" @onclick="() => Open(row.BillID)">@I18n.T("Open", "খুলুন")</button></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (rows.Count >= ReportDeliveryService.ListLimit)
+        {
+            <p class="rdp-muted rdp-limit">@I18n.T($"Showing the latest {ReportDeliveryService.ListLimit} bills. Narrow the dates or search.", $"সর্বশেষ {ReportDeliveryService.ListLimit}টি বিল দেখানো হচ্ছে। তারিখ ছোট করুন বা খুঁজুন।")</p>
+        }
+    </div>
+</div>
+
+<ReportDeliveryDialog @ref="dialog" BillId="openBillId" OpenedAt="openedAt" OnClose="() => openBillId = null" OnChanged="LoadAsync"
+                      CanOpenBilling="canOpenBilling" IsAdmin="isAdmin" />
+<ScanPopup @ref="scanPopup" />
+
+@code {
+    private (ReportDeliveryList, string)[] Tabs =>
+    [
+        (ReportDeliveryList.AtCounter, I18n.T("At counter", "কাউন্টারে আছে")),
+        (ReportDeliveryList.NotFromLab, I18n.T("Not from lab", "ল্যাব থেকে আসেনি")),
+        (ReportDeliveryList.Delivered, I18n.T("Delivered", "ডেলিভারি হয়েছে"))
+    ];
+
+    private ReportDeliveryList tab = ReportDeliveryList.AtCounter;
+    private IReadOnlyList<ReportDeliveryRow> rows = [];
+    private DateTime dateFrom = DateTime.Today.AddDays(-2), dateTo = DateTime.Today;
+    private string search = "";
+    private bool loading, canOpenBilling, isAdmin;
+    private int userId;
+    private long? openBillId;
+    private long openedAt;
+    private ScanPopup? scanPopup;
+    private ReportDeliveryDialog? dialog;
+    private readonly SemaphoreSlim oneAtATime = new(1, 1);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out userId);
+        isAdmin = user.IsInRole(RoleNames.Administrator);
+        canOpenBilling = RolePermissions.CanView(user, "/diagnostic/billing", ModuleAccess.DiagnosticBilling);
+        Scans.BillHandler = BillScannedAsync;
+        Scans.ReportHandler = ReportScannedAsync;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        try { rows = await Delivery.ListAsync(tab, dateFrom, dateTo, search); }
+        finally { loading = false; }
+    }
+
+    private async Task SetTabAsync(ReportDeliveryList list)
+    {
+        tab = list;
+        await LoadAsync();
+    }
+
+    private void Open(long billId)
+    {
+        openBillId = billId;
+        openedAt = DateTime.UtcNow.Ticks;
+    }
+
+    // A bill barcode typed or scanned into the search box: the same as a scan anywhere on the page.
+    private async Task SearchKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key != "Enter") return;
+        var term = search.Trim();
+        if (term.Length > 1 && term[0] is 'B' or 'b' or 'R' or 'r' && long.TryParse(term[1..], out var billId) && billId > 0)
+        {
+            search = "";
+            await (term[0] is 'R' or 'r' ? ReportScannedAsync(billId) : BillScannedAsync(billId));
+            return;
+        }
+        await LoadAsync();
+    }
+
+    // A patient's bill (receipt barcode) scanned while this page is open: the delivery popup.
+    private Task BillScannedAsync(long billId)
+    {
+        Open(billId);
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    // A printed report scanned while this page is open: its copy is received at the counter. With a patient's
+    // delivery popup open, it confirms that delivery instead (this bill's report only); a repeat changes nothing.
+    private async Task ReportScannedAsync(long billId)
+    {
+        await oneAtATime.WaitAsync();
+        try
+        {
+            if (openBillId is not null && dialog is not null)
+            {
+                var answer = await dialog.ConfirmByReportScanAsync(billId);
+                await BeepAsync(answer == "ok" ? "received" : "error");
+                await LoadAsync();
+                StateHasChanged();
+                return;
+            }
+            try
+            {
+                var (kind, title, detail) = ReportCounterScan.Describe(await Delivery.ReceiveAtCounterAsync(billId, userId), billId, I18n);
+                scanPopup?.Show(kind, title, detail);
+                await BeepAsync(kind == "ok" ? "received" : "error");
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                scanPopup?.Show("error", I18n.T("Not received", "গ্রহণ হয়নি"), $"B{billId:D8} · {ex.Message}");
+                await BeepAsync("error");
+            }
+            await LoadAsync();
+            StateHasChanged();
+        }
+        finally { oneAtATime.Release(); }
+    }
+
+    private async Task BeepAsync(string kind)
+    {
+        try { await JS.InvokeVoidAsync("hpmLabScanner.playBeep", kind); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    public void Dispose()
+    {
+        if (Scans.BillHandler == BillScannedAsync) Scans.BillHandler = null;
+        if (Scans.ReportHandler == ReportScannedAsync) Scans.ReportHandler = null;
+    }
+}

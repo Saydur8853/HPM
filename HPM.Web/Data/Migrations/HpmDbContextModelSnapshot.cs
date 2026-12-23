@@ -8434,6 +8434,50 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Discount_Card", (string)null);
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.ReportDelivery", b =>
+                {
+                    b.Property<long>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("ID"));
+
+                    b.Property<DateTime?>("AtCounterAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("At_Counter_At");
+
+                    b.Property<int?>("AtCounterBy")
+                        .HasColumnType("int")
+                        .HasColumnName("At_Counter_By");
+
+                    b.Property<DateTime?>("DeliveredAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("Delivered_At");
+
+                    b.Property<int?>("DeliveredBy")
+                        .HasColumnType("int")
+                        .HasColumnName("Delivered_By");
+
+                    b.Property<long>("MemoID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("Memo_ID");
+
+                    b.Property<int>("ServiceID")
+                        .HasColumnType("int")
+                        .HasColumnName("Service_ID");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("AtCounterAt");
+
+                    b.HasIndex("DeliveredAt");
+
+                    b.HasIndex("MemoID", "ServiceID")
+                        .IsUnique();
+
+                    b.ToTable("Report_Delivery", (string)null);
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardRate", b =>
                 {
                     b.Property<int>("ID")

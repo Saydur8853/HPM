@@ -18,6 +18,8 @@ public static class ModuleAccess
     public static readonly string[] IpdBilling = [RoleNames.Administrator, RoleNames.Cashier, RoleNames.IPDOperator];
     public static readonly string[] IpdMedicalDischarge = [RoleNames.Administrator, RoleNames.Doctor];
     public static readonly string[] DiagnosticBilling = [RoleNames.Administrator, RoleNames.Cashier, RoleNames.Reception];
+    /// <summary>Report Delivery counter: printed copies from the lab, handed to patients.</summary>
+    public static readonly string[] ReportDelivery = [RoleNames.Administrator, RoleNames.Reception, RoleNames.Cashier];
     public static readonly string[] DiagnosticWorklist = [RoleNames.Administrator, RoleNames.LabTechnician, RoleNames.Biochemist];
     /// <summary>Sample Collection: the Sample Collector takes the samples, not the lab.</summary>
     public static readonly string[] SampleCollection = [RoleNames.Administrator, RoleNames.SampleCollector];

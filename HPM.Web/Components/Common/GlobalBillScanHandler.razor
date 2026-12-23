@@ -3,9 +3,14 @@
    - paid, some published → asks whether to print only those;
    - paid, nothing published → "Not published yet" (lab staff go to result entry instead);
    - money due → the bill opens in Diagnostic Billing as before (lab staff go to result entry, with a due warning);
-   - scanned on Sample Collection (or by a Sample Collector anywhere) → that bill's tube popup opens there.
+   - scanned on Sample Collection (or by a Sample Collector anywhere) → that bill's tube popup opens there;
+   - scanned on Report Delivery → that page handles it (copy came from the lab, or the delivery popup);
+   - scanned by Reception, bill paid → the delivery popup (where each report's copy is, Delivered button).
+   A printed report's barcode (R…) at the counter (Report Delivery page, or Reception / Cashier anywhere) takes the
+   copy in at the counter; for anyone else it does what the bill barcode does.
    The decision is BillScanRules.Decide. *@
 @implements IAsyncDisposable
+@using System.Security.Claims
 @using HPM.Web.Components.Pages
 @inject IJSRuntime JS
 @inject BillScanService BillScan
@@ -14,6 +19,8 @@
 @inject NavigationManager Nav
 @inject ILogger<GlobalBillScanHandler> Logger
 @inject ReportPrintRequests PrintRequests
+@inject ReportDeliveryService Delivery
+@inject ReportDeliveryScans DeliveryScans
 
 @if (popup is not null)
 {
@@ -69,6 +76,10 @@
         </section>
     </div>
 }
+
+<ScanPopup @ref="scanPopup" />
+<ReportDeliveryDialog @ref="deliveryDialog" BillId="deliveryBillId" OpenedAt="deliveryOpenedAt" OnClose="() => deliveryBillId = null"
+                      ShowPrint="deliveryPrintable" OnPrint="PrintFromDeliveryAsync" CanOpenBilling="roles.Billing" IsAdmin="roles.Admin" />
 
 @if (print is not null)
 {
@@ -134,7 +145,13 @@
     private LabDepartmentReports? report;
     private const string CollectionPath = "/diagnostic/sample-collection";
     private BillScanRoles roles = new(false, false, false, false);
-    private bool canCollect, collectorOnly;
+    private bool canCollect, collectorOnly, deliveryDesk, counterDesk, deliveryPrintable;
+    private int userId;
+    private ScanPopup? scanPopup;
+    private ReportDeliveryDialog? deliveryDialog;
+    private const string DeliveryPath = "/diagnostic/report-delivery";
+    private long? deliveryBillId;
+    private long deliveryOpenedAt;
     private Popup? popup;
     private PrintJob? print;
     private bool registered, focusDialog, usePad = true;
@@ -191,6 +208,10 @@
             CanPrint: admin || In(RoleNames.LabTechnician, RoleNames.Biochemist, RoleNames.Doctor, RoleNames.Cashier, RoleNames.Reception));
         canCollect = RolePermissions.CanView(user, CollectionPath, ModuleAccess.SampleCollection);
         collectorOnly = In(RoleNames.SampleCollector) && !In(RoleNames.All.Where(x => x != RoleNames.SampleCollector).ToArray());
+        // Reception hands reports over at the delivery counter; lab staff keep the print and result-entry behaviour.
+        deliveryDesk = In(RoleNames.Reception) && !roles.Lab;
+        counterDesk = !roles.Lab && RolePermissions.CanView(user, DeliveryPath, ModuleAccess.ReportDelivery);
+        int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out userId);
         selfRef = DotNetObjectReference.Create(this);
         try
         {
@@ -201,6 +222,42 @@
         catch (JSException ex) { Logger.LogDebug(ex, "This browser has an older app.js without the bill scan handler."); }
     }
 
+    // A printed report's barcode (R + bill number). "billing" and "handled" as for a bill barcode.
+    [JSInvokable]
+    public async Task<string> HandleReportScanAsync(long billId)
+    {
+        if (billId <= 0) return "billing";
+        var onPage = new Uri(Nav.Uri).AbsolutePath.TrimEnd('/').Equals(DeliveryPath, StringComparison.OrdinalIgnoreCase);
+        if (onPage && DeliveryScans.ReportHandler is { } page)
+        {
+            await page(billId);
+            return "handled";
+        }
+        // The delivery popup is open (the patient's bill was scanned): the report in hand confirms the delivery.
+        if (deliveryBillId is not null && deliveryDialog is not null)
+        {
+            var answer = await deliveryDialog.ConfirmByReportScanAsync(billId);
+            await BeepAsync(answer == "ok" ? "received" : "error");
+            return "handled";
+        }
+        if (!counterDesk) return await HandleBillScanAsync(billId);
+        await oneAtATime.WaitAsync();
+        try
+        {
+            var (kind, title, detail) = ReportCounterScan.Describe(await Delivery.ReceiveAtCounterAsync(billId, userId), billId, I18n);
+            scanPopup?.Show(kind, title, detail);
+            await BeepAsync(kind == "ok" ? "received" : "error");
+            return "handled";
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            scanPopup?.Show("error", I18n.T("Not received", "গ্রহণ হয়নি"), ex.Message);
+            await BeepAsync("error");
+            return "handled";
+        }
+        finally { oneAtATime.Release(); }
+    }
+
     // "billing": open the bill in Diagnostic Billing as before. "handled": done here.
     [JSInvokable]
     public async Task<string> HandleBillScanAsync(long billId)
@@ -209,7 +266,24 @@
         await oneAtATime.WaitAsync();
         try
         {
+            var path = new Uri(Nav.Uri).AbsolutePath.TrimEnd('/');
+            if (path.Equals(DeliveryPath, StringComparison.OrdinalIgnoreCase) && DeliveryScans.BillHandler is { } deliveryPage)
+            {
+                await deliveryPage(billId);
+                return "handled";
+            }
             var info = await BillScan.LoadAsync(billId);
+            if (deliveryDesk && await Delivery.LoadAsync(billId) is { Paid: true, Reports.Count: > 0 })
+            {
+                print = null;
+                popup = null;
+                deliveryPrintable = roles.CanPrint && info?.Ready.Count > 0;
+                deliveryBillId = billId;
+                deliveryOpenedAt = DateTime.UtcNow.Ticks;
+                await BeepAsync("opened");
+                StateHasChanged();
+                return "handled";
+            }
             // The tube popup belongs to Sample Collection: a scan there, or by a Sample Collector (their only page).
             var onCollectionPage = new Uri(Nav.Uri).AbsolutePath.TrimEnd('/').Equals(CollectionPath, StringComparison.OrdinalIgnoreCase);
             var step = BillScanRules.Decide(info, roles with { Collect = canCollect && (onCollectionPage || collectorOnly) });
@@ -270,6 +344,15 @@
             return "billing";
         }
         finally { oneAtATime.Release(); }
+    }
+
+    // Print from the delivery popup: the bill's published lab reports, as a scan would print them.
+    private async Task PrintFromDeliveryAsync()
+    {
+        if (deliveryBillId is not { } id) return;
+        deliveryBillId = null;
+        var info = await BillScan.LoadAsync(id);
+        if (info is { Ready.Count: > 0 }) await StartPrintAsync(info, info.Ready.Select(x => x.ServiceID).ToArray());
     }
 
     private void Show(long billId, BillScanStep step, string tone, string title, string? message, BillScanInfo? info)

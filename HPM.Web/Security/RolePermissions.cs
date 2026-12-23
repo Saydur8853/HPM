@@ -53,6 +53,7 @@ public static class PagePermissionCatalog
         ["IpdDischargeBilling"] = "Final Billing & Discharge",
         ["DiagnosticBilling"] = "Investigation Billing",
         ["DiagnosticCashMemoReturns"] = "Cash Memo Return & Refund",
+        ["ReportDelivery"] = "Report Delivery",
         ["DiagnosticSampleCollection"] = "Sample Collection",
         ["DiagnosticWorklist"] = "Lab Worklist",
         ["DiagnosticResults"] = "Pathology, Imaging & Special Results",

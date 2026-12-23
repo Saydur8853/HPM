@@ -1,0 +1,292 @@
+@* A bill scanned at the delivery counter: where each report's printed copy is (in progress, not come from the lab,
+   at the counter, delivered), the money due, and the Delivered button for the copies handed to the patient.
+   Scanning the printed report's barcode (R…) while this is open does the same as Delivered, for this bill only. *@
+@using System.Security.Claims
+@inject ReportDeliveryService Delivery
+@inject AuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+@if (BillId is > 0)
+{
+    <div class="rdd-backdrop" @onclick="CloseAsync">
+        <section class="rdd-dialog rdd-@Tone" role="dialog" aria-modal="true" aria-labelledby="rdd-title" tabindex="-1"
+                 @ref="dialogRef" @onclick:stopPropagation="true" @onkeydown="OnKeyAsync">
+            <header class="rdd-head">
+                <span class="rdd-icon" aria-hidden="true">@(Tone switch { "ok" => "✓", "warn" => "!", "error" => "✕", _ => "i" })</span>
+                <div class="rdd-head-text">
+                    <h2 id="rdd-title">@Headline</h2>
+                    <p>
+                        <span class="rdd-bill">B@(BillId.Value.ToString("D8"))</span>
+                        @if (info is not null)
+                        {
+                            <span>@info.PatientName</span>
+                            @if (!string.IsNullOrWhiteSpace(info.PatientID)) { <span>PID: @info.PatientID</span> }
+                            @if (!string.IsNullOrWhiteSpace(info.Contact)) { <span>@info.Contact</span> }
+                        }
+                    </p>
+                </div>
+                <button type="button" class="rdd-x" aria-label="@I18n.T("Close")" title="@I18n.T("Close")" @onclick="CloseAsync">✕</button>
+            </header>
+
+            <div class="rdd-body">
+                @if (loading)
+                {
+                    <p class="rdd-muted">@I18n.T("Loading…", "লোড হচ্ছে…")</p>
+                }
+                else if (info is null)
+                {
+                    <p class="rdd-muted">@I18n.T("Check the barcode and scan again.", "বারকোড দেখে আবার স্ক্যান করুন।")</p>
+                }
+                else
+                {
+                    @if (!info.Paid)
+                    {
+                        <p class="rdd-due">@I18n.T($"Payment due: {I18n.FormatCurrency(info.Due)}. Collect it before delivering the reports.",
+                                                    $"টাকা বাকি: {I18n.FormatCurrency(info.Due)}। পরিশোধের পর রিপোর্ট দিন।")</p>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(message))
+                    {
+                        <p class="rdd-message @(messageIsError ? "rdd-message-error" : "")" role="status">@message</p>
+                    }
+                    <ul class="rdd-list">
+                        @foreach (var r in info.Reports)
+                        {
+                            <li class="rdd-row rdd-state-@r.State.ToString().ToLowerInvariant()" @key="r.ServiceID">
+                                @if (r.State == ReportCopyState.AtCounter)
+                                {
+                                    <input type="checkbox" class="rdd-check" checked="@selected.Contains(r.ServiceID)" disabled="@(busy || !info.Paid)"
+                                           aria-label="@r.Name" @onchange="e => Toggle(r.ServiceID, e.Value is true)" />
+                                }
+                                else
+                                {
+                                    <span class="rdd-check-space" aria-hidden="true"></span>
+                                }
+                                <div class="rdd-row-text">
+                                    <strong>@r.Name</strong>
+                                    <small>@StateText(r)</small>
+                                </div>
+                                <span class="rdd-chip">@StateLabel(r.State)</span>
+                                @if (r.State == ReportCopyState.NotFromLab)
+                                {
+                                    <button type="button" class="btn btn-light btn-sm" disabled="@busy" @onclick="() => ReceiveAsync(r.ServiceID)"
+                                            title="@I18n.T("The printed copy is here: take it in at the counter", "প্রিন্ট কপি এসেছে: কাউন্টারে গ্রহণ করুন")">
+                                        @I18n.T("Came to counter", "কাউন্টারে এসেছে")
+                                    </button>
+                                }
+                                @if (r.State == ReportCopyState.Delivered && IsAdmin)
+                                {
+                                    <button type="button" class="btn btn-light btn-sm" disabled="@busy" @onclick="() => UndoAsync(r.ServiceID)"
+                                            title="@I18n.T("Delivered by mistake: put it back at the counter", "ভুলে ডেলিভারি হয়েছে: কাউন্টারে ফেরত")">
+                                        @I18n.T("Undo", "ফেরত")
+                                    </button>
+                                }
+                            </li>
+                        }
+                    </ul>
+                }
+            </div>
+
+            <footer class="rdd-actions">
+                @if (info is not null && !info.Paid && CanOpenBilling)
+                {
+                    <button type="button" class="btn btn-secondary" @onclick="OpenBilling">@I18n.T("Open billing", "বিলিং খুলুন")</button>
+                }
+                @if (info is not null && ShowPrint && info.Reports.Any(x => x.State != ReportCopyState.InProgress))
+                {
+                    <button type="button" class="btn btn-secondary" disabled="@busy" @onclick="PrintAsync">@I18n.T("Print", "প্রিন্ট")</button>
+                }
+                @if (info is not null && info.Count(ReportCopyState.AtCounter) > 0)
+                {
+                    <button type="button" class="btn btn-primary" data-bsh-primary disabled="@(busy || !info.Paid || selected.Count == 0)" @onclick="DeliverAsync">
+                        @I18n.T($"Delivered ({selected.Count})", $"ডেলিভারি দেওয়া হয়েছে ({selected.Count})")
+                    </button>
+                }
+                <button type="button" class="btn btn-light" data-bsh-primary="@(info is null || info.Count(ReportCopyState.AtCounter) == 0)" @onclick="CloseAsync">
+                    @I18n.T("Close", "বন্ধ")
+                </button>
+            </footer>
+        </section>
+    </div>
+}
+
+@code {
+    [Parameter] public long? BillId { get; set; }
+    // Changes each time the same bill is scanned again, so it loads afresh.
+    [Parameter] public long OpenedAt { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+    [Parameter] public bool ShowPrint { get; set; }
+    [Parameter] public EventCallback OnPrint { get; set; }
+    [Parameter] public bool CanOpenBilling { get; set; }
+    [Parameter] public bool IsAdmin { get; set; }
+
+    private ElementReference dialogRef;
+    private ReportDeliveryInfo? info;
+    private readonly HashSet<int> selected = [];
+    private (long?, long) shown;
+    private bool loading, busy, focus, messageIsError;
+    private string? message;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (shown == (BillId, OpenedAt)) return;
+        shown = (BillId, OpenedAt);
+        info = null; message = null; selected.Clear();
+        if (BillId is not > 0) return;
+        loading = true; focus = true;
+        try { Show(await Delivery.LoadAsync(BillId.Value)); }
+        finally { loading = false; }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focus || loading || BillId is not > 0) return;
+        focus = false;
+        try { await JS.InvokeVoidAsync("hpmBillScan.focus", dialogRef); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    private void Show(ReportDeliveryInfo? loaded)
+    {
+        info = loaded;
+        selected.Clear();
+        if (info?.Paid == true)
+            foreach (var r in info.Reports.Where(x => x.State == ReportCopyState.AtCounter)) selected.Add(r.ServiceID);
+    }
+
+    // The line at the top: what the person at the counter tells the patient.
+    private string Headline => info is null
+        ? (loading ? I18n.T("Report delivery", "রিপোর্ট ডেলিভারি") : I18n.T("Bill not found", "বিল পাওয়া যায়নি"))
+        : info.Reports.Count == 0 ? I18n.T("No report on this bill", "এই বিলে কোনো রিপোর্ট নেই")
+        : !info.Paid ? I18n.T("Payment due", "টাকা বাকি")
+        : info.Count(ReportCopyState.AtCounter) > 0 ? I18n.T("Report is at the delivery counter", "রিপোর্ট ডেলিভারি কাউন্টারে আছে")
+        : info.Count(ReportCopyState.NotFromLab) > 0 ? I18n.T("Report has not come from the lab", "রিপোর্ট ল্যাব থেকে আসেনি")
+        : info.Count(ReportCopyState.InProgress) > 0 ? I18n.T("Report in progress", "রিপোর্ট তৈরি হচ্ছে")
+        : I18n.T("All reports delivered", "সব রিপোর্ট ডেলিভারি দেওয়া হয়েছে");
+
+    private string Tone => info is null ? (loading ? "info" : "error")
+        : !info.Paid ? "error"
+        : info.Count(ReportCopyState.AtCounter) > 0 ? "ok"
+        : info.Reports.Count > 0 && info.Reports.All(x => x.State == ReportCopyState.Delivered) ? "info"
+        : "warn";
+
+    private string StateLabel(ReportCopyState state) => state switch
+    {
+        ReportCopyState.Delivered => I18n.T("Delivered", "ডেলিভারি হয়েছে"),
+        ReportCopyState.AtCounter => I18n.T("At counter", "কাউন্টারে আছে"),
+        ReportCopyState.NotFromLab => I18n.T("Not from lab", "ল্যাব থেকে আসেনি"),
+        _ => I18n.T("In progress", "তৈরি হচ্ছে")
+    };
+
+    private string StateText(ReportCopy r) => r.State switch
+    {
+        ReportCopyState.Delivered => Line(When(r.DeliveredAt), r.DeliveredBy),
+        ReportCopyState.AtCounter => Line(I18n.T("Received", "গ্রহণ"), When(r.AtCounterAt), r.AtCounterBy),
+        ReportCopyState.NotFromLab => I18n.T("Published; the printed copy has not reached the counter.", "Publish হয়েছে; প্রিন্ট কপি কাউন্টারে আসেনি।"),
+        _ => I18n.T("Not published yet.", "এখনো Publish হয়নি।")
+    };
+
+    private static string? When(DateTime? at) => at?.ToString("dd MMM, hh:mm tt");
+    private static string Line(params string?[] parts) => string.Join(" · ", parts.Where(x => !string.IsNullOrWhiteSpace(x)));
+
+    private void Toggle(int serviceId, bool on)
+    {
+        if (on) selected.Add(serviceId); else selected.Remove(serviceId);
+    }
+
+    private async Task DeliverAsync()
+    {
+        if (info is null || selected.Count == 0) return;
+        var count = selected.Count;
+        await RunAsync(async user => Show(await Delivery.DeliverAsync(info.BillID, selected.ToList(), user)),
+            I18n.T($"Delivered: {count} report{(count == 1 ? "" : "s")}.", $"ডেলিভারি দেওয়া হয়েছে: {count}টি রিপোর্ট।"));
+    }
+
+    private Task ReceiveAsync(int serviceId) => info is null ? Task.CompletedTask
+        : RunAsync(async user => Show((await Delivery.ReceiveAtCounterAsync(info.BillID, user, serviceId)).Info),
+            I18n.T("Taken in at the counter.", "কাউন্টারে গ্রহণ করা হয়েছে।"));
+
+    private Task UndoAsync(int serviceId) => info is null ? Task.CompletedTask
+        : RunAsync(async _ => Show(await Delivery.UndoDeliveryAsync(info.BillID, serviceId)),
+            I18n.T("Back at the counter.", "কাউন্টারে ফেরত নেওয়া হয়েছে।"));
+
+    // The printed report scanned while this popup is open. This bill's report: its copies are delivered (taken in at
+    // the counter first if that scan was missed). Another bill's report: a warning, nothing changes. Scanned again
+    // after delivery: nothing changes. Answers "ok", "warn" or "error" for the beep.
+    public async Task<string> ConfirmByReportScanAsync(long reportBillId)
+    {
+        if (info is null || busy) return "error";
+        try
+        {
+            if (reportBillId != info.BillID)
+            {
+                message = I18n.T($"This report is for B{reportBillId:D8}, not this patient! Nothing was delivered.",
+                                 $"এই রিপোর্ট B{reportBillId:D8}-এর, এই রোগীর নয়! কিছু ডেলিভারি হয়নি।");
+                messageIsError = true;
+                return "error";
+            }
+            if (!info.Paid)
+            {
+                message = I18n.T("Payment is due on this bill. Collect it before delivering the reports.", "টাকা বাকি। পরিশোধের পর রিপোর্ট দিন।");
+                messageIsError = true;
+                return "error";
+            }
+            if (info.Count(ReportCopyState.AtCounter) == 0 && info.Count(ReportCopyState.NotFromLab) == 0)
+            {
+                var allDelivered = info.Reports.Count > 0 && info.Reports.All(x => x.State == ReportCopyState.Delivered);
+                message = allDelivered
+                    ? I18n.T("Already delivered. Nothing changed.", "আগেই ডেলিভারি দেওয়া হয়েছে। কিছু বদলায়নি।")
+                    : I18n.T("No report of this bill is ready to deliver.", "এই বিলের কোনো রিপোর্ট ডেলিভারির জন্য প্রস্তুত নয়।");
+                messageIsError = !allDelivered;
+                return allDelivered ? "warn" : "error";
+            }
+            var bill = info.BillID;
+            await RunAsync(async user =>
+            {
+                if (info!.Count(ReportCopyState.NotFromLab) > 0)
+                {
+                    // Keep any report the person unticked; the copies just taken in are delivered too.
+                    var atCounter = info.Reports.Where(x => x.State == ReportCopyState.AtCounter).Select(x => x.ServiceID).ToHashSet();
+                    var unticked = atCounter.Where(id => !selected.Contains(id)).ToHashSet();
+                    Show((await Delivery.ReceiveAtCounterAsync(bill, user)).Info);
+                    selected.RemoveWhere(unticked.Contains);
+                }
+                if (selected.Count == 0) throw new InvalidOperationException("Tick the reports to deliver.");
+                Show(await Delivery.DeliverAsync(bill, selected.ToList(), user));
+            }, I18n.T("Delivered (report scanned).", "ডেলিভারি দেওয়া হয়েছে (রিপোর্ট স্ক্যান)।"));
+            return messageIsError ? "error" : "ok";
+        }
+        finally { StateHasChanged(); }
+    }
+
+    private async Task RunAsync(Func<int, Task> action, string done)
+    {
+        busy = true; message = null;
+        try
+        {
+            var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            if (!int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var user))
+                throw new InvalidOperationException("Please sign in again.");
+            await action(user);
+            message = done; messageIsError = false;
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            message = ex.Message; messageIsError = true;
+        }
+        finally { busy = false; }
+    }
+
+    private void OpenBilling()
+    {
+        var id = BillId;
+        _ = OnClose.InvokeAsync();
+        Nav.NavigateTo($"/diagnostic/billing?bill={id}");
+    }
+
+    private Task PrintAsync() => OnPrint.InvokeAsync();
+    private Task OnKeyAsync(KeyboardEventArgs e) => e.Key is "Escape" ? CloseAsync() : Task.CompletedTask;
+    private Task CloseAsync() => OnClose.InvokeAsync();
+}

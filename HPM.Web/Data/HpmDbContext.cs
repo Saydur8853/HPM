@@ -118,6 +118,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<DiscountCard> DiscountCards => Set<DiscountCard>();
     public DbSet<DiscountCardUse> DiscountCardUses => Set<DiscountCardUse>();
     public DbSet<DiscountCardRate> DiscountCardRates => Set<DiscountCardRate>();
+    public DbSet<ReportDelivery> ReportDeliveries => Set<ReportDelivery>();
     public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
     public DbSet<LabGatewayIncomingResult> LabGatewayIncomingResults => Set<LabGatewayIncomingResult>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
@@ -207,6 +208,22 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         ConfigurePatientPortal(modelBuilder);
         ConfigureLicensing(modelBuilder);
         ConfigureDiscountCards(modelBuilder);
+        ConfigureReportDelivery(modelBuilder);
+    }
+
+    private static void ConfigureReportDelivery(ModelBuilder b)
+    {
+        var d = b.Entity<ReportDelivery>();
+        d.ToTable("Report_Delivery"); d.HasKey(x => x.ID);
+        d.Property(x => x.MemoID).HasColumnName("Memo_ID");
+        d.Property(x => x.ServiceID).HasColumnName("Service_ID");
+        d.Property(x => x.AtCounterAt).HasColumnName("At_Counter_At");
+        d.Property(x => x.AtCounterBy).HasColumnName("At_Counter_By");
+        d.Property(x => x.DeliveredAt).HasColumnName("Delivered_At");
+        d.Property(x => x.DeliveredBy).HasColumnName("Delivered_By");
+        d.HasIndex(x => new { x.MemoID, x.ServiceID }).IsUnique();
+        d.HasIndex(x => x.AtCounterAt);
+        d.HasIndex(x => x.DeliveredAt);
     }
 
     private static void ConfigureDiscountCards(ModelBuilder b)
