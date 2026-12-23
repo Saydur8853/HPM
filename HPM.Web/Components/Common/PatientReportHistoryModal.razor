@@ -1,0 +1,234 @@
+@* Report history from the results pages: find a patient (ID, phone or name), then every report of theirs, newest
+   first, by date. A published pathology report opens here to view or print; any report opens in its results page. *@
+@using HPM.Web.Components.Pages
+@inject PatientDocumentService Documents
+@inject PatientReportHistoryService History
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<div class="prh-backdrop" @onclick="CloseAsync">
+    <section class="prh-modal" role="dialog" aria-modal="true" aria-labelledby="prh-title" tabindex="-1"
+             @onclick:stopPropagation="true" @onkeydown="OnKeyAsync">
+        <header class="prh-head">
+            <div class="prh-title">
+                <h2 id="prh-title">@I18n.T("Patient report history", "রোগীর রিপোর্ট হিস্ট্রি")</h2>
+                @if (patient is not null)
+                {
+                    <p>
+                        <strong>@patient.Name</strong>
+                        <span>@patient.PatientID</span>
+                        @if (!string.IsNullOrWhiteSpace(patient.Sex)) { <span>@patient.Sex</span> }
+                        @if (!string.IsNullOrWhiteSpace(patient.Contact)) { <span>@patient.Contact</span> }
+                    </p>
+                }
+                else
+                {
+                    <p>@I18n.T("Search by patient ID, phone or name.", "রোগীর ID, ফোন বা নাম দিয়ে খুঁজুন।")</p>
+                }
+            </div>
+            @if (patient is not null)
+            {
+                <button type="button" class="btn btn-light btn-sm" @onclick="ChangePatient">@I18n.T("Another patient", "অন্য রোগী")</button>
+            }
+            <button type="button" class="prh-x" aria-label="@I18n.T("Close")" title="@I18n.T("Close")" @onclick="CloseAsync">✕</button>
+        </header>
+
+        <div class="prh-body">
+            @if (patient is null)
+            {
+                <form class="prh-search" @onsubmit="SearchAsync" @onsubmit:preventDefault>
+                    <input class="classic-input" @ref="searchBox" @bind="query" @bind:event="oninput" disabled="@busy"
+                           placeholder="@I18n.T("Patient ID, phone or name", "রোগীর ID, ফোন বা নাম")" aria-label="@I18n.T("Patient ID, phone or name", "রোগীর ID, ফোন বা নাম")" />
+                    <button type="submit" class="btn btn-primary" disabled="@busy">@I18n.T("Search")</button>
+                </form>
+                @if (!string.IsNullOrWhiteSpace(message)) { <p class="prh-muted" role="status">@message</p> }
+                @if (matches.Count > 0)
+                {
+                    <ul class="prh-patients">
+                        @foreach (var p in matches.Take(20))
+                        {
+                            <li @key="p.PatientID">
+                                <button type="button" @onclick="() => SelectAsync(p)">
+                                    <strong>@p.Name</strong>
+                                    <span>@p.PatientID</span>
+                                    <span>@p.Sex</span>
+                                    <span>@p.Contact</span>
+                                </button>
+                            </li>
+                        }
+                    </ul>
+                    @if (matches.Count > 20) { <p class="prh-muted">@I18n.T("More than 20 patients match. Type more to narrow the search.", "২০ জনের বেশি মিলেছে। আরও লিখে খুঁজুন।")</p> }
+                }
+            }
+            else if (busy)
+            {
+                <p class="prh-muted">@I18n.T("Loading…", "লোড হচ্ছে…")</p>
+            }
+            else if (timeline.Count == 0)
+            {
+                <p class="prh-muted">@I18n.T("No report found for this patient.", "এই রোগীর কোনো রিপোর্ট পাওয়া যায়নি।")</p>
+            }
+            else
+            {
+                <nav class="prh-kinds" aria-label="@I18n.T("Report kind", "রিপোর্টের ধরন")">
+                    @foreach (var k in Kinds)
+                    {
+                        <button type="button" class="prh-kind @(kind == k ? "active" : "")" aria-pressed="@(kind == k ? "true" : "false")" @onclick="() => kind = k">
+                            @KindLabel(k) <b>@(k == All ? timeline.Count : timeline.Count(x => x.Kind == k))</b>
+                        </button>
+                    }
+                </nav>
+                <ol class="prh-timeline">
+                    @foreach (var day in timeline.Where(x => kind == All || x.Kind == kind).GroupBy(x => x.When.Date))
+                    {
+                        <li class="prh-day" @key="day.Key">
+                            <h3>@day.Key.ToString("dd MMM yyyy")</h3>
+                            @foreach (var r in day)
+                            {
+                                <div class="prh-entry prh-kind-@r.Kind.ToLowerInvariant()" @key="(r.BillID, r.Kind)">
+                                    <div class="prh-entry-text">
+                                        <div class="prh-entry-top">
+                                            <span class="prh-chip">@KindLabel(r.Kind)</span>
+                                            <strong>B@(r.BillID.ToString("D8"))</strong>
+                                            <small>@(r.ReportedAt?.ToString("hh:mm tt") ?? I18n.T("Not reported", "রিপোর্ট হয়নি"))</small>
+                                        </div>
+                                        <div class="prh-tests">
+                                            @foreach (var t in r.Tests)
+                                            {
+                                                <span class="prh-test @(t.Published ? "" : "prh-test-pending")" title="@(t.Published ? I18n.T("Published", "Publish হয়েছে") : I18n.T("Not published", "Publish হয়নি"))">@t.Name</span>
+                                            }
+                                        </div>
+                                    </div>
+                                    <div class="prh-entry-actions">
+                                        @if (r.Kind == DiagnosticTestRouting.Pathology)
+                                        {
+                                            <button type="button" class="btn btn-primary btn-sm" disabled="@(!r.AnyPublished)" @onclick="() => Preview(r)"
+                                                    title="@(r.AnyPublished ? "" : I18n.T("Not published yet", "এখনো Publish হয়নি"))">@I18n.T("View report", "রিপোর্ট দেখুন")</button>
+                                        }
+                                        <button type="button" class="btn btn-light btn-sm" @onclick="() => OpenResults(r)">@I18n.T("Open results", "রেজাল্ট খুলুন")</button>
+                                    </div>
+                                </div>
+                            }
+                        </li>
+                    }
+                </ol>
+            }
+        </div>
+    </section>
+</div>
+
+@if (preview is not null)
+{
+    <div class="prh-preview-backdrop" @onclick="() => preview = null">
+        <section class="prh-preview" role="dialog" aria-modal="true" aria-label="@I18n.T("Report", "রিপোর্ট")" @onclick:stopPropagation="true">
+            <header class="prh-preview-head">
+                <strong>B@(preview.BillID.ToString("D8")) · @string.Join(", ", preview.Tests.Where(x => x.Published).Select(x => x.Name))</strong>
+                <div class="prh-preview-actions">
+                    <button type="button" class="btn btn-primary btn-sm" @onclick="PrintAsync">@I18n.T("Print")</button>
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="() => preview = null">@I18n.T("Close")</button>
+                </div>
+            </header>
+            <div class="prh-preview-body">
+                <LabDepartmentReports @key="previewKey" @ref="report"
+                                      PreviewBillId="preview.BillID"
+                                      PreviewServiceIds="preview.Tests.Where(x => x.Published).Select(x => x.ServiceID).ToArray()"
+                                      Embedded="true" FinalPreview="true" />
+            </div>
+        </section>
+    </div>
+}
+
+@code {
+    private const string All = "All";
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private ElementReference searchBox;
+    private string query = "";
+    private string? message;
+    private bool busy, focusSearch = true;
+    private List<Registration> matches = [];
+    private Registration? patient;
+    private IReadOnlyList<ReportHistoryEntry> timeline = [];
+    private string kind = All;
+    private ReportHistoryEntry? preview;
+    private string previewKey = "";
+    private LabDepartmentReports? report;
+
+    private IEnumerable<string> Kinds => new[] { All }.Concat(
+        new[] { DiagnosticTestRouting.Pathology, DiagnosticTestRouting.Imaging, DiagnosticTestRouting.Procedure }.Where(k => timeline.Any(x => x.Kind == k)));
+
+    private string KindLabel(string k) => k switch
+    {
+        All => I18n.T("All", "সব"),
+        DiagnosticTestRouting.Pathology => I18n.T("Pathology", "প্যাথলজি"),
+        DiagnosticTestRouting.Imaging => I18n.T("Imaging", "ইমেজিং"),
+        DiagnosticTestRouting.Procedure => I18n.T("Special", "স্পেশাল"),
+        _ => k
+    };
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focusSearch || patient is not null) return;
+        focusSearch = false;
+        try { await searchBox.FocusAsync(); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException) { }
+    }
+
+    private async Task SearchAsync()
+    {
+        message = null;
+        matches = [];
+        if (query.Trim().Length < 2) { message = I18n.T("Type at least 2 letters or digits.", "অন্তত ২টি অক্ষর বা সংখ্যা লিখুন।"); return; }
+        busy = true;
+        try { matches = await Documents.SearchAsync(query); }
+        finally { busy = false; }
+        if (matches.Count == 0) message = I18n.T("No patient found.", "কোনো রোগী পাওয়া যায়নি।");
+        else if (matches.Count == 1) await SelectAsync(matches[0]);
+    }
+
+    private async Task SelectAsync(Registration p)
+    {
+        patient = p;
+        kind = All;
+        busy = true;
+        try { timeline = await History.TimelineAsync(p.PatientID); }
+        finally { busy = false; }
+    }
+
+    private void ChangePatient()
+    {
+        patient = null;
+        timeline = [];
+        focusSearch = true;
+    }
+
+    private void Preview(ReportHistoryEntry entry)
+    {
+        preview = entry;
+        previewKey = $"{entry.BillID}:{DateTime.UtcNow.Ticks}";
+    }
+
+    private Task PrintAsync() => report?.PrintFinalAsync() ?? Task.CompletedTask;
+
+    // The report's own results page: pathology, imaging or special investigations.
+    private void OpenResults(ReportHistoryEntry entry)
+    {
+        var page = entry.Kind switch
+        {
+            DiagnosticTestRouting.Imaging => "imaging-results",
+            DiagnosticTestRouting.Procedure => "special-results",
+            _ => "pathology-results"
+        };
+        _ = OnClose.InvokeAsync();
+        Nav.NavigateTo($"/diagnostic/{page}?memoId={entry.BillID}&at={DateTime.UtcNow.Ticks}");
+    }
+
+    private Task OnKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key != "Escape") return Task.CompletedTask;
+        if (preview is not null) { preview = null; return Task.CompletedTask; }
+        return CloseAsync();
+    }
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+}
