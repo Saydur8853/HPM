@@ -368,6 +368,52 @@ public sealed class LabSpecimenWorkflowTests
     }
 
     [Fact]
+    public async Task Report_opening_imports_every_parameter_of_a_chemistry_run_stamped_per_test()
+    {
+        var f = await SeedAsync(); var specimens = new LabSpecimenService(f);
+        await using (var seed = f.CreateDbContext())
+        {
+            seed.LabTestParameters.AddRange(new LabTestParameter { ID = 3, ServiceID = 41, ParameterName = "Triglycerides", Unit = "mg/dL" },
+                new LabTestParameter { ID = 4, ServiceID = 41, ParameterName = "HDL", Unit = "mg/dL" });
+            seed.LabGatewayMappings.AddRange(new LabGatewayMapping { GatewayID = Gateway, DeviceID = "BS240", TestCode = "TG", ParameterID = 3, ServiceID = 41, ExpectedUnit = "mg/dL" },
+                new LabGatewayMapping { GatewayID = Gateway, DeviceID = "BS240", TestCode = "HDL", ParameterID = 4, ServiceID = 41, ExpectedUnit = "mg/dL" });
+            await seed.SaveChangesAsync();
+        }
+        var tube = await specimens.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await specimens.TransitionAsync(tube, "Collect", 7);
+        await specimens.TransitionAsync(tube, "Receive", 8);
+        var barcode = await CodeAsync(f, tube);
+        var gateway = new LabGatewayService(f);
+        // BS-240 stamps each test with its own completion time.
+        await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "38", Unit = "U/L", SourceStatus = "F", CompletedAtRaw = "20261222160012" });
+        await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "TG", Value = "173", Unit = "mg/dL", SourceStatus = "F", CompletedAtRaw = "20261222160423" });
+        await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "HDL", Value = "60", Unit = "mg/dL", SourceStatus = "F", CompletedAtRaw = "20261222160517" });
+
+        await gateway.FillReportDraftAsync(5201, 41, 7);
+
+        await using var db = f.CreateDbContext();
+        var values = await db.LabTestResults.Where(x => x.MemoID == 5201 && x.ServiceID == 41).ToDictionaryAsync(x => x.ParameterName, x => x.ResultValue);
+        Assert.Equal("38", values["ALT"]);
+        Assert.Equal("173", values["Triglycerides"]);
+        Assert.Equal("60", values["HDL"]);
+        Assert.All(await db.LabGatewayIncomingResults.ToListAsync(), x => Assert.Equal("Imported", x.Status));
+    }
+
+    [Fact]
+    public void Machine_runs_split_on_a_repeated_test_code_or_a_long_gap()
+    {
+        var gw = Guid.NewGuid();
+        LabGatewayIncomingResult Row(long id, string code, string at) => new() { ID = id, GatewayID = gw, DeviceID = "BS240", SampleID = "1000000029", TestCode = code, CompletedAtRaw = at };
+        var tc = Row(1, "TC", "20261222160012"); var tg = Row(2, "TG", "20261222160423"); var hdl = Row(3, "HDL", "20261222160517");
+        var rerun = Row(4, "TG", "20261222161500"); var late = Row(5, "LDL", "20261222190000");
+        var key = LabGatewayService.MachineRunKeys([tc, tg, hdl, rerun, late]);
+        Assert.Equal(key(tc), key(tg));
+        Assert.Equal(key(tc), key(hdl));
+        Assert.NotEqual(key(tc), key(rerun));
+        Assert.NotEqual(key(rerun), key(late));
+    }
+
+    [Fact]
     public async Task Parent_with_imported_aliquot_values_cannot_be_rejected_and_parameter_rename_does_not_allow_overwrite()
     {
         var f = await SeedAsync(); var s = new LabSpecimenService(f);

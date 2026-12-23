@@ -71,6 +71,7 @@ public sealed partial class LabGatewayService
                 : inbox.Where(x => x.SampleID == legacy || EF.Constant(barcodes).Contains(x.SampleID))).ToListAsync(ct);
             var pending = rows.Where(x => x.Status is "Received" or "Needs attention").ToList();
             if (pending.Count == 0) return new MachineDraftOutcome([]);
+            var RunKey = MachineRunKeys(rows);
 
             var orderedQuantity = await db.EmergencyMemoItems.Where(x => x.MemoID == memo && x.TestID == service).SumAsync(x => x.Quantity, ct);
             if (orderedQuantity != 1)
@@ -321,6 +322,39 @@ public sealed partial class LabGatewayService
             return true;
         }, IsolationLevel.Serializable, ct);
 
-    private static (Guid GatewayID, string DeviceID, string SampleID, string CompletedAtRaw) RunKey(LabGatewayIncomingResult row) =>
-        (row.GatewayID, row.DeviceID, row.SampleID, row.CompletedAtRaw);
+    /// <summary>The longest gap between two results of one tube on one analyzer that still counts as the same run.</summary>
+    public static readonly TimeSpan MachineRunGap = TimeSpan.FromMinutes(60);
+
+    /// <summary>
+    /// Groups a tube's analyzer results into runs. A haematology analyzer (BC-760) stamps the whole run with one time,
+    /// but chemistry and immunoassay analyzers (BS-240, MAGLUMI) stamp each test with its own completion time, so a
+    /// lipid profile arrives as TC 16:00, TG 16:04, HDL 16:05, LDL 16:05. Results of one tube on one analyzer that finish
+    /// within <see cref="MachineRunGap"/> of the previous one belong to the same run; a test code that comes again
+    /// (a rerun) or a longer gap starts a new run. The key's last part is the time of the run's first result.
+    /// </summary>
+    public static Func<LabGatewayIncomingResult, (Guid GatewayID, string DeviceID, string SampleID, string CompletedAtRaw)> MachineRunKeys(
+        IEnumerable<LabGatewayIncomingResult> rows)
+    {
+        var runOf = new Dictionary<LabGatewayIncomingResult, string>(ReferenceEqualityComparer.Instance);
+        foreach (var tube in rows.GroupBy(x => (x.GatewayID, Device: x.DeviceID.ToUpperInvariant(), x.SampleID)))
+        {
+            string? start = null; DateTime last = default; var codes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in tube.Select(x => (Row: x, At: CompletedAt(x))).OrderBy(x => x.At).ThenBy(x => x.Row.ID))
+            {
+                if (start == null || row.At - last > MachineRunGap || !codes.Add(row.Row.TestCode.Trim()))
+                {
+                    start = row.Row.CompletedAtRaw;
+                    codes = new(StringComparer.OrdinalIgnoreCase) { row.Row.TestCode.Trim() };
+                }
+                last = row.At;
+                runOf[row.Row] = start;
+            }
+        }
+        return row => (row.GatewayID, row.DeviceID, row.SampleID, runOf.TryGetValue(row, out var start) ? start : row.CompletedAtRaw);
+    }
+
+    // The analyzer's completion time (yyyyMMddHHmmss), or when HPM received the result if the analyzer sent none.
+    private static DateTime CompletedAt(LabGatewayIncomingResult row) =>
+        DateTime.TryParseExact(row.CompletedAtRaw.Trim(), ["yyyyMMddHHmmss", "yyyyMMddHHmm"], System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out var at) ? at : row.ReceivedAt;
 }
