@@ -67,11 +67,15 @@ public static class DiagnosticTestRouting
     public const string DiscountNotApplicable = "NotApplicable";
 
     /// <summary>No discount on this item: a test set to "Not Applicable", or a material (needle, tube, pot), which is billed at cost.</summary>
+    /// <summary>A bill made at or after this time counts from the next day for tests with a delivery time.</summary>
+    public static readonly TimeSpan DeliveryCutOff = new(14, 0, 0);
+
     /// <summary>
     /// When a test's report is due for a bill made at <paramref name="billedAt"/>: the bill's date plus the test's
-    /// delivery days, at its delivery time (4 days, 17:00, billed 20 Dec 10:30 → 24 Dec 17:00). With days but no
-    /// time, the same clock time as the bill; with a time but no days, that time on the bill's day, or the next day
-    /// once it has passed. A test with neither falls back to its old hours. Null: the test sets no delivery time.
+    /// delivery days, at its delivery time (4 days, 17:00, billed 20 Dec 10:30 → 24 Dec 17:00). A bill made at or after
+    /// the 2:00 PM cut-off counts from the next day (time only, billed 16:30 → next day 17:00), so the lab always has
+    /// the afternoon to run the test. With days but no time, the same clock time as the bill. A test with neither
+    /// falls back to its old hours. Null: the test sets no delivery time.
     /// </summary>
     public static DateTime? PlannedDelivery(Service? service, DateTime billedAt)
     {
@@ -79,7 +83,8 @@ public static class DiagnosticTestRouting
         var days = service.DeliveryDays is > 0 ? service.DeliveryDays.Value : 0;
         if (service.DeliveryTime is TimeSpan time)
         {
-            var due = billedAt.Date.AddDays(days).Add(time);
+            var from = billedAt.TimeOfDay >= DeliveryCutOff ? billedAt.Date.AddDays(1) : billedAt.Date;
+            var due = from.AddDays(days).Add(time);
             return due < billedAt ? due.AddDays(1) : due;
         }
         if (days > 0) return billedAt.AddDays(days);

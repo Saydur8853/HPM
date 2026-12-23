@@ -16,11 +16,24 @@ public sealed class TestDeliveryTimeTests
     }
 
     [Fact]
-    public void Time_only_is_the_same_day_until_it_has_passed_then_the_next_day()
+    public void Time_only_is_the_same_day_for_a_bill_before_2_pm_and_the_next_day_from_2_pm()
     {
         var test = new Service { DeliveryTime = new TimeSpan(17, 0, 0) };
         Assert.Equal(new DateTime(2026, 12, 20, 17, 0, 0), DiagnosticTestRouting.PlannedDelivery(test, BilledAt));
+        Assert.Equal(new DateTime(2026, 12, 20, 17, 0, 0), DiagnosticTestRouting.PlannedDelivery(test, new DateTime(2026, 12, 20, 13, 59, 0)));
+        Assert.Equal(new DateTime(2026, 12, 21, 17, 0, 0), DiagnosticTestRouting.PlannedDelivery(test, new DateTime(2026, 12, 20, 14, 0, 0)));
+        Assert.Equal(new DateTime(2026, 12, 21, 17, 0, 0), DiagnosticTestRouting.PlannedDelivery(test, new DateTime(2026, 12, 20, 16, 30, 0)));
         Assert.Equal(new DateTime(2026, 12, 21, 17, 0, 0), DiagnosticTestRouting.PlannedDelivery(test, new DateTime(2026, 12, 20, 18, 15, 0)));
+        // An early delivery time (11 AM) already passed at noon: the next day.
+        Assert.Equal(new DateTime(2026, 12, 21, 11, 0, 0), DiagnosticTestRouting.PlannedDelivery(new Service { DeliveryTime = new TimeSpan(11, 0, 0) }, new DateTime(2026, 12, 20, 12, 0, 0)));
+    }
+
+    [Fact]
+    public void Days_count_from_the_next_day_for_a_bill_from_2_pm()
+    {
+        var test = new Service { DeliveryDays = 4, DeliveryTime = new TimeSpan(17, 0, 0) };
+        Assert.Equal(new DateTime(2026, 12, 24, 17, 0, 0), DiagnosticTestRouting.PlannedDelivery(test, new DateTime(2026, 12, 20, 13, 0, 0)));
+        Assert.Equal(new DateTime(2026, 12, 25, 17, 0, 0), DiagnosticTestRouting.PlannedDelivery(test, new DateTime(2026, 12, 20, 16, 30, 0)));
     }
 
     [Fact]
