@@ -117,6 +117,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<LabGatewayHealth> LabGatewayHealth => Set<LabGatewayHealth>();
     public DbSet<DiscountCard> DiscountCards => Set<DiscountCard>();
     public DbSet<DiscountCardUse> DiscountCardUses => Set<DiscountCardUse>();
+    public DbSet<DiscountCardRate> DiscountCardRates => Set<DiscountCardRate>();
     public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
     public DbSet<LabGatewayIncomingResult> LabGatewayIncomingResults => Set<LabGatewayIncomingResult>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
@@ -216,9 +217,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         card.Property(x => x.CampaignName).HasColumnName("Campaign_Name");
         card.Property(x => x.ValidFrom).HasColumnName("Valid_From").HasColumnType("date");
         card.Property(x => x.ValidTo).HasColumnName("Valid_To").HasColumnType("date");
-        card.Property(x => x.DiscountType).HasColumnName("Discount_Type");
-        card.Property(x => x.DiscountValue).HasColumnName("Discount_Value").HasPrecision(18, 2);
         card.Property(x => x.UseLimit).HasColumnName("Use_Limit");
+        card.Property(x => x.IsActive).HasColumnName("Is_Active").HasDefaultValue(true);
         card.Property(x => x.PatientID).HasColumnName("Patient_ID");
         card.Property(x => x.LinkedAt).HasColumnName("Linked_At");
         card.Property(x => x.LinkedBy).HasColumnName("Linked_By");
@@ -227,6 +227,16 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         card.Property(x => x.CopiedFromID).HasColumnName("Copied_From_ID");
         card.HasIndex(x => x.CardNo).IsUnique();
         card.HasIndex(x => x.PatientID);
+        card.HasMany(x => x.Rates).WithOne().HasForeignKey(x => x.CardID).OnDelete(DeleteBehavior.Cascade);
+        var rate = b.Entity<DiscountCardRate>();
+        rate.ToTable("Discount_Card_Rate"); rate.HasKey(x => x.ID);
+        rate.Property(x => x.CardID).HasColumnName("Card_ID");
+        rate.Property(x => x.CategoryIDs).HasColumnName("Category_IDs");
+        rate.Property(x => x.DiscountType).HasColumnName("Discount_Type");
+        rate.Property(x => x.DiscountValue).HasColumnName("Discount_Value").HasPrecision(18, 2);
+        rate.Property(x => x.SortOrder).HasColumnName("Sort_Order");
+        rate.Ignore(x => x.Categories);
+        rate.HasIndex(x => x.CardID);
         var use = b.Entity<DiscountCardUse>();
         use.ToTable("Discount_Card_Use"); use.HasKey(x => x.ID);
         use.Property(x => x.CardID).HasColumnName("Card_ID");

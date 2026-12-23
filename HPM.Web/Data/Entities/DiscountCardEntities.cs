@@ -3,8 +3,8 @@ using System.ComponentModel.DataAnnotations;
 namespace HPM.Web.Data.Entities;
 
 /// <summary>
-/// A printed discount card (DC70000001…). A campaign's cards share its validity, discount and use limit; a card is
-/// linked to one patient when it is scanned at registration. The discount is shown to the person billing, who enters it.
+/// A printed discount card (DC70000001…). A campaign's cards share its validity, discounts and use limit; a card is
+/// linked to one patient when it is scanned at registration. The discounts are shown to the person billing, who enters them.
 /// </summary>
 public sealed class DiscountCard
 {
@@ -13,11 +13,12 @@ public sealed class DiscountCard
     [Required, StringLength(150)] public string CampaignName { get; set; } = "";
     public DateTime ValidFrom { get; set; }
     public DateTime ValidTo { get; set; }
-    /// <summary>"Percent" or "Amount".</summary>
-    [Required, StringLength(10)] public string DiscountType { get; set; } = DiscountCardTypes.Percent;
-    public decimal DiscountValue { get; set; }
+    /// <summary>One discount per group of service categories (Imaging 10%, Pathology 20% …), in order.</summary>
+    public List<DiscountCardRate> Rates { get; set; } = [];
     /// <summary>How many times the card may be used; null = unlimited.</summary>
     public int? UseLimit { get; set; }
+    /// <summary>A deactivated card cannot be linked or used until it is activated again.</summary>
+    public bool IsActive { get; set; } = true;
     /// <summary>The holder: the patient the card was linked to.</summary>
     [StringLength(11)] public string? PatientID { get; set; }
     public DateTime? LinkedAt { get; set; }
@@ -26,6 +27,33 @@ public sealed class DiscountCard
     public int CreatedBy { get; set; }
     /// <summary>The card this one was duplicated from.</summary>
     public int? CopiedFromID { get; set; }
+}
+
+/// <summary>
+/// One discount on a card: for the services of the listed categories, or, with no categories, for every service the
+/// card's other discounts do not cover.
+/// </summary>
+public sealed class DiscountCardRate
+{
+    public int ID { get; set; }
+    public int CardID { get; set; }
+    /// <summary>The name shown on the card: Imaging, Pathology, All services …</summary>
+    [Required, StringLength(60)] public string Label { get; set; } = "";
+    /// <summary>Service category IDs as ",9,10,15,"; empty for all other services.</summary>
+    [Required, StringLength(500)] public string CategoryIDs { get; set; } = "";
+    /// <summary>"Percent" or "Amount".</summary>
+    [Required, StringLength(10)] public string DiscountType { get; set; } = DiscountCardTypes.Percent;
+    public decimal DiscountValue { get; set; }
+    public int SortOrder { get; set; }
+
+    public IReadOnlyList<int> Categories => CategoryIDs.Split(',', StringSplitOptions.RemoveEmptyEntries)
+        .Select(x => int.TryParse(x, out var id) ? id : 0).Where(x => x > 0).ToList();
+
+    public static string JoinCategories(IEnumerable<int> ids)
+    {
+        var list = ids.Distinct().OrderBy(x => x).ToList();
+        return list.Count == 0 ? "" : "," + string.Join(",", list) + ",";
+    }
 }
 
 /// <summary>One entry in a card's history: linked to a patient, or used.</summary>

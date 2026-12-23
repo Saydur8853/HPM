@@ -8393,20 +8393,15 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("int")
                         .HasColumnName("Created_By");
 
-                    b.Property<string>("DiscountType")
-                        .IsRequired()
-                        .HasMaxLength(10)
-                        .HasColumnType("nvarchar(10)")
-                        .HasColumnName("Discount_Type");
-
-                    b.Property<decimal>("DiscountValue")
-                        .HasPrecision(18, 2)
-                        .HasColumnType("decimal(18,2)")
-                        .HasColumnName("Discount_Value");
-
                     b.Property<DateTime?>("LinkedAt")
                         .HasColumnType("datetime2")
                         .HasColumnName("Linked_At");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true)
+                        .HasColumnName("Is_Active");
 
                     b.Property<int?>("LinkedBy")
                         .HasColumnType("int")
@@ -8437,6 +8432,51 @@ namespace HPM.Web.Data.Migrations
                     b.HasIndex("PatientID");
 
                     b.ToTable("Discount_Card", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardRate", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<int>("CardID")
+                        .HasColumnType("int")
+                        .HasColumnName("Card_ID");
+
+                    b.Property<string>("CategoryIDs")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)")
+                        .HasColumnName("Category_IDs");
+
+                    b.Property<string>("DiscountType")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)")
+                        .HasColumnName("Discount_Type");
+
+                    b.Property<decimal>("DiscountValue")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("Discount_Value");
+
+                    b.Property<string>("Label")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int")
+                        .HasColumnName("Sort_Order");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("CardID");
+
+                    b.ToTable("Discount_Card_Rate", (string)null);
                 });
 
             modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardUse", b =>
@@ -8679,6 +8719,15 @@ namespace HPM.Web.Data.Migrations
                         .HasConstraintName("FK_Lab_Test_Result_MachineSourceResult");
 
                     b.Navigation("MachineSourceResult");
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardRate", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.DiscountCard", null)
+                        .WithMany("Rates")
+                        .HasForeignKey("CardID")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardUse", b =>
@@ -9001,6 +9050,11 @@ namespace HPM.Web.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade);
 
                     b.Navigation("Room");
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCard", b =>
+                {
+                    b.Navigation("Rates");
                 });
 
 #pragma warning restore 612, 618
