@@ -500,6 +500,8 @@ app.MapPost("/account/change-password-submit", async (HttpContext http, IAntifor
     var result = await userManager.ChangePasswordAsync(user, currentPassword, newPassword);
     if (!result.Succeeded) return Results.LocalRedirect("/account/change-password?error=invalid");
 
+    // A first sign-in (or an administrator's reset) forces this change; once done, go on to the user's own start page.
+    var wasForced = user.MustChangePassword;
     user.MustChangePassword = false;
     var updateResult = await userManager.UpdateAsync(user);
     if (!updateResult.Succeeded) return Results.LocalRedirect("/account/change-password?error=invalid");
@@ -517,7 +519,8 @@ app.MapPost("/account/change-password-submit", async (HttpContext http, IAntifor
         EventTime = DateTime.UtcNow
     });
     await db.SaveChangesAsync();
-    return Results.LocalRedirect(await userManager.IsInRoleAsync(user, RoleNames.AppOwner) ? "/app-owner" : "/account/change-password?success=1");
+    if (await userManager.IsInRoleAsync(user, RoleNames.AppOwner)) return Results.LocalRedirect("/app-owner");
+    return Results.LocalRedirect(wasForced ? "/" : "/account/change-password?success=1");
 }).RequireAuthorization("PasswordChangeAllowed");
 
 app.MapPost("/account/update-profile-submit", async (HttpContext http, IAntiforgery antiforgery, UserManager<AppUser> userManager, SignInManager<AppUser> signInManager, IDbContextFactory<HpmDbContext> dbFactory) =>
