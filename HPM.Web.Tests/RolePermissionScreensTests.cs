@@ -34,4 +34,18 @@ public sealed class RolePermissionScreensTests
         Assert.True(RolePermissions.CanOpenPage(lab, page, "/diagnostic/imaging-results"));
         Assert.False(RolePermissions.CanOpenAnyScreen(User(RoleNames.Cashier), page));
     }
+
+    [Fact]
+    public void An_advertiser_campaigner_opens_only_the_discount_cards_page()
+    {
+        var campaigner = User(RoleNames.Campaigner);
+        var pages = PagePermissionCatalog.All
+            .Where(p => RolePermissions.CanOpenPage(campaigner, p.PageType, p.Route))
+            .Select(p => p.Key).Distinct().ToList();
+        Assert.Equal(["DiscountCards"], pages);
+        Assert.True(RolePermissions.CanView(campaigner, "/discount-cards", ModuleAccess.DiscountCards));
+        Assert.False(RolePermissions.CanView(campaigner, "/patients", ModuleAccess.PatientRegistration));
+        Assert.Contains(RoleNames.Campaigner, RoleNames.All);
+        Assert.True(HospitalLicenseService.StaffRoleAvailable(RoleNames.Campaigner, new HashSet<string> { LicensedModules.Registration }));
+    }
 }

@@ -101,6 +101,43 @@ public sealed class ReportDeliveryTests
         Assert.Equal(5201, Assert.Single(await s.ListAsync(ReportDeliveryList.Delivered, today, today, "Rahim")).BillID);
     }
 
+    [Fact]
+    public async Task The_lab_sends_a_report_with_its_name_and_role_and_the_counter_receives_it()
+    {
+        var f = await LabSpecimenWorkflowTests.SeedAsync(); var s = new ReportDeliveryService(f);
+        await using (var db = f.CreateDbContext())
+        {
+            foreach (var memo in await db.EmergencyMemos.ToListAsync()) memo.TransDate = DateTime.Today;
+            db.Users.Add(new HPM.Web.Security.AppUser { Id = 21, UserName = "bio", DisplayName = "Dr. Nasrin" });
+            db.Roles.Add(new Microsoft.AspNetCore.Identity.IdentityRole<int> { Id = 5, Name = HPM.Web.Security.RoleNames.Biochemist });
+            db.UserRoles.Add(new Microsoft.AspNetCore.Identity.IdentityUserRole<int> { UserId = 21, RoleId = 5 });
+            await db.SaveChangesAsync();
+        }
+        var today = DateTime.Today;
+        Assert.Equal(0, (await s.SendFromLabAsync(5201, 21)).Received); // nothing published yet
+        await Assert.ThrowsAsync<InvalidOperationException>(() => s.SendFromLabAsync(5201, 21, serviceId: 41));
+
+        await PublishAsync(f, 5201, 41);
+        var sent = await s.SendFromLabAsync(5201, 21);
+        Assert.Equal(1, sent.Received);
+        var alt = sent.Info!.Reports.Single(x => x.ServiceID == 41);
+        Assert.Equal(ReportCopyState.Sent, alt.State);
+        Assert.Equal("Dr. Nasrin (Biochemist)", alt.SentBy);
+        Assert.Equal(1, (await s.SendFromLabAsync(5201, 21)).AlreadyThere); // scanned again: nothing changes
+        Assert.Empty(await s.ListAsync(ReportDeliveryList.NotFromLab, today, today, null));
+        var waiting = Assert.Single(await s.ListAsync(ReportDeliveryList.Sent, today, today, null));
+        Assert.Equal((5201L, "Dr. Nasrin (Biochemist)"), (waiting.BillID, waiting.By));
+
+        var received = await s.ReceiveAtCounterAsync(5201, 7);
+        Assert.Equal(1, received.Received);
+        alt = received.Info!.Reports.Single(x => x.ServiceID == 41);
+        Assert.Equal(ReportCopyState.AtCounter, alt.State);
+        Assert.Equal("Dr. Nasrin (Biochemist)", alt.SentBy);
+        Assert.Empty(await s.ListAsync(ReportDeliveryList.Sent, today, today, null));
+        Assert.Single(await s.ListAsync(ReportDeliveryList.AtCounter, today, today, null));
+        Assert.Equal(0, (await s.SendFromLabAsync(5201, 21)).Received); // already at the counter
+    }
+
     private static async Task PublishAsync(LabSpecimenWorkflowTests.Factory f, long memo, int service)
     {
         await using var db = f.CreateDbContext();

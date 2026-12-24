@@ -26,7 +26,7 @@ public static class PagePermissionCatalog
         RoleNames.Reception, RoleNames.Cashier, RoleNames.Authorizer, RoleNames.Doctor, RoleNames.Nurse,
         RoleNames.LabTechnician, RoleNames.Biochemist, RoleNames.IPDOperator, RoleNames.EmergencyOperator, RoleNames.OTOperator,
         RoleNames.BloodBankOperator, RoleNames.PharmacyOperator, RoleNames.StoreKeeper, RoleNames.CanteenOperator,
-        RoleNames.Accountant, RoleNames.HROfficer, RoleNames.SampleCollector
+        RoleNames.Accountant, RoleNames.HROfficer, RoleNames.SampleCollector, RoleNames.Campaigner
     ];
 
     private static readonly FrozenSet<string> EditableRoleSet = EditableRoles.ToFrozenSet(StringComparer.Ordinal);

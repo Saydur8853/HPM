@@ -145,7 +145,7 @@
     private LabDepartmentReports? report;
     private const string CollectionPath = "/diagnostic/sample-collection";
     private BillScanRoles roles = new(false, false, false, false);
-    private bool canCollect, collectorOnly, deliveryDesk, counterDesk, deliveryPrintable;
+    private bool canCollect, collectorOnly, deliveryDesk, counterDesk, labSender, deliveryPrintable;
     private int userId;
     private ScanPopup? scanPopup;
     private ReportDeliveryDialog? deliveryDialog;
@@ -198,8 +198,8 @@
         if (!firstRender) return;
         var user = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
         bool In(params string[] names) => names.Any(user.IsInRole);
-        // Staff only: a patient signed in to the portal keeps the old behaviour.
-        if (!In(RoleNames.All.Where(x => x != RoleNames.Patient).ToArray())) return;
+        // Staff only: a patient signed in to the portal keeps the old behaviour; a campaigner (discount cards only) has no bills to scan.
+        if (!In(RoleNames.All.Where(x => x != RoleNames.Patient && x != RoleNames.Campaigner).ToArray())) return;
         var admin = In(RoleNames.Administrator);
         roles = new BillScanRoles(
             Admin: admin,
@@ -211,6 +211,8 @@
         // Reception hands reports over at the delivery counter; lab staff keep the print and result-entry behaviour.
         deliveryDesk = In(RoleNames.Reception) && !roles.Lab;
         counterDesk = !roles.Lab && RolePermissions.CanView(user, DeliveryPath, ModuleAccess.ReportDelivery);
+        // Lab technician, biochemist, doctor (or administrator) scanning a printed report sends it to the counter.
+        labSender = !counterDesk && In(ReportDeliveryService.SenderRoles);
         int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out userId);
         selfRef = DotNetObjectReference.Create(this);
         try
@@ -240,18 +242,20 @@
             await BeepAsync(answer == "ok" ? "received" : "error");
             return "handled";
         }
-        if (!counterDesk) return await HandleBillScanAsync(billId);
+        if (!counterDesk && !labSender) return await HandleBillScanAsync(billId);
         await oneAtATime.WaitAsync();
         try
         {
-            var (kind, title, detail) = ReportCounterScan.Describe(await Delivery.ReceiveAtCounterAsync(billId, userId), billId, I18n);
+            var (kind, title, detail) = labSender
+                ? ReportCounterScan.DescribeSent(await Delivery.SendFromLabAsync(billId, userId), billId, I18n)
+                : ReportCounterScan.Describe(await Delivery.ReceiveAtCounterAsync(billId, userId), billId, I18n);
             scanPopup?.Show(kind, title, detail);
             await BeepAsync(kind == "ok" ? "received" : "error");
             return "handled";
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
-            scanPopup?.Show("error", I18n.T("Not received", "গ্রহণ হয়নি"), ex.Message);
+            scanPopup?.Show("error", labSender ? I18n.T("Not sent", "পাঠানো হয়নি") : I18n.T("Not received", "গ্রহণ হয়নি"), ex.Message);
             await BeepAsync("error");
             return "handled";
         }

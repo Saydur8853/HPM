@@ -1,0 +1,187 @@
+@* A discount card (DC…) scanned at billing or on the Patients page. The patients it is linked to and the ones
+   registered with the phone it was made out to are listed, the best match ticked; tick more to link a family to the
+   card. "Link & open" links the ticked patients and opens the first. "New patient" registers someone else with the
+   card's details typed in (they can be changed). With nobody to offer, registration opens straight away. *@
+@using System.Security.Claims
+@inject DiscountCardService Cards
+@inject AuthenticationStateProvider AuthStateProvider
+@inject IJSRuntime JS
+
+@if (!string.IsNullOrWhiteSpace(CardNo) && (loading || scan is not null) && !handedOff)
+{
+    <div class="dcs-backdrop" @onclick="CloseAsync">
+        <section class="dcs-dialog @(scan?.Problem is null ? "" : "dcs-error")" role="dialog" aria-modal="true" aria-labelledby="dcs-title" tabindex="-1"
+                 @ref="dialogRef" @onclick:stopPropagation="true" @onkeydown="OnKeyAsync">
+            <header class="dcs-head">
+                <span class="dcs-icon" aria-hidden="true">@(scan?.Problem is null ? "%" : "✕")</span>
+                <div class="dcs-head-text">
+                    <h2 id="dcs-title">@Headline</h2>
+                    @if (scan?.Card is { } card)
+                    {
+                        <p>
+                            <span class="dcs-no">@card.CardNo</span>
+                            <span>@card.CampaignName</span>
+                            <span class="dcs-offer">@DiscountCardService.DiscountText(card)</span>
+                        </p>
+                        @if (!string.IsNullOrWhiteSpace(card.HolderName) || !string.IsNullOrWhiteSpace(card.HolderPhone))
+                        {
+                            <p class="dcs-holder">@I18n.T("Made out to", "কার্ডধারী"): <strong>@card.HolderName</strong> @card.HolderPhone</p>
+                        }
+                    }
+                </div>
+                <button type="button" class="dcs-x" aria-label="@I18n.T("Close")" title="@I18n.T("Close")" @onclick="CloseAsync">✕</button>
+            </header>
+
+            <div class="dcs-body">
+                @if (loading)
+                {
+                    <p class="dcs-muted">@I18n.T("Loading…", "লোড হচ্ছে…")</p>
+                }
+                else if (scan!.Problem is { } problem)
+                {
+                    <p class="dcs-message dcs-message-error">@problem</p>
+                }
+                else
+                {
+                    <p class="dcs-muted">@I18n.T("Tick who this card is for. Tick more than one to give the card to the family.", "কার কার্ড টিক দিন। পরিবারের একাধিক জনকে দিতে একাধিক টিক দিন।")</p>
+                    @if (!string.IsNullOrWhiteSpace(message))
+                    {
+                        <p class="dcs-message dcs-message-error" role="status">@message</p>
+                    }
+                    <ul class="dcs-list">
+                        @foreach (var p in scan.Patients)
+                        {
+                            <li @key="p.PatientID">
+                                <label class="dcs-row @(chosen.Contains(p.PatientID) ? "is-on" : "")">
+                                    <input type="checkbox" class="dcs-check" checked="@chosen.Contains(p.PatientID)" disabled="@busy"
+                                           @onchange="e => Toggle(p.PatientID, e.Value is true)" />
+                                    <span class="dcs-row-text">
+                                        <strong>@p.Name</strong>
+                                        <small>@string.Join(" · ", new[] { p.PatientID, p.Contact, p.Sex }.Where(x => !string.IsNullOrWhiteSpace(x)))</small>
+                                    </span>
+                                    @if (p.Linked) { <span class="dcs-chip dcs-chip-linked">@I18n.T("Linked", "লিংক আছে")</span> }
+                                    else if (p.NameMatches) { <span class="dcs-chip">@I18n.T("Same name", "নাম মিলেছে")</span> }
+                                </label>
+                            </li>
+                        }
+                    </ul>
+                }
+            </div>
+
+            <footer class="dcs-actions">
+                @if (!loading && scan?.Problem is null)
+                {
+                    <button type="button" class="btn btn-secondary" disabled="@busy" @onclick="NewPatientAsync"
+                            title="@I18n.T("Someone else brought the card: register them with the card's details, then change what differs", "অন্য কেউ কার্ড এনেছেন: কার্ডের তথ্য দিয়ে নতুন রোগী, যা আলাদা তা বদলে নিন")">
+                        + @I18n.T("New patient", "নতুন রোগী")
+                    </button>
+                    <button type="button" class="btn btn-primary" disabled="@(busy || chosen.Count == 0)" @onclick="LinkAndOpenAsync">
+                        @(chosen.Count > 1 ? I18n.T($"Link {chosen.Count} & open", $"{chosen.Count} জনকে লিংক করে খুলুন") : I18n.T("Link & open", "লিংক করে খুলুন"))
+                    </button>
+                }
+                <button type="button" class="btn btn-light" disabled="@busy" @onclick="CloseAsync">@I18n.T("Cancel", "বাতিল")</button>
+            </footer>
+        </section>
+    </div>
+}
+
+@code {
+    /// <summary>The details a card brings to a new patient's registration form.</summary>
+    public sealed record Prefill(string CardNo, string? Name, string? Phone, string? Sex);
+
+    [Parameter] public string? CardNo { get; set; }
+    // Changes each time a card is scanned, so the same card scanned again loads afresh.
+    [Parameter] public long OpenedAt { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    /// <summary>Open this patient on the page (the card is linked already).</summary>
+    [Parameter] public EventCallback<string> OnOpenPatient { get; set; }
+    /// <summary>Open new patient registration with the card's details.</summary>
+    [Parameter] public EventCallback<Prefill> OnNewPatient { get; set; }
+
+    private ElementReference dialogRef;
+    private DiscountCardService.CardScan? scan;
+    private readonly List<string> chosen = [];
+    private (string?, long) shown;
+    private bool loading, busy, focus, handedOff;
+    private string? message;
+
+    private string Headline => loading ? I18n.T("Discount card", "ডিসকাউন্ট কার্ড")
+        : scan?.Problem is not null ? I18n.T("This card cannot be used", "এই কার্ড ব্যবহার করা যাবে না")
+        : scan!.Patients.Any(x => x.Linked) ? I18n.T("Card holder found", "কার্ডধারী পাওয়া গেছে")
+        : I18n.T("Patient found with this card's phone", "কার্ডের ফোন নম্বরে রোগী পাওয়া গেছে");
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (shown == (CardNo, OpenedAt)) return;
+        shown = (CardNo, OpenedAt);
+        scan = null; message = null; chosen.Clear(); handedOff = false;
+        if (string.IsNullOrWhiteSpace(CardNo)) return;
+        loading = true; focus = true;
+        try { scan = await Cards.ScanAsync(CardNo); }
+        finally { loading = false; }
+        if (scan.Problem is null && scan.Patients.Count == 0)
+        {
+            // Nobody registered with this card: straight to registration with the card's details.
+            await NewPatientAsync();
+            return;
+        }
+        // The best match ticked: the patients already linked, else the first registered with the card's phone.
+        var linked = scan.Patients.Where(x => x.Linked).Select(x => x.PatientID).ToList();
+        if (linked.Count > 0) chosen.Add(linked[0]);
+        else if (scan.Patients.Count > 0) chosen.Add(scan.Patients[0].PatientID);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focus || loading || scan is null || handedOff) return;
+        focus = false;
+        try { await JS.InvokeVoidAsync("hpmBillScan.focus", dialogRef); }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
+    }
+
+    private void Toggle(string patientId, bool on)
+    {
+        chosen.Remove(patientId);
+        if (on) chosen.Add(patientId);
+        message = null;
+    }
+
+    private async Task LinkAndOpenAsync()
+    {
+        if (scan?.Card is not { } card || chosen.Count == 0 || busy) return;
+        busy = true; message = null;
+        try
+        {
+            var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            if (!int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var user))
+                throw new InvalidOperationException("Please sign in again.");
+            // In list order, so the patient opened is the top one ticked.
+            var ids = scan.Patients.Select(x => x.PatientID).Where(chosen.Contains).ToList();
+            var toLink = ids.Where(id => !scan.Patients.Single(x => x.PatientID == id).Linked).ToList();
+            if (toLink.Count > 0) await Cards.LinkPatientsAsync(card.CardNo, toLink, user);
+            handedOff = true;
+            await OnOpenPatient.InvokeAsync(ids[0]);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            message = ex.Message;
+        }
+        finally { busy = false; }
+    }
+
+    private async Task NewPatientAsync()
+    {
+        if (scan?.Card is not { } card) return;
+        handedOff = true;
+        await OnNewPatient.InvokeAsync(new Prefill(card.CardNo, card.HolderName, card.HolderPhone, card.HolderSex));
+    }
+
+    private Task OnKeyAsync(KeyboardEventArgs e) => e.Key switch
+    {
+        "Escape" => CloseAsync(),
+        "Enter" when scan?.Problem is null && chosen.Count > 0 && !busy => LinkAndOpenAsync(),
+        _ => Task.CompletedTask
+    };
+
+    private Task CloseAsync() => busy ? Task.CompletedTask : OnClose.InvokeAsync();
+}

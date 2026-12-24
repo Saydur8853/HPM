@@ -117,6 +117,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<LabGatewayHealth> LabGatewayHealth => Set<LabGatewayHealth>();
     public DbSet<DiscountCard> DiscountCards => Set<DiscountCard>();
     public DbSet<DiscountCardUse> DiscountCardUses => Set<DiscountCardUse>();
+    public DbSet<DiscountCardHolder> DiscountCardHolders => Set<DiscountCardHolder>();
     public DbSet<DiscountCardRate> DiscountCardRates => Set<DiscountCardRate>();
     public DbSet<ReportDelivery> ReportDeliveries => Set<ReportDelivery>();
     public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
@@ -217,11 +218,14 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         d.ToTable("Report_Delivery"); d.HasKey(x => x.ID);
         d.Property(x => x.MemoID).HasColumnName("Memo_ID");
         d.Property(x => x.ServiceID).HasColumnName("Service_ID");
+        d.Property(x => x.SentAt).HasColumnName("Sent_At");
+        d.Property(x => x.SentBy).HasColumnName("Sent_By");
         d.Property(x => x.AtCounterAt).HasColumnName("At_Counter_At");
         d.Property(x => x.AtCounterBy).HasColumnName("At_Counter_By");
         d.Property(x => x.DeliveredAt).HasColumnName("Delivered_At");
         d.Property(x => x.DeliveredBy).HasColumnName("Delivered_By");
         d.HasIndex(x => new { x.MemoID, x.ServiceID }).IsUnique();
+        d.HasIndex(x => x.SentAt);
         d.HasIndex(x => x.AtCounterAt);
         d.HasIndex(x => x.DeliveredAt);
     }
@@ -236,6 +240,9 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         card.Property(x => x.ValidTo).HasColumnName("Valid_To").HasColumnType("date");
         card.Property(x => x.UseLimit).HasColumnName("Use_Limit");
         card.Property(x => x.IsActive).HasColumnName("Is_Active").HasDefaultValue(true);
+        card.Property(x => x.HolderName).HasColumnName("Holder_Name");
+        card.Property(x => x.HolderPhone).HasColumnName("Holder_Phone");
+        card.Property(x => x.HolderSex).HasColumnName("Holder_Sex");
         card.Property(x => x.PatientID).HasColumnName("Patient_ID");
         card.Property(x => x.LinkedAt).HasColumnName("Linked_At");
         card.Property(x => x.LinkedBy).HasColumnName("Linked_By");
@@ -261,6 +268,15 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         use.Property(x => x.UserID).HasColumnName("User_ID");
         use.HasIndex(x => new { x.CardID, x.At });
         use.HasOne<DiscountCard>().WithMany().HasForeignKey(x => x.CardID).OnDelete(DeleteBehavior.Restrict);
+        var holder = b.Entity<DiscountCardHolder>();
+        holder.ToTable("Discount_Card_Holder"); holder.HasKey(x => x.ID);
+        holder.Property(x => x.CardID).HasColumnName("Card_ID");
+        holder.Property(x => x.PatientID).HasColumnName("Patient_ID");
+        holder.Property(x => x.LinkedAt).HasColumnName("Linked_At");
+        holder.Property(x => x.LinkedBy).HasColumnName("Linked_By");
+        holder.HasIndex(x => new { x.CardID, x.PatientID }).IsUnique();
+        holder.HasIndex(x => x.PatientID);
+        holder.HasOne<DiscountCard>().WithMany().HasForeignKey(x => x.CardID).OnDelete(DeleteBehavior.Restrict);
     }
 
     private static void ConfigureLicensing(ModelBuilder b)

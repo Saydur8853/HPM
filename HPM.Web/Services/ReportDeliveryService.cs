@@ -6,12 +6,14 @@ using Microsoft.EntityFrameworkCore;
 
 namespace HPM.Web.Services;
 
-// Where the printed copy of one test report is: being made in the lab (not published), published but not at the
-// counter yet, at the delivery counter, or handed to the patient.
-public enum ReportCopyState { InProgress, NotFromLab, AtCounter, Delivered }
+// Where the printed copy of one test report is: being made in the lab (not published), published but not sent yet,
+// sent by the lab but not at the counter yet, at the delivery counter, or handed to the patient.
+public enum ReportCopyState { InProgress, NotFromLab, Sent, AtCounter, Delivered }
 
+// SentBy carries the sender's role too: "Name (Biochemist)".
 public sealed record ReportCopy(int ServiceID, string Name, ReportCopyState State,
-    DateTime? AtCounterAt, string? AtCounterBy, DateTime? DeliveredAt, string? DeliveredBy);
+    DateTime? AtCounterAt, string? AtCounterBy, DateTime? DeliveredAt, string? DeliveredBy,
+    DateTime? SentAt = null, string? SentBy = null);
 
 public sealed record ReportDeliveryInfo(long BillID, string PatientName, string? PatientID, string? Contact, decimal Due, bool IsIpd,
     IReadOnlyList<ReportCopy> Reports)
@@ -21,10 +23,12 @@ public sealed record ReportDeliveryInfo(long BillID, string PatientName, string?
     public int Count(ReportCopyState state) => Reports.Count(x => x.State == state);
 }
 
-// A scan at the counter while receiving copies from the lab: how many reports were taken in, how many were already there.
+// A printed report scanned in the lab (sent) or at the counter (received): how many reports moved on, how many were
+// already there or further.
 public sealed record CounterReceipt(ReportDeliveryInfo? Info, int Received, int AlreadyThere);
 
-public enum ReportDeliveryList { AtCounter, NotFromLab, Delivered }
+// Sent: sent by the lab but not received at the counter yet.
+public enum ReportDeliveryList { AtCounter, Sent, NotFromLab, Delivered }
 
 public sealed record ReportDeliveryRow(long BillID, string PatientName, string? PatientID, string? Contact,
     IReadOnlyList<string> Tests, DateTime? At, string? By);
@@ -33,6 +37,12 @@ public sealed class ReportDeliveryService(IDbContextFactory<HpmDbContext> factor
 {
     public const int ListLimit = 300;
 
+    /// <summary>Who sends printed reports from the lab to the counter (an R scan by them is "sent", not "received").</summary>
+    public static readonly string[] SenderRoles = [RoleNames.Administrator, RoleNames.LabTechnician, RoleNames.Biochemist, RoleNames.Doctor];
+
+    // The title shown next to the sender's name, most specific first.
+    private static readonly string[] SenderTitles = [RoleNames.Biochemist, RoleNames.LabTechnician, RoleNames.Doctor, RoleNames.Administrator];
+
     // Null when there is no diagnostic bill with this number.
     public async Task<ReportDeliveryInfo?> LoadAsync(long billId, CancellationToken ct = default)
     {
@@ -40,8 +50,33 @@ public sealed class ReportDeliveryService(IDbContextFactory<HpmDbContext> factor
         return await LoadAsync(db, billId, ct);
     }
 
+    // The lab sends the printed copies to the counter (scanned in the lab by a lab technician, biochemist or doctor):
+    // every published report of the bill not sent yet, or only the one given. A report not published cannot be sent.
+    public Task<CounterReceipt> SendFromLabAsync(long billId, int user, int? serviceId = null, CancellationToken ct = default) =>
+        ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            var info = await LoadAsync(db, billId, ct);
+            if (info is null) return new CounterReceipt(null, 0, 0);
+            var reports = info.Reports.Where(x => serviceId == null || x.ServiceID == serviceId).ToList();
+            if (serviceId != null && reports.Count == 0) throw new InvalidOperationException("This test is not on the bill.");
+            if (serviceId != null && reports[0].State == ReportCopyState.InProgress) throw new InvalidOperationException("This report is not published yet.");
+            var send = reports.Where(x => x.State == ReportCopyState.NotFromLab).Select(x => x.ServiceID).ToList();
+            var already = reports.Count(x => x.State is ReportCopyState.Sent or ReportCopyState.AtCounter or ReportCopyState.Delivered);
+            if (send.Count == 0) return new CounterReceipt(info, 0, already);
+            var rows = await RowsAsync(db, billId, send, ct);
+            var now = DateTime.Now;
+            foreach (var id in send)
+            {
+                var row = rows.GetValueOrDefault(id);
+                if (row is null) { row = new ReportDelivery { MemoID = billId, ServiceID = id }; db.ReportDeliveries.Add(row); }
+                row.SentAt = now; row.SentBy = user;
+            }
+            await db.SaveChangesAsync(ct);
+            return new CounterReceipt(await LoadAsync(db, billId, ct), send.Count, already);
+        }, IsolationLevel.Serializable, ct);
+
     // The lab's printed copies reached the counter (scanned there): every published report of the bill not yet at the
-    // counter, or only the one given. A report not published yet cannot reach the counter.
+    // counter, sent by the lab or not, or only the one given. A report not published yet cannot reach the counter.
     public Task<CounterReceipt> ReceiveAtCounterAsync(long billId, int user, int? serviceId = null, CancellationToken ct = default) =>
         ResilientTransaction.ExecuteAsync(factory, async db =>
         {
@@ -50,7 +85,7 @@ public sealed class ReportDeliveryService(IDbContextFactory<HpmDbContext> factor
             var reports = info.Reports.Where(x => serviceId == null || x.ServiceID == serviceId).ToList();
             if (serviceId != null && reports.Count == 0) throw new InvalidOperationException("This test is not on the bill.");
             if (serviceId != null && reports[0].State == ReportCopyState.InProgress) throw new InvalidOperationException("This report is not published yet.");
-            var take = reports.Where(x => x.State == ReportCopyState.NotFromLab).Select(x => x.ServiceID).ToList();
+            var take = reports.Where(x => x.State is ReportCopyState.NotFromLab or ReportCopyState.Sent).Select(x => x.ServiceID).ToList();
             var already = reports.Count(x => x.State is ReportCopyState.AtCounter or ReportCopyState.Delivered);
             if (take.Count == 0) return new CounterReceipt(info, 0, already);
             var rows = await RowsAsync(db, billId, take, ct);
@@ -97,8 +132,9 @@ public sealed class ReportDeliveryService(IDbContextFactory<HpmDbContext> factor
             return (await LoadAsync(db, billId, ct))!;
         }, IsolationLevel.Serializable, ct);
 
-    // AtCounter: every copy waiting at the counter (no date limit). NotFromLab: published reports of bills made in the
-    // dates that have not reached the counter. Delivered: copies handed over in the dates. One row a bill, newest first.
+    // AtCounter: every copy waiting at the counter (no date limit). Sent: every copy the lab sent that has not reached
+    // the counter (no date limit). NotFromLab: published reports of bills made in the dates that the lab has neither sent
+    // nor the counter received. Delivered: copies handed over in the dates. One row a bill, newest first.
     public async Task<IReadOnlyList<ReportDeliveryRow>> ListAsync(ReportDeliveryList list, DateTime from, DateTime to, string? search, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
@@ -114,6 +150,13 @@ public sealed class ReportDeliveryService(IDbContextFactory<HpmDbContext> factor
                         .Select(d => new { d.MemoID, d.ServiceID, d.AtCounterAt, d.AtCounterBy }).ToListAsync(ct))
                     .Select(x => (x.MemoID, x.ServiceID, x.AtCounterAt, x.AtCounterBy)).ToList();
                 break;
+            case ReportDeliveryList.Sent:
+                keys = (await db.ReportDeliveries.AsNoTracking()
+                        .Where(d => d.SentAt != null && d.AtCounterAt == null && d.DeliveredAt == null && bills.Any(m => m.ID == d.MemoID))
+                        .OrderByDescending(d => d.SentAt).Take(ListLimit * 4)
+                        .Select(d => new { d.MemoID, d.ServiceID, d.SentAt, d.SentBy }).ToListAsync(ct))
+                    .Select(x => (x.MemoID, x.ServiceID, x.SentAt, x.SentBy)).ToList();
+                break;
             case ReportDeliveryList.Delivered:
                 keys = (await db.ReportDeliveries.AsNoTracking()
                         .Where(d => d.DeliveredAt >= from.Date && d.DeliveredAt < end && bills.Any(m => m.ID == d.MemoID))
@@ -128,7 +171,7 @@ public sealed class ReportDeliveryService(IDbContextFactory<HpmDbContext> factor
                     .GroupBy(r => new { r.MemoID, r.ServiceID })
                     .Where(g => g.Count(r => !r.IsVerified) == 0)
                     .Select(g => g.Key)
-                    .Where(k => !db.ReportDeliveries.Any(d => d.MemoID == k.MemoID && d.ServiceID == k.ServiceID && d.AtCounterAt != null))
+                    .Where(k => !db.ReportDeliveries.Any(d => d.MemoID == k.MemoID && d.ServiceID == k.ServiceID && (d.AtCounterAt != null || d.SentAt != null)))
                     .OrderByDescending(k => k.MemoID).Take(ListLimit * 4)
                     .ToListAsync(ct);
                 keys = published.Select(x => (x.MemoID, x.ServiceID, (DateTime?)null, (int?)null)).ToList();
@@ -142,7 +185,9 @@ public sealed class ReportDeliveryService(IDbContextFactory<HpmDbContext> factor
         var serviceIds = keys.Select(x => x.ServiceID).Distinct().ToList();
         var names = await db.Services.AsNoTracking().Where(s => EF.Constant(serviceIds).Contains(s.ID))
             .ToDictionaryAsync(s => s.ID, s => string.IsNullOrWhiteSpace(s.Name) ? $"Test #{s.ID}" : s.Name.Trim(), ct);
-        var users = await UserNamesAsync(db, keys.Select(x => x.By), ct);
+        var users = list == ReportDeliveryList.Sent
+            ? await SenderNamesAsync(db, keys.Select(x => x.By), ct)
+            : await UserNamesAsync(db, keys.Select(x => x.By), ct);
         return keys.Where(k => memos.ContainsKey(k.MemoID))
             .GroupBy(k => k.MemoID)
             .Select(g =>
@@ -181,6 +226,24 @@ public sealed class ReportDeliveryService(IDbContextFactory<HpmDbContext> factor
             .ToDictionary(x => x.Id, x => new AppUser { DisplayName = x.DisplayName, UserName = x.UserName }.GetEffectiveName());
     }
 
+    // "Name (Biochemist)": the sender with the title of their role.
+    private static async Task<Dictionary<int, string>> SenderNamesAsync(HpmDbContext db, IEnumerable<int?> ids, CancellationToken ct)
+    {
+        var names = await UserNamesAsync(db, ids, ct);
+        if (names.Count == 0) return names;
+        var wanted = names.Keys.ToList();
+        var roles = await (from ur in db.UserRoles.AsNoTracking()
+                           join r in db.Roles.AsNoTracking() on ur.RoleId equals r.Id
+                           where EF.Constant(wanted).Contains(ur.UserId)
+                           select new { ur.UserId, r.Name }).ToListAsync(ct);
+        return names.ToDictionary(x => x.Key, x =>
+        {
+            var mine = roles.Where(r => r.UserId == x.Key).Select(r => r.Name).ToHashSet();
+            var title = SenderTitles.FirstOrDefault(mine.Contains);
+            return title is null ? x.Value : $"{x.Value} ({title})";
+        });
+    }
+
     // The bill's reports: every test except materials and returned tests, in bill order, with where its copy is.
     private static async Task<ReportDeliveryInfo?> LoadAsync(HpmDbContext db, long billId, CancellationToken ct)
     {
@@ -209,6 +272,7 @@ public sealed class ReportDeliveryService(IDbContextFactory<HpmDbContext> factor
         bool Published(int id) => results.Any(r => r.ServiceID == id) && results.Where(r => r.ServiceID == id).All(r => r.IsVerified);
         var copies = await db.ReportDeliveries.AsNoTracking().Where(x => x.MemoID == billId).ToDictionaryAsync(x => x.ServiceID, ct);
         var users = await UserNamesAsync(db, copies.Values.SelectMany(x => new[] { x.AtCounterBy, x.DeliveredBy }), ct);
+        var senders = await SenderNamesAsync(db, copies.Values.Select(x => x.SentBy), ct);
         string? Name(int? id) => id is int u ? users.GetValueOrDefault(u) : null;
 
         var reports = reportTests.Select(s =>
@@ -216,10 +280,12 @@ public sealed class ReportDeliveryService(IDbContextFactory<HpmDbContext> factor
             var copy = copies.GetValueOrDefault(s.ID);
             var state = copy?.DeliveredAt != null ? ReportCopyState.Delivered
                 : copy?.AtCounterAt != null ? ReportCopyState.AtCounter
+                : copy?.SentAt != null ? ReportCopyState.Sent
                 : Published(s.ID) ? ReportCopyState.NotFromLab
                 : ReportCopyState.InProgress;
             return new ReportCopy(s.ID, string.IsNullOrWhiteSpace(s.Name) ? $"Test #{s.ID}" : s.Name.Trim(), state,
-                copy?.AtCounterAt, Name(copy?.AtCounterBy), copy?.DeliveredAt, Name(copy?.DeliveredBy));
+                copy?.AtCounterAt, Name(copy?.AtCounterBy), copy?.DeliveredAt, Name(copy?.DeliveredBy),
+                copy?.SentAt, copy?.SentBy is int sender ? senders.GetValueOrDefault(sender) : null);
         }).ToList();
         return new ReportDeliveryInfo(bill.ID, bill.PatientName ?? "", bill.PatientID, bill.Contact, due, bill.PatientType == "2", reports);
     }
@@ -247,6 +313,23 @@ public static class ReportCounterScan
             return receipt.Info.Count(ReportCopyState.AtCounter) == 0
                 ? ("warn", i18n.T("Already delivered", "আগেই ডেলিভারি দেওয়া হয়েছে"), detail)
                 : ("warn", i18n.T("Already at the counter", "আগেই কাউন্টারে আছে"), detail);
+        return ("error", i18n.T("No published report", "কোনো রিপোর্ট Publish হয়নি"), detail);
+    }
+
+    // The 2-second message after a printed report is scanned in the lab to send it to the counter.
+    public static (string Kind, string Title, string Detail) DescribeSent(CounterReceipt receipt, long billId, HPM.Web.Localization.I18nService i18n)
+    {
+        var bill = $"B{billId:D8}";
+        if (receipt.Info is null) return ("error", i18n.T("Bill not found", "বিল পাওয়া যায়নি"), bill);
+        var detail = $"{bill} · {receipt.Info.PatientName}";
+        if (receipt.Received > 0)
+            return ("ok", i18n.T($"Sent to counter: {receipt.Received} report{(receipt.Received == 1 ? "" : "s")}", $"কাউন্টারে পাঠানো হলো: {receipt.Received}টি রিপোর্ট"), detail);
+        if (receipt.AlreadyThere > 0)
+            return receipt.Info.Count(ReportCopyState.Sent) > 0
+                ? ("warn", i18n.T("Already sent", "আগেই পাঠানো হয়েছে"), detail)
+                : receipt.Info.Count(ReportCopyState.AtCounter) > 0
+                    ? ("warn", i18n.T("Already at the counter", "আগেই কাউন্টারে আছে"), detail)
+                    : ("warn", i18n.T("Already delivered", "আগেই ডেলিভারি দেওয়া হয়েছে"), detail);
         return ("error", i18n.T("No published report", "কোনো রিপোর্ট Publish হয়নি"), detail);
     }
 }

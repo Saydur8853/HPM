@@ -315,10 +315,16 @@
     <PatientGuideModal OnClose="() => showGuide = false" />
 }
 
+<DiscountCardScanDialog CardNo="@scanCardNo" OpenedAt="scanCardAt" OnClose="() => scanCardNo = null"
+                        OnOpenPatient="OpenCardPatientAsync" OnNewPatient="RegisterCardHolderAsync" />
+
 @if (showNewPatientModal)
 {
     <NewPatientModal @ref="newPatientModal"
                      InitialContact="@newPatientInitialContact"
+                     InitialName="@cardPrefill?.Name"
+                     InitialSex="@cardPrefill?.Sex"
+                     InitialVoucher="@cardPrefill?.CardNo"
                      OnSaved="OnNewPatientSaved"
                      OnEditProfile="OnNewPatientEditProfile"
                      OnPrintCard="_ => showCardPreview = true"
@@ -1177,7 +1183,7 @@
 
     // ---------- New patient modal ----------
 
-    private async Task OpenNewPatientModalAsync(string? contact)
+    private async Task OpenNewPatientModalAsync(string? contact, DiscountCardScanDialog.Prefill? card = null)
     {
         if (showNewPatientModal) return;
         if (!await ConfirmDiscardAsync()) return;
@@ -1185,7 +1191,37 @@
         CloseIdSuggestions();
         ClosePhoneSuggestions();
         newPatientInitialContact = contact;
+        cardPrefill = card;
         showNewPatientModal = true;
+    }
+
+    // ---------- Discount card scanned into a search box ----------
+
+    private string? scanCardNo;
+    private long scanCardAt;
+    private DiscountCardScanDialog.Prefill? cardPrefill;
+
+    private void OpenCardScan(string cardNo)
+    {
+        CloseIdSuggestions();
+        ClosePhoneSuggestions();
+        scanCardNo = DiscountCardService.NormalizeCardNo(cardNo);
+        scanCardAt = DateTime.UtcNow.Ticks;
+    }
+
+    // The card is linked to the patient: open their profile.
+    private async Task OpenCardPatientAsync(string patientId)
+    {
+        scanCardNo = null;
+        idInput = patientId;
+        await SearchByIdAsync();
+    }
+
+    // Nobody registered with the card: registration with the card's name, phone and sex typed in.
+    private async Task RegisterCardHolderAsync(DiscountCardScanDialog.Prefill card)
+    {
+        scanCardNo = null;
+        await OpenNewPatientModalAsync(string.IsNullOrWhiteSpace(card.Phone) ? null : card.Phone.Trim(), card);
     }
 
     private Task RegisterNotFoundAsync()
@@ -1555,6 +1591,12 @@
         }
 
         var term = idInput.Trim();
+        if (DiscountCardService.LooksLikeCardNo(term))
+        {
+            idInput = string.Empty;
+            OpenCardScan(term);
+            return;
+        }
         if (term.StartsWith("HPM:PAT|", StringComparison.OrdinalIgnoreCase))
         {
             var match = System.Text.RegularExpressions.Regex.Match(term, @"REG:([^|]+)");
@@ -1646,6 +1688,12 @@
         notFoundTerm = null;
         if (string.IsNullOrWhiteSpace(editor.Contact)) return;
         var phone = editor.Contact.Trim();
+        if (editor.ID == 0 && DiscountCardService.LooksLikeCardNo(phone))
+        {
+            editor.Contact = null;
+            OpenCardScan(phone);
+            return;
+        }
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();

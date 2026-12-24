@@ -8393,6 +8393,21 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("int")
                         .HasColumnName("Created_By");
 
+                    b.Property<string>("HolderName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Holder_Name");
+
+                    b.Property<string>("HolderPhone")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasColumnName("Holder_Phone");
+
+                    b.Property<string>("HolderSex")
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)")
+                        .HasColumnName("Holder_Sex");
+
                     b.Property<DateTime?>("LinkedAt")
                         .HasColumnType("datetime2")
                         .HasColumnName("Linked_At");
@@ -8462,6 +8477,14 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("Memo_ID");
 
+                    b.Property<DateTime?>("SentAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("Sent_At");
+
+                    b.Property<int?>("SentBy")
+                        .HasColumnType("int")
+                        .HasColumnName("Sent_By");
+
                     b.Property<int>("ServiceID")
                         .HasColumnType("int")
                         .HasColumnName("Service_ID");
@@ -8469,6 +8492,8 @@ namespace HPM.Web.Data.Migrations
                     b.HasKey("ID");
 
                     b.HasIndex("AtCounterAt");
+
+                    b.HasIndex("SentAt");
 
                     b.HasIndex("DeliveredAt");
 
@@ -8521,6 +8546,42 @@ namespace HPM.Web.Data.Migrations
                     b.HasIndex("CardID");
 
                     b.ToTable("Discount_Card_Rate", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardHolder", b =>
+                {
+                    b.Property<long>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("ID"));
+
+                    b.Property<int>("CardID")
+                        .HasColumnType("int")
+                        .HasColumnName("Card_ID");
+
+                    b.Property<DateTime>("LinkedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("Linked_At");
+
+                    b.Property<int>("LinkedBy")
+                        .HasColumnType("int")
+                        .HasColumnName("Linked_By");
+
+                    b.Property<string>("PatientID")
+                        .IsRequired()
+                        .HasMaxLength(11)
+                        .HasColumnType("nvarchar(11)")
+                        .HasColumnName("Patient_ID");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("PatientID");
+
+                    b.HasIndex("CardID", "PatientID")
+                        .IsUnique();
+
+                    b.ToTable("Discount_Card_Holder", (string)null);
                 });
 
             modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardUse", b =>
@@ -8771,6 +8832,15 @@ namespace HPM.Web.Data.Migrations
                         .WithMany("Rates")
                         .HasForeignKey("CardID")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardHolder", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.DiscountCard", null)
+                        .WithMany()
+                        .HasForeignKey("CardID")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

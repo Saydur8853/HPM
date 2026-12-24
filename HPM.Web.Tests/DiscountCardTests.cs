@@ -132,7 +132,7 @@ public sealed class DiscountCardTests
     }
 
     [Fact]
-    public async Task Registration_links_a_card_to_one_patient_only_and_keeps_it_in_the_history()
+    public async Task A_card_can_be_linked_to_a_family_and_each_link_is_kept_in_the_history()
     {
         var factory = new Factory();
         await using (var db = factory.CreateDbContext())
@@ -146,19 +146,58 @@ public sealed class DiscountCardTests
         await using (var db = factory.CreateDbContext())
         {
             await DiscountCardService.LinkAsync(db, " dc70000001 ", "P0000000001", 5);
-            var (_, problem) = await DiscountCardService.CheckLinkAsync(db, card.CardNo, null, Today);
-            Assert.Contains("already linked to patient P0000000001", problem);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => DiscountCardService.LinkAsync(db, card.CardNo, "P0000000002", 5));
+            Assert.Null((await DiscountCardService.CheckLinkAsync(db, card.CardNo, null, Today)).Problem);
+            await DiscountCardService.LinkAsync(db, card.CardNo, "P0000000001", 5); // again: nothing changes
         }
+        await service.LinkPatientsAsync(card.CardNo, ["P0000000002"], 6);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.LinkPatientsAsync(card.CardNo, ["P0000000099"], 6));
 
         var detail = (await service.FindAsync(card.CardNo))!;
-        Assert.Equal("P0000000001", detail.Row.Card.PatientID);
-        Assert.Equal("Rahima", detail.Row.HolderName);
-        var linked = Assert.Single(detail.History);
-        Assert.Equal(DiscountCardActions.Linked, linked.Action);
-        Assert.Equal("Rahima", linked.PatientName);
+        Assert.Equal("P0000000001", detail.Row.Card.PatientID); // the first holder
+        Assert.Equal(["P0000000001", "P0000000002"], detail.Row.Holders.Select(x => x.PatientID));
+        Assert.Equal("Rahima +1", detail.Row.HolderName);
+        Assert.Equal(2, detail.History.Count(x => x.Action == DiscountCardActions.Linked));
         Assert.Equal(0, detail.Row.Uses);
-        Assert.Single(await service.ListAsync("Rahima"));
+        Assert.Single(await service.ListAsync("Karim"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.DeleteAsync(card.ID));
+    }
+
+    [Fact]
+    public async Task A_scanned_card_offers_the_patients_registered_with_its_holders_phone_or_none_for_registration()
+    {
+        var factory = new Factory();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Registrations.AddRange(
+                Patient("P0000000001", "Md. Ashraful Islam", "+880 1710-620777"),
+                Patient("P0000000002", "Rina Begum", "01710620777"),
+                Patient("P0000000003", "Someone Else", "01811111111"));
+            await db.SaveChangesAsync();
+        }
+        var service = new DiscountCardService(factory);
+        var made = Assert.Single(await service.CreateAsync(Terms() with { HolderName = " Ashraful Islam ", HolderPhone = "01710620777", HolderSex = "Male" }, 1, 7));
+        Assert.Equal(("Ashraful Islam", "01710620777", "Male"), (made.HolderName, made.HolderPhone, made.HolderSex));
+        Assert.Contains("phone", DiscountCardService.ValidateTerms(Terms() with { HolderPhone = "call me" }));
+        Assert.Contains("sex", DiscountCardService.ValidateTerms(Terms() with { HolderSex = "X" }));
+
+        // Same phone, written differently: both offered, the one with the holder's name first.
+        var scan = await service.ScanAsync(made.CardNo);
+        Assert.Null(scan.Problem);
+        Assert.Equal(["P0000000001", "P0000000002"], scan.Patients.Select(x => x.PatientID));
+        Assert.True(scan.Patients[0].NameMatches);
+        Assert.All(scan.Patients, x => Assert.False(x.Linked));
+
+        // The family is linked: they come first, marked linked.
+        await service.LinkPatientsAsync(made.CardNo, ["P0000000002", "P0000000001"], 6);
+        Assert.All((await service.ScanAsync(made.CardNo)).Patients, x => Assert.True(x.Linked));
+        Assert.Single(await service.ListAsync("01710620777"));
+
+        // A duplicate is a blank card of the campaign; nobody has its phone, so registration opens.
+        var copy = Assert.Single(await service.DuplicateAsync(made.ID, 1, 7));
+        Assert.Null(copy.HolderName);
+        Assert.Empty((await service.ScanAsync(copy.CardNo)).Patients);
+        Assert.True(DiscountCardService.LooksLikeCardNo(" dc70000002 "));
+        Assert.False(DiscountCardService.LooksLikeCardNo("P0000000001"));
     }
 
     [Fact]
@@ -229,7 +268,7 @@ public sealed class DiscountCardTests
         return factory;
     }
 
-    private static Registration Patient(string id, string name) => new() { PatientID = id, Name = name, Sex = "Female", TransDate = DateTime.Now };
+    private static Registration Patient(string id, string name, string? contact = null) => new() { PatientID = id, Name = name, Sex = "Female", Contact = contact, TransDate = DateTime.Now };
 
     private sealed class Factory : IDbContextFactory<HpmDbContext>
     {

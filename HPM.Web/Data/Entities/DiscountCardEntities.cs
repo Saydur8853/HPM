@@ -3,8 +3,9 @@ using System.ComponentModel.DataAnnotations;
 namespace HPM.Web.Data.Entities;
 
 /// <summary>
-/// A printed discount card (DC70000001…). A campaign's cards share its validity, discounts and use limit; a card is
-/// linked to one patient when it is scanned at registration. The discounts are shown to the person billing, who enters them.
+/// A printed discount card (DC70000001…). A campaign's cards share its validity, discounts and use limit. A card may be
+/// made out to someone (holder name, phone, sex); when it is scanned it is linked to one or more patients (a family can
+/// share a card). The discounts are shown to the person billing, who enters them.
 /// </summary>
 public sealed class DiscountCard
 {
@@ -19,7 +20,12 @@ public sealed class DiscountCard
     public int? UseLimit { get; set; }
     /// <summary>A deactivated card cannot be linked or used until it is activated again.</summary>
     public bool IsActive { get; set; } = true;
-    /// <summary>The holder: the patient the card was linked to.</summary>
+    /// <summary>Who the card was made out to, typed when it was created (optional). Prefills registration when scanned.</summary>
+    [StringLength(100)] public string? HolderName { get; set; }
+    [StringLength(20)] public string? HolderPhone { get; set; }
+    /// <summary>Male, Female or Other.</summary>
+    [StringLength(10)] public string? HolderSex { get; set; }
+    /// <summary>The first patient the card was linked to. Every linked patient is in <see cref="DiscountCardHolder"/>.</summary>
     [StringLength(11)] public string? PatientID { get; set; }
     public DateTime? LinkedAt { get; set; }
     public int? LinkedBy { get; set; }
@@ -54,6 +60,16 @@ public sealed class DiscountCardRate
         var list = ids.Distinct().OrderBy(x => x).ToList();
         return list.Count == 0 ? "" : "," + string.Join(",", list) + ",";
     }
+}
+
+/// <summary>A patient the card is linked to; a family can share one card.</summary>
+public sealed class DiscountCardHolder
+{
+    public long ID { get; set; }
+    public int CardID { get; set; }
+    [Required, StringLength(11)] public string PatientID { get; set; } = "";
+    public DateTime LinkedAt { get; set; } = DateTime.Now;
+    public int LinkedBy { get; set; }
 }
 
 /// <summary>One entry in a card's history: linked to a patient, or used.</summary>

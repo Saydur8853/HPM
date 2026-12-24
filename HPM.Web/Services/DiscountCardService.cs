@@ -8,9 +8,11 @@ namespace HPM.Web.Services;
 
 /// <summary>
 /// Discount cards: numbered DC70000001, DC70000002… A card is created with its campaign, validity, discounts and use
-/// limit; duplicates copy those terms under new numbers. A card carries one discount per group of service categories
-/// (Imaging 10%, Pathology 20%, all other services 5% …). Scanning a card at patient registration links it to that
-/// patient (the holder); each use is kept in the card's history. The discount itself is entered by the person billing.
+/// limit, and optionally who it is made out to (holder name, phone, sex); duplicates copy the terms, not the holder, under
+/// new numbers. A card carries one discount per group of service categories (Imaging 10%, Pathology 20%, all other
+/// services 5% …). Scanning a card links it to one or more patients: the patients registered with the holder's phone are
+/// offered, otherwise registration opens with the holder's details. Each link and use is kept in the card's history.
+/// The discount itself is entered by the person billing.
 /// </summary>
 public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
 {
@@ -24,13 +26,49 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
     /// <summary>One discount: for the listed service categories, or with none, for every service the others do not cover.</summary>
     public sealed record RateTerms(string Label, IReadOnlyList<int> CategoryIDs, string DiscountType, decimal DiscountValue);
 
-    public sealed record CardTerms(string CampaignName, DateTime ValidFrom, DateTime ValidTo, IReadOnlyList<RateTerms> Rates, int? UseLimit);
+    public sealed record CardTerms(string CampaignName, DateTime ValidFrom, DateTime ValidTo, IReadOnlyList<RateTerms> Rates, int? UseLimit,
+        string? HolderName = null, string? HolderPhone = null, string? HolderSex = null);
+
+    public static readonly string[] Sexes = ["Male", "Female", "Other"];
 
     /// <summary>A service category a discount can cover, with how many services it has.</summary>
     public sealed record CategoryOption(int ID, string Name, int Services);
 
-    /// <summary>A card with its holder's name and how often it has been used.</summary>
-    public sealed record CardRow(DiscountCard Card, string? HolderName, int Uses, DateTime? LastUsedAt);
+    /// <summary>A patient a card is linked to.</summary>
+    public sealed record CardHolderRow(string PatientID, string? Name);
+
+    /// <summary>A card with the patients it is linked to and how often it has been used.</summary>
+    public sealed record CardRow(DiscountCard Card, IReadOnlyList<CardHolderRow> Holders, int Uses, DateTime? LastUsedAt)
+    {
+        /// <summary>"Ashraful Islam", or "Ashraful Islam +2" for a family.</summary>
+        public string? HolderName => Holders.Count == 0 ? null
+            : (Holders[0].Name ?? Holders[0].PatientID) + (Holders.Count > 1 ? $" +{Holders.Count - 1}" : "");
+    }
+
+    /// <summary>A registered patient offered when a card is scanned: linked already, or registered with the holder's phone.</summary>
+    public sealed record ScanPatient(string PatientID, string Name, string? Contact, string? Sex, bool Linked, bool NameMatches);
+
+    /// <summary>
+    /// A scanned card: why it cannot be used (null when it can), the patients it is linked to and the ones registered
+    /// with its holder's phone, linked first, then a name like the holder's.
+    /// </summary>
+    public sealed record CardScan(DiscountCard? Card, string? Problem, IReadOnlyList<ScanPatient> Patients);
+
+    /// <summary>DC and eight digits: a discount card number rather than a patient ID or phone.</summary>
+    public static bool LooksLikeCardNo(string? text)
+    {
+        var t = NormalizeCardNo(text);
+        return t.Length == 10 && t.StartsWith(Prefix, StringComparison.Ordinal) && t[2..].All(char.IsAsciiDigit);
+    }
+
+    /// <summary>A Bangladesh mobile number as 01XXXXXXXXX (from +8801…, 8801…, 1…), or the digits as given.</summary>
+    public static string PhoneKey(string? phone)
+    {
+        var digits = new string((phone ?? "").Where(char.IsAsciiDigit).ToArray());
+        if (digits.StartsWith("880", StringComparison.Ordinal) && digits.Length == 13) digits = "0" + digits[3..];
+        else if (digits.Length == 10 && digits[0] == '1') digits = "0" + digits;
+        return digits;
+    }
 
     public sealed record CardHistoryEntry(DateTime At, string Action, string? PatientID, string? PatientName, int UserID);
 
@@ -58,6 +96,11 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
             if (rate.CategoryIDs.Any(id => !seen.Add(id))) return "A service category can be in only one discount of the card.";
         }
         if (terms.Rates.Count(r => r.CategoryIDs.Count == 0) > 1) return "Only one discount can be for all other services.";
+        if ((terms.HolderName ?? "").Trim().Length > 100) return "Keep the card holder's name within 100 characters.";
+        var phone = (terms.HolderPhone ?? "").Trim();
+        if (phone.Length > 0 && (phone.Length > 20 || !phone.All(c => char.IsAsciiDigit(c) || c is '+' or '-' or ' ') || PhoneKey(phone).Length < 6))
+            return "Enter the card holder's phone number in digits.";
+        if (!string.IsNullOrWhiteSpace(terms.HolderSex) && !Sexes.Contains(terms.HolderSex.Trim())) return "Choose the card holder's sex: Male, Female or Other.";
         return null;
     }
 
@@ -113,6 +156,7 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
             card.ValidFrom = named.ValidFrom.Date;
             card.ValidTo = named.ValidTo.Date;
             card.UseLimit = named.UseLimit;
+            (card.HolderName, card.HolderPhone, card.HolderSex) = Holder(named);
             db.DiscountCardRates.RemoveRange(card.Rates);
             card.Rates = NewRates(named.Rates);
             await db.SaveChangesAsync(ct);
@@ -171,6 +215,12 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
             SortOrder = i + 1
         }).ToList();
 
+    private static (string? Name, string? Phone, string? Sex) Holder(CardTerms terms) =>
+        (Blank(terms.HolderName), Blank(terms.HolderPhone), Blank(terms.HolderSex));
+
+    private static string? Blank(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+
+    // The terms only: a duplicate is a blank card of the same campaign, not made out to the same person.
     public static CardTerms TermsOf(DiscountCard card) => new(card.CampaignName, card.ValidFrom, card.ValidTo,
         Ordered(card).Select(r => new RateTerms(r.Label, r.Categories, r.DiscountType, r.DiscountValue)).ToList(), card.UseLimit);
 
@@ -192,8 +242,12 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
         var next = await NextNumberAsync(db, ct);
         if (next + count - 1 > 99999999) throw new InvalidOperationException("Discount card numbers have run out for the DC format.");
         var now = DateTime.Now;
+        var (holderName, holderPhone, holderSex) = Holder(terms);
         var cards = Enumerable.Range(0, count).Select(i => new DiscountCard
         {
+            HolderName = holderName,
+            HolderPhone = holderPhone,
+            HolderSex = holderSex,
             CardNo = Prefix + (next + i).ToString(CultureInfo.InvariantCulture),
             CampaignName = terms.CampaignName.Trim(),
             ValidFrom = terms.ValidFrom.Date,
@@ -218,16 +272,23 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
             ? number + 1 : FirstNumber;
     }
 
-    /// <summary>The latest cards, newest first; the search matches card number, campaign, patient ID or holder name.</summary>
+    /// <summary>The latest cards, newest first; the search matches card number, campaign, the name or phone the card was
+    /// made out to, or a linked patient's ID or name.</summary>
     public async Task<List<CardRow>> ListAsync(string? search, int take = 300, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var term = (search ?? "").Trim();
-        var holders = db.Registrations.Select(x => new { x.PatientID, x.Name });
         var query = db.DiscountCards.AsNoTracking().Include(x => x.Rates).AsSplitQuery();
         if (term.Length > 0)
-            query = query.Where(x => x.CardNo.Contains(term) || x.CampaignName.Contains(term) || (x.PatientID != null && x.PatientID.Contains(term))
-                || holders.Any(h => h.PatientID == x.PatientID && h.Name.Contains(term)));
+        {
+            var linked = from h in db.DiscountCardHolders
+                         join r in db.Registrations on h.PatientID equals r.PatientID
+                         where h.PatientID.Contains(term) || r.Name.Contains(term)
+                         select h.CardID;
+            query = query.Where(x => x.CardNo.Contains(term) || x.CampaignName.Contains(term)
+                || (x.HolderName != null && x.HolderName.Contains(term)) || (x.HolderPhone != null && x.HolderPhone.Contains(term))
+                || linked.Contains(x.ID));
+        }
         var cards = await query.OrderByDescending(x => x.ID).Take(take).ToListAsync(ct);
         return await RowsAsync(db, cards, ct);
     }
@@ -253,17 +314,22 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
         var uses = await db.DiscountCardUses.AsNoTracking().Where(x => cardIds.Contains(x.CardID) && x.Action == DiscountCardActions.Used)
             .GroupBy(x => x.CardID).Select(g => new { CardID = g.Key, Count = g.Count(), Last = g.Max(x => x.At) })
             .ToDictionaryAsync(x => x.CardID, ct);
-        var patientIds = cards.Where(x => x.PatientID != null).Select(x => x.PatientID!).Distinct().ToArray();
+        var links = await db.DiscountCardHolders.AsNoTracking().Where(x => cardIds.Contains(x.CardID))
+            .OrderBy(x => x.LinkedAt).ThenBy(x => x.ID).Select(x => new { x.CardID, x.PatientID }).ToListAsync(ct);
+        var patientIds = links.Select(x => x.PatientID).Distinct().ToArray();
         var names = await db.Registrations.AsNoTracking().Where(x => patientIds.Contains(x.PatientID)).ToDictionaryAsync(x => x.PatientID, x => x.Name, ct);
+        var holders = links.GroupBy(x => x.CardID).ToDictionary(g => g.Key,
+            g => (IReadOnlyList<CardHolderRow>)g.Select(x => new CardHolderRow(x.PatientID, names.GetValueOrDefault(x.PatientID))).ToList());
         return cards.Select(c => new CardRow(c,
-            c.PatientID != null && names.TryGetValue(c.PatientID, out var name) ? name : null,
+            holders.GetValueOrDefault(c.ID) ?? [],
             uses.TryGetValue(c.ID, out var u) ? u.Count : 0,
             uses.TryGetValue(c.ID, out var last) ? last.Last : null)).ToList();
     }
 
     /// <summary>
-    /// Why this card cannot be linked to the patient, or null when it can: it must exist, not be expired and not be
-    /// linked to someone else, and be active. <paramref name="patientId"/> is null for a patient not saved yet.
+    /// Why this card cannot be linked, or null when it can: it must exist, be active and not be expired. A card may be
+    /// linked to several patients (a family), so a card already linked to someone can be linked to another patient too.
+    /// <paramref name="patientId"/> is null for a patient not saved yet.
     /// </summary>
     public static async Task<(DiscountCard? Card, string? Problem)> CheckLinkAsync(HpmDbContext db, string? cardNo, string? patientId, DateTime today, CancellationToken ct = default)
     {
@@ -272,34 +338,84 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
         if (card == null) return (null, $"Discount card {number} was not found.");
         if (!card.IsActive) return (card, $"Discount card {card.CardNo} is deactivated.");
         if (today.Date > card.ValidTo.Date) return (card, $"Discount card {card.CardNo} expired on {card.ValidTo:dd/MM/yyyy}.");
-        if (card.PatientID != null && card.PatientID != patientId) return (card, $"Discount card {card.CardNo} is already linked to patient {card.PatientID}.");
         return (card, null);
     }
 
-    /// <summary>Links the card to the patient inside the caller's transaction (patient registration).</summary>
+    /// <summary>Links the card to the patient inside the caller's transaction (patient registration). Linked already: nothing changes.</summary>
     public static async Task<DiscountCard> LinkAsync(HpmDbContext db, string? cardNo, string patientId, int user, CancellationToken ct = default)
     {
         var (card, problem) = await CheckLinkAsync(db, cardNo, patientId, DateTime.Today, ct);
         if (problem != null) throw new InvalidOperationException(problem);
-        if (card!.PatientID == patientId) return card;
-        card.PatientID = patientId;
-        card.LinkedAt = DateTime.Now;
-        card.LinkedBy = user;
-        db.DiscountCardUses.Add(new DiscountCardUse { CardID = card.ID, Action = DiscountCardActions.Linked, PatientID = patientId, UserID = user, At = card.LinkedAt.Value });
+        if (await db.DiscountCardHolders.AnyAsync(x => x.CardID == card!.ID && x.PatientID == patientId, ct)) return card!;
+        var now = DateTime.Now;
+        db.DiscountCardHolders.Add(new DiscountCardHolder { CardID = card!.ID, PatientID = patientId, LinkedAt = now, LinkedBy = user });
+        if (card.PatientID == null)
+        {
+            card.PatientID = patientId;
+            card.LinkedAt = now;
+            card.LinkedBy = user;
+        }
+        db.DiscountCardUses.Add(new DiscountCardUse { CardID = card.ID, Action = DiscountCardActions.Linked, PatientID = patientId, UserID = user, At = now });
         await db.SaveChangesAsync(ct);
         return card;
     }
 
-    /// <summary>Links an existing patient to the card (from the Discount Card page).</summary>
+    /// <summary>Links existing patients to the card (Discount Card page, or the patients chosen when it was scanned).</summary>
     public Task LinkToPatientAsync(string? cardNo, string? patientId, int user, CancellationToken ct = default) =>
+        LinkPatientsAsync(cardNo, [patientId ?? ""], user, ct);
+
+    public Task LinkPatientsAsync(string? cardNo, IReadOnlyCollection<string> patientIds, int user, CancellationToken ct = default) =>
         ResilientTransaction.ExecuteAsync(factory, async db =>
         {
-            var id = (patientId ?? "").Trim().ToUpperInvariant();
-            if (id.Length == 0 || !await db.Registrations.AnyAsync(x => x.PatientID == id, ct))
-                throw new ArgumentException($"Patient {id} was not found.");
-            await LinkAsync(db, cardNo, id, user, ct);
+            var ids = patientIds.Select(x => x.Trim().ToUpperInvariant()).Where(x => x.Length > 0).Distinct().ToList();
+            if (ids.Count == 0) throw new ArgumentException("Choose the patient to link.");
+            var found = await db.Registrations.Where(x => ids.Contains(x.PatientID)).Select(x => x.PatientID).ToListAsync(ct);
+            var missing = ids.FirstOrDefault(id => !found.Contains(id));
+            if (missing != null) throw new ArgumentException($"Patient {missing} was not found.");
+            foreach (var id in ids) await LinkAsync(db, cardNo, id, user, ct);
             return true;
         }, IsolationLevel.Serializable, ct);
+
+    /// <summary>
+    /// A card scanned at billing or on the Patients page: the patients it is linked to, and the patients registered with
+    /// the phone it was made out to. None: register a new patient with the holder's details.
+    /// </summary>
+    public async Task<CardScan> ScanAsync(string? cardNo, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var (card, problem) = await CheckLinkAsync(db, cardNo, null, DateTime.Today, ct);
+        if (card == null || problem != null) return new CardScan(card, problem, []);
+        var linkedIds = await db.DiscountCardHolders.AsNoTracking().Where(x => x.CardID == card.ID)
+            .OrderBy(x => x.LinkedAt).ThenBy(x => x.ID).Select(x => x.PatientID).ToListAsync(ct);
+        var people = await db.Registrations.AsNoTracking().Where(x => linkedIds.Contains(x.PatientID))
+            .Select(x => new { x.PatientID, x.Name, x.Contact, x.Sex }).ToListAsync(ct);
+        var phone = PhoneKey(card.HolderPhone);
+        if (phone.Length >= 6)
+        {
+            // The number as typed differs (+880…, spaces, dashes): narrow on its last digits, then compare the whole number.
+            var tail = phone[^Math.Min(phone.Length, 10)..];
+            var sameNumber = await db.Registrations.AsNoTracking()
+                .Where(x => x.Contact != null && x.Contact.Replace(" ", "").Replace("-", "").Contains(tail))
+                .OrderByDescending(x => x.ID).Take(50).Select(x => new { x.PatientID, x.Name, x.Contact, x.Sex }).ToListAsync(ct);
+            people.AddRange(sameNumber.Where(x => PhoneKey(x.Contact) == phone && people.All(p => p.PatientID != x.PatientID)));
+        }
+        var holderName = NameKey(card.HolderName);
+        var patients = people
+            .Select(x => new ScanPatient(x.PatientID, x.Name ?? "", x.Contact, x.Sex, linkedIds.Contains(x.PatientID),
+                holderName.Length > 0 && NameKey(x.Name) == holderName))
+            .OrderByDescending(x => x.Linked).ThenBy(x => x.Linked ? linkedIds.IndexOf(x.PatientID) : 0)
+            .ThenByDescending(x => x.NameMatches)
+            .ToList();
+        return new CardScan(card, null, patients);
+    }
+
+    // Names compared without case, titles (Mr., Md.) and spacing.
+    private static string NameKey(string? name)
+    {
+        var words = (name ?? "").ToUpperInvariant().Split([' ', '.', ','], StringSplitOptions.RemoveEmptyEntries)
+            .Where(w => w is not ("MR" or "MRS" or "MS" or "MISS" or "MD" or "MST" or "DR" or "MOST" or "MOHAMMAD" or "MOHAMMED"));
+        return string.Join(" ", words);
+    }
 
     /// <summary>Keeps one use of the card in its history. The card must be valid today and have uses left.</summary>
     public Task<DiscountCardUse> RecordUseAsync(string? cardNo, int user, CancellationToken ct = default) =>
@@ -329,7 +445,8 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
         ResilientTransaction.ExecuteAsync(factory, async db =>
         {
             var card = await db.DiscountCards.Include(x => x.Rates).SingleOrDefaultAsync(x => x.ID == cardId, ct) ?? throw new ArgumentException("The card was not found.");
-            if (card.PatientID != null || await db.DiscountCardUses.AnyAsync(x => x.CardID == cardId, ct))
+            if (card.PatientID != null || await db.DiscountCardHolders.AnyAsync(x => x.CardID == cardId, ct)
+                || await db.DiscountCardUses.AnyAsync(x => x.CardID == cardId, ct))
                 throw new InvalidOperationException($"Discount card {card.CardNo} has been linked or used, so it is kept. Deactivate it instead.");
             db.DiscountCards.Remove(card);
             await db.SaveChangesAsync(ct);
