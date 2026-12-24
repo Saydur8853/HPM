@@ -109,12 +109,12 @@ public sealed class DiscountCardHolder
     public int LinkedBy { get; set; }
 }
 
-/// <summary>One entry in a card's history: linked to a patient, or used.</summary>
+/// <summary>One entry in a card's history: linked to a patient, unlinked from one, or used.</summary>
 public sealed class DiscountCardUse
 {
     public long ID { get; set; }
     public int CardID { get; set; }
-    /// <summary>"Linked" or "Used".</summary>
+    /// <summary>"Linked", "Unlinked" or "Used".</summary>
     [Required, StringLength(20)] public string Action { get; set; } = DiscountCardActions.Used;
     [StringLength(11)] public string? PatientID { get; set; }
     public int UserID { get; set; }
@@ -130,5 +130,6 @@ public static class DiscountCardTypes
 public static class DiscountCardActions
 {
     public const string Linked = "Linked";
+    public const string Unlinked = "Unlinked";
     public const string Used = "Used";
 }

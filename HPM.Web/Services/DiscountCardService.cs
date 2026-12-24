@@ -569,6 +569,34 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
         }, IsolationLevel.Serializable, ct);
 
     /// <summary>
+    /// Takes a patient off the card (linked by mistake, or no longer in the family). The card stays, with the other
+    /// patients; the unlink is kept in its history.
+    /// </summary>
+    public Task UnlinkAsync(string? cardNo, string? patientId, int user, CancellationToken ct = default) =>
+        ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            var number = NormalizeCardNo(cardNo);
+            var id = (patientId ?? "").Trim().ToUpperInvariant();
+            var card = await db.DiscountCards.SingleOrDefaultAsync(x => x.CardNo == number, ct)
+                ?? throw new ArgumentException($"Discount card {number} was not found.");
+            var link = await db.DiscountCardHolders.SingleOrDefaultAsync(x => x.CardID == card.ID && x.PatientID == id, ct)
+                ?? throw new InvalidOperationException($"Discount card {card.CardNo} is not linked to patient {id}.");
+            db.DiscountCardHolders.Remove(link);
+            if (card.PatientID == id)
+            {
+                // The next linked patient becomes the first holder, or none is left.
+                var next = await db.DiscountCardHolders.Where(x => x.CardID == card.ID && x.ID != link.ID)
+                    .OrderBy(x => x.LinkedAt).ThenBy(x => x.ID).FirstOrDefaultAsync(ct);
+                card.PatientID = next?.PatientID;
+                card.LinkedAt = next?.LinkedAt;
+                card.LinkedBy = next?.LinkedBy;
+            }
+            db.DiscountCardUses.Add(new DiscountCardUse { CardID = card.ID, Action = DiscountCardActions.Unlinked, PatientID = id, UserID = user, At = DateTime.Now });
+            await db.SaveChangesAsync(ct);
+            return true;
+        }, IsolationLevel.Serializable, ct);
+
+    /// <summary>
     /// A card scanned at billing or on the Patients page: the patients it is linked to, and the patients registered with
     /// the phone it was made out to. None: register a new patient with the holder's details.
     /// </summary>
@@ -632,14 +660,19 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
             return use;
         }, IsolationLevel.Serializable, ct);
 
-    /// <summary>Deletes a card made by mistake: only one that was never linked or used.</summary>
+    /// <summary>
+    /// Deletes a card made by mistake: one that was never used and is linked to no patient now (unlink them first).
+    /// Its link history goes with it.
+    /// </summary>
     public Task DeleteAsync(int cardId, CancellationToken ct = default) =>
         ResilientTransaction.ExecuteAsync(factory, async db =>
         {
             var card = await db.DiscountCards.Include(x => x.Rates).SingleOrDefaultAsync(x => x.ID == cardId, ct) ?? throw new ArgumentException("The card was not found.");
-            if (card.PatientID != null || await db.DiscountCardHolders.AnyAsync(x => x.CardID == cardId, ct)
-                || await db.DiscountCardUses.AnyAsync(x => x.CardID == cardId, ct))
-                throw new InvalidOperationException($"Discount card {card.CardNo} has been linked or used, so it is kept. Deactivate it instead.");
+            if (await db.DiscountCardUses.AnyAsync(x => x.CardID == cardId && x.Action == DiscountCardActions.Used, ct))
+                throw new InvalidOperationException($"Discount card {card.CardNo} has been used, so it is kept. Deactivate it instead.");
+            if (card.PatientID != null || await db.DiscountCardHolders.AnyAsync(x => x.CardID == cardId, ct))
+                throw new InvalidOperationException($"Discount card {card.CardNo} is linked to a patient. Unlink the patient first, then delete it.");
+            db.DiscountCardUses.RemoveRange(await db.DiscountCardUses.Where(x => x.CardID == cardId).ToListAsync(ct));
             db.DiscountCards.Remove(card);
             await db.SaveChangesAsync(ct);
             return true;

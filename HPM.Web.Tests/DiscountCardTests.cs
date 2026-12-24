@@ -236,7 +236,21 @@ public sealed class DiscountCardTests
         Assert.Equal(2, detail.History.Count(x => x.Action == DiscountCardActions.Linked));
         Assert.Equal(0, detail.Row.Uses);
         Assert.Single(await service.ListAsync("Karim"));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.DeleteAsync(card.ID));
+        Assert.Contains("Unlink", (await Assert.ThrowsAsync<InvalidOperationException>(() => service.DeleteAsync(card.ID))).Message);
+
+        // Unlinking the first holder makes the next one first; the unlink is kept in the history.
+        await service.UnlinkAsync(card.CardNo, "p0000000001", 6);
+        detail = (await service.FindAsync(card.CardNo))!;
+        Assert.Equal("P0000000002", detail.Row.Card.PatientID);
+        Assert.Equal(["P0000000002"], detail.Row.Holders.Select(x => x.PatientID));
+        Assert.Equal("P0000000001", detail.History.First(x => x.Action == DiscountCardActions.Unlinked).PatientID);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.UnlinkAsync(card.CardNo, "P0000000001", 6));
+
+        // With nobody linked and no use, the card can be deleted with its history.
+        await service.UnlinkAsync(card.CardNo, "P0000000002", 6);
+        Assert.Null((await service.FindAsync(card.CardNo))!.Row.Card.PatientID);
+        await service.DeleteAsync(card.ID);
+        Assert.Null(await service.FindAsync(card.CardNo));
     }
 
     [Fact]
