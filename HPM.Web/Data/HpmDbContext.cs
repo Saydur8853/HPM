@@ -119,6 +119,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<DiscountCardUse> DiscountCardUses => Set<DiscountCardUse>();
     public DbSet<DiscountCardHolder> DiscountCardHolders => Set<DiscountCardHolder>();
     public DbSet<DiscountCardRate> DiscountCardRates => Set<DiscountCardRate>();
+    public DbSet<DiscountCampaign> DiscountCampaigns => Set<DiscountCampaign>();
+    public DbSet<DiscountCampaignRate> DiscountCampaignRates => Set<DiscountCampaignRate>();
     public DbSet<ReportDelivery> ReportDeliveries => Set<ReportDelivery>();
     public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
     public DbSet<LabGatewayIncomingResult> LabGatewayIncomingResults => Set<LabGatewayIncomingResult>();
@@ -232,8 +234,30 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
 
     private static void ConfigureDiscountCards(ModelBuilder b)
     {
+        var campaign = b.Entity<DiscountCampaign>();
+        campaign.ToTable("Discount_Campaign"); campaign.HasKey(x => x.ID);
+        campaign.Property(x => x.ValidFrom).HasColumnName("Valid_From").HasColumnType("date");
+        campaign.Property(x => x.ValidTo).HasColumnName("Valid_To").HasColumnType("date");
+        campaign.Property(x => x.UseLimit).HasColumnName("Use_Limit");
+        campaign.Property(x => x.CreatedAt).HasColumnName("Created_At");
+        campaign.Property(x => x.CreatedBy).HasColumnName("Created_By");
+        campaign.HasIndex(x => x.Name);
+        campaign.HasMany(x => x.Rates).WithOne().HasForeignKey(x => x.CampaignID).OnDelete(DeleteBehavior.Cascade);
+        var campaignRate = b.Entity<DiscountCampaignRate>();
+        campaignRate.ToTable("Discount_Campaign_Rate"); campaignRate.HasKey(x => x.ID);
+        campaignRate.Property(x => x.CampaignID).HasColumnName("Campaign_ID");
+        campaignRate.Property(x => x.CategoryIDs).HasColumnName("Category_IDs");
+        campaignRate.Property(x => x.DiscountType).HasColumnName("Discount_Type");
+        campaignRate.Property(x => x.DiscountValue).HasColumnName("Discount_Value").HasPrecision(18, 2);
+        campaignRate.Property(x => x.SortOrder).HasColumnName("Sort_Order");
+        campaignRate.Ignore(x => x.Categories);
+        campaignRate.HasIndex(x => x.CampaignID);
+
         var card = b.Entity<DiscountCard>();
         card.ToTable("Discount_Card"); card.HasKey(x => x.ID);
+        card.Property(x => x.CampaignID).HasColumnName("Campaign_ID");
+        card.HasIndex(x => x.CampaignID);
+        card.HasOne<DiscountCampaign>().WithMany().HasForeignKey(x => x.CampaignID).OnDelete(DeleteBehavior.Restrict);
         card.Property(x => x.CardNo).HasColumnName("Card_No");
         card.Property(x => x.CampaignName).HasColumnName("Campaign_Name");
         card.Property(x => x.ValidFrom).HasColumnName("Valid_From").HasColumnType("date");

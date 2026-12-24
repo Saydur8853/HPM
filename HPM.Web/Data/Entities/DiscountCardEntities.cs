@@ -3,6 +3,41 @@ using System.ComponentModel.DataAnnotations;
 namespace HPM.Web.Data.Entities;
 
 /// <summary>
+/// A discount campaign: its name, validity, discounts and use limit, set once. Its cards are made under it with only who
+/// each card is for (name, phone, sex); every card keeps a copy of the campaign's terms, and a change to the campaign is
+/// copied to all its cards.
+/// </summary>
+public sealed class DiscountCampaign
+{
+    public int ID { get; set; }
+    [Required, StringLength(150)] public string Name { get; set; } = "";
+    public DateTime ValidFrom { get; set; }
+    public DateTime ValidTo { get; set; }
+    /// <summary>One discount per group of service categories, in order (as on the cards).</summary>
+    public List<DiscountCampaignRate> Rates { get; set; } = [];
+    /// <summary>How many times each card may be used; null = unlimited.</summary>
+    public int? UseLimit { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.Now;
+    public int CreatedBy { get; set; }
+}
+
+/// <summary>One discount of a campaign; its cards get the same discount.</summary>
+public sealed class DiscountCampaignRate
+{
+    public int ID { get; set; }
+    public int CampaignID { get; set; }
+    [Required, StringLength(60)] public string Label { get; set; } = "";
+    /// <summary>Service category IDs as ",9,10,15,"; empty for all other services.</summary>
+    [Required, StringLength(500)] public string CategoryIDs { get; set; } = "";
+    [Required, StringLength(10)] public string DiscountType { get; set; } = DiscountCardTypes.Percent;
+    public decimal DiscountValue { get; set; }
+    public int SortOrder { get; set; }
+
+    public IReadOnlyList<int> Categories => CategoryIDs.Split(',', StringSplitOptions.RemoveEmptyEntries)
+        .Select(x => int.TryParse(x, out var id) ? id : 0).Where(x => x > 0).ToList();
+}
+
+/// <summary>
 /// A printed discount card (DC70000001…). A campaign's cards share its validity, discounts and use limit. A card may be
 /// made out to someone (holder name, phone, sex); when it is scanned it is linked to one or more patients (a family can
 /// share a card). The discounts are shown to the person billing, who enters them.
@@ -11,6 +46,8 @@ public sealed class DiscountCard
 {
     public int ID { get; set; }
     [Required, StringLength(12)] public string CardNo { get; set; } = "";
+    /// <summary>The campaign the card was made under (cards made before campaigns were kept on their own have one too).</summary>
+    public int? CampaignID { get; set; }
     [Required, StringLength(150)] public string CampaignName { get; set; } = "";
     public DateTime ValidFrom { get; set; }
     public DateTime ValidTo { get; set; }

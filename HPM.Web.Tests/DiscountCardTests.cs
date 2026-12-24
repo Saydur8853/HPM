@@ -41,6 +41,83 @@ public sealed class DiscountCardTests
         Assert.Equal("DC70000005", Assert.Single(await service.CreateAsync(Terms(), 1, 7)).CardNo);
     }
 
+    [Fact]
+    public async Task A_campaign_is_made_once_and_its_cards_need_only_who_they_are_for()
+    {
+        var factory = new Factory();
+        var service = new DiscountCardService(factory);
+        var campaign = await service.CreateCampaignAsync(new("Winter camp", Today, Today.AddDays(30), [Rate(15)], 2), 7);
+        Assert.Equal("All services", Assert.Single(campaign.Rates).Label);
+
+        var card = Assert.Single(await service.CreateCardsAsync(campaign.ID, "Ashraful Islam", "01710620777", "Male", 1, 8));
+        var blank = Assert.Single(await service.CreateCardsAsync(campaign.ID, null, null, null, 1, 8));
+        Assert.Equal(["DC70000001", "DC70000002"], new[] { card.CardNo, blank.CardNo });
+        Assert.All(new[] { card, blank }, x =>
+        {
+            Assert.Equal(campaign.ID, x.CampaignID);
+            Assert.Equal("Winter camp", x.CampaignName);
+            Assert.Equal(Today.AddDays(30), x.ValidTo);
+            Assert.Equal(2, x.UseLimit);
+            Assert.Equal(15, Assert.Single(x.Rates).DiscountValue);
+        });
+        Assert.Equal(("Ashraful Islam", "01710620777", "Male"), (card.HolderName, card.HolderPhone, card.HolderSex));
+        Assert.Null(blank.HolderName);
+        Assert.Contains("phone", (await Assert.ThrowsAsync<ArgumentException>(() => service.CreateCardsAsync(campaign.ID, "X", "abc", null, 1, 8))).Message);
+
+        await service.RecordUseAsync(card.CardNo, 8);
+        var row = Assert.Single(await service.CampaignsAsync());
+        Assert.Equal((2, 1), (row.Cards, row.Uses));
+        Assert.Equal("Running", DiscountCardService.CampaignStatus(campaign, Today));
+        Assert.Equal(2, (await service.ListAsync(null, campaign.ID)).Count);
+
+        await service.UpdateHolderAsync(blank.ID, "Rina", "01811000000", "Female");
+        Assert.Equal("Rina", (await service.FindAsync(blank.CardNo))!.Row.Card.HolderName);
+    }
+
+    [Fact]
+    public async Task Changing_a_campaign_changes_all_its_cards_and_a_campaign_with_cards_is_kept()
+    {
+        var factory = await WithCategoriesAsync();
+        var service = new DiscountCardService(factory);
+        var campaign = await service.CreateCampaignAsync(new("Winter camp", Today, Today.AddDays(30), [Rate(15)], null), 7);
+        var cards = await service.CreateCardsAsync(campaign.ID, null, null, null, 3, 8);
+        await service.RecordUseAsync(cards[0].CardNo, 8);
+        await service.RecordUseAsync(cards[0].CardNo, 8);
+
+        Assert.Contains("used 2 times", (await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.UpdateCampaignAsync(campaign.ID, new("Winter camp", Today, Today.AddDays(30), [Rate(15)], 1)))).Message);
+        await service.UpdateCampaignAsync(campaign.ID, new("Spring camp", Today, Today.AddDays(60), [Rate(10, label: "X-ray", categories: [Xray]), Rate(5)], 5));
+        foreach (var c in cards)
+        {
+            var card = (await service.FindAsync(c.CardNo))!.Row.Card;
+            Assert.Equal(("Spring camp", Today.AddDays(60), (int?)5), (card.CampaignName, card.ValidTo, card.UseLimit));
+            Assert.Equal(["X-ray 10%", "All other services 5%"], DiscountCardService.Ordered(card).Select(r => $"{r.Label} {DiscountCardService.ValueText(r)}"));
+        }
+        Assert.Equal("Spring camp", (await service.FindCampaignAsync(campaign.ID))!.Name);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.DeleteCampaignAsync(campaign.ID));
+        var empty = await service.CreateCampaignAsync(new("Mistake", Today, Today, [Rate(1)], null), 7);
+        await service.DeleteCampaignAsync(empty.ID);
+        Assert.Null(await service.FindCampaignAsync(empty.ID));
+
+        var ended = await service.CreateCampaignAsync(new("Last year", Today.AddDays(-60), Today.AddDays(-1), [Rate(1)], null), 7);
+        Assert.Equal("Ended", DiscountCardService.CampaignStatus(ended, Today));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateCardsAsync(ended.ID, null, null, null, 1, 8));
+    }
+
+    [Fact]
+    public async Task Cards_made_with_terms_go_under_the_campaign_of_that_name()
+    {
+        var factory = new Factory();
+        var service = new DiscountCardService(factory);
+        var a = Assert.Single(await service.CreateAsync(Terms(), 1, 7));
+        var b = Assert.Single(await service.CreateAsync(Terms(), 1, 7));
+        var campaign = Assert.Single(await service.CampaignsAsync());
+        Assert.Equal((campaign.Campaign.ID, campaign.Campaign.ID), (a.CampaignID, b.CampaignID));
+        var copy = Assert.Single(await service.DuplicateAsync(a.ID, 1, 7));
+        Assert.Equal(campaign.Campaign.ID, copy.CampaignID);
+    }
+
     [Theory]
     [InlineData("", 10, null, "campaign")]
     [InlineData("Camp", -1, null, "negative")]

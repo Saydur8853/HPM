@@ -8361,6 +8361,91 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Lab_Gateway_Client", (string)null);
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCampaign", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("Created_At");
+
+                    b.Property<int>("CreatedBy")
+                        .HasColumnType("int")
+                        .HasColumnName("Created_By");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.Property<int?>("UseLimit")
+                        .HasColumnType("int")
+                        .HasColumnName("Use_Limit");
+
+                    b.Property<DateTime>("ValidFrom")
+                        .HasColumnType("date")
+                        .HasColumnName("Valid_From");
+
+                    b.Property<DateTime>("ValidTo")
+                        .HasColumnType("date")
+                        .HasColumnName("Valid_To");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("Name");
+
+                    b.ToTable("Discount_Campaign", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCampaignRate", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<int>("CampaignID")
+                        .HasColumnType("int")
+                        .HasColumnName("Campaign_ID");
+
+                    b.Property<string>("CategoryIDs")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)")
+                        .HasColumnName("Category_IDs");
+
+                    b.Property<string>("DiscountType")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)")
+                        .HasColumnName("Discount_Type");
+
+                    b.Property<decimal>("DiscountValue")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("Discount_Value");
+
+                    b.Property<string>("Label")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int")
+                        .HasColumnName("Sort_Order");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("CampaignID");
+
+                    b.ToTable("Discount_Campaign_Rate", (string)null);
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCard", b =>
                 {
                     b.Property<int>("ID")
@@ -8368,6 +8453,10 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("int");
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<int?>("CampaignID")
+                        .HasColumnType("int")
+                        .HasColumnName("Campaign_ID");
 
                     b.Property<string>("CampaignName")
                         .IsRequired()
@@ -8440,6 +8529,8 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnName("Valid_To");
 
                     b.HasKey("ID");
+
+                    b.HasIndex("CampaignID");
 
                     b.HasIndex("CardNo")
                         .IsUnique();
@@ -8826,6 +8917,23 @@ namespace HPM.Web.Data.Migrations
                     b.Navigation("MachineSourceResult");
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCampaignRate", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.DiscountCampaign", null)
+                        .WithMany("Rates")
+                        .HasForeignKey("CampaignID")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCard", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.DiscountCampaign", null)
+                        .WithMany()
+                        .HasForeignKey("CampaignID")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardRate", b =>
                 {
                     b.HasOne("HPM.Web.Data.Entities.DiscountCard", null)
@@ -9164,6 +9272,11 @@ namespace HPM.Web.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade);
 
                     b.Navigation("Room");
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCampaign", b =>
+                {
+                    b.Navigation("Rates");
                 });
 
             modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCard", b =>

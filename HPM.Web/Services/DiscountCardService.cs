@@ -7,9 +7,10 @@ using Microsoft.EntityFrameworkCore;
 namespace HPM.Web.Services;
 
 /// <summary>
-/// Discount cards: numbered DC70000001, DC70000002… A card is created with its campaign, validity, discounts and use
-/// limit, and optionally who it is made out to (holder name, phone, sex); duplicates copy the terms, not the holder, under
-/// new numbers. A card carries one discount per group of service categories (Imaging 10%, Pathology 20%, all other
+/// Discount cards: numbered DC70000001, DC70000002… A campaign is made first with its name, validity, discounts and use
+/// limit; its cards are then made with only who each is for (holder name, phone, sex, all optional) and get a copy of the
+/// campaign's terms. Changing the campaign changes all its cards. Duplicates copy the terms, not the holder, under new
+/// numbers. A card carries one discount per group of service categories (Imaging 10%, Pathology 20%, all other
 /// services 5% …). Scanning a card links it to one or more patients: the patients registered with the holder's phone are
 /// offered, otherwise registration opens with the holder's details. Each link and use is kept in the card's history.
 /// The discount itself is entered by the person billing.
@@ -30,6 +31,42 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
         string? HolderName = null, string? HolderPhone = null, string? HolderSex = null);
 
     public static readonly string[] Sexes = ["Male", "Female", "Other"];
+
+    /// <summary>What a campaign gives each of its cards.</summary>
+    public sealed record CampaignTerms(string Name, DateTime ValidFrom, DateTime ValidTo, IReadOnlyList<RateTerms> Rates, int? UseLimit);
+
+    /// <summary>A campaign with how many cards it has, how many are linked to a patient, and how often they were used.</summary>
+    public sealed record CampaignRow(DiscountCampaign Campaign, int Cards, int Linked, int Uses);
+
+    /// <summary>Running, Upcoming or Ended, for the given day.</summary>
+    public static string CampaignStatus(DiscountCampaign campaign, DateTime today) =>
+        today.Date > campaign.ValidTo.Date ? "Ended" : today.Date < campaign.ValidFrom.Date ? "Upcoming" : "Running";
+
+    public static List<DiscountCampaignRate> Ordered(DiscountCampaign campaign) => campaign.Rates.OrderBy(r => r.SortOrder).ThenBy(r => r.ID).ToList();
+
+    /// <summary>"10%" or "Tk 500".</summary>
+    public static string ValueText(DiscountCampaignRate rate) => ValueText(rate.DiscountType, rate.DiscountValue);
+
+    public static string UsesText(int? useLimit) => useLimit is { } limit ? $"{limit} use{(limit == 1 ? "" : "s")}" : "Unlimited uses";
+
+    public static string? ValidateCampaign(CampaignTerms terms) => ValidateTerms(CardTermsOf(terms));
+
+    /// <summary>The holder's problem (name, phone, sex), or null when they can be saved. All three are optional.</summary>
+    public static string? ValidateHolder(string? name, string? phone, string? sex)
+    {
+        if ((name ?? "").Trim().Length > 100) return "Keep the card holder's name within 100 characters.";
+        var digits = (phone ?? "").Trim();
+        if (digits.Length > 0 && (digits.Length > 20 || !digits.All(c => char.IsAsciiDigit(c) || c is '+' or '-' or ' ') || PhoneKey(digits).Length < 6))
+            return "Enter the card holder's phone number in digits.";
+        if (!string.IsNullOrWhiteSpace(sex) && !Sexes.Contains(sex.Trim())) return "Choose the card holder's sex: Male, Female or Other.";
+        return null;
+    }
+
+    private static CardTerms CardTermsOf(CampaignTerms terms, string? holderName = null, string? holderPhone = null, string? holderSex = null) =>
+        new(terms.Name, terms.ValidFrom, terms.ValidTo, terms.Rates, terms.UseLimit, holderName, holderPhone, holderSex);
+
+    public static CampaignTerms TermsOf(DiscountCampaign campaign) => new(campaign.Name, campaign.ValidFrom, campaign.ValidTo,
+        Ordered(campaign).Select(r => new RateTerms(r.Label, r.Categories, r.DiscountType, r.DiscountValue)).ToList(), campaign.UseLimit);
 
     /// <summary>A service category a discount can cover, with how many services it has.</summary>
     public sealed record CategoryOption(int ID, string Name, int Services);
@@ -96,18 +133,15 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
             if (rate.CategoryIDs.Any(id => !seen.Add(id))) return "A service category can be in only one discount of the card.";
         }
         if (terms.Rates.Count(r => r.CategoryIDs.Count == 0) > 1) return "Only one discount can be for all other services.";
-        if ((terms.HolderName ?? "").Trim().Length > 100) return "Keep the card holder's name within 100 characters.";
-        var phone = (terms.HolderPhone ?? "").Trim();
-        if (phone.Length > 0 && (phone.Length > 20 || !phone.All(c => char.IsAsciiDigit(c) || c is '+' or '-' or ' ') || PhoneKey(phone).Length < 6))
-            return "Enter the card holder's phone number in digits.";
-        if (!string.IsNullOrWhiteSpace(terms.HolderSex) && !Sexes.Contains(terms.HolderSex.Trim())) return "Choose the card holder's sex: Male, Female or Other.";
-        return null;
+        return ValidateHolder(terms.HolderName, terms.HolderPhone, terms.HolderSex);
     }
 
     /// <summary>"10%" or "Tk 500".</summary>
-    public static string ValueText(DiscountCardRate rate) => rate.DiscountType == DiscountCardTypes.Percent
-        ? $"{rate.DiscountValue.ToString("0.##", CultureInfo.InvariantCulture)}%"
-        : $"Tk {rate.DiscountValue.ToString("#,##0.##", CultureInfo.InvariantCulture)}";
+    public static string ValueText(DiscountCardRate rate) => ValueText(rate.DiscountType, rate.DiscountValue);
+
+    private static string ValueText(string type, decimal value) => type == DiscountCardTypes.Percent
+        ? $"{value.ToString("0.##", CultureInfo.InvariantCulture)}%"
+        : $"Tk {value.ToString("#,##0.##", CultureInfo.InvariantCulture)}";
 
     /// <summary>"Imaging 10% · Pathology 20%", or just "10%" for a card with one discount on all services.</summary>
     public static string DiscountText(DiscountCard card)
@@ -120,7 +154,7 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
 
     public static List<DiscountCardRate> Ordered(DiscountCard card) => card.Rates.OrderBy(r => r.SortOrder).ThenBy(r => r.ID).ToList();
 
-    public static string UsesText(DiscountCard card) => card.UseLimit is { } limit ? $"{limit} use{(limit == 1 ? "" : "s")}" : "Unlimited uses";
+    public static string UsesText(DiscountCard card) => UsesText(card.UseLimit);
 
     /// <summary>Inactive, Active, Not yet valid, Expired or Uses finished, for the given day.</summary>
     public static string Status(DiscountCard card, int uses, DateTime today)
@@ -132,13 +166,169 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
         return "Active";
     }
 
-    /// <summary>Creates one card, or several with the same terms.</summary>
+    /// <summary>Creates one card, or several with the same terms, under the campaign of that name (made if there is none).</summary>
     public Task<List<DiscountCard>> CreateAsync(CardTerms terms, int count, int user, CancellationToken ct = default)
     {
         if (ValidateTerms(terms) is { } problem) throw new ArgumentException(problem);
         if (count is < 1 or > MaxCopies) throw new ArgumentException($"Create between 1 and {MaxCopies} cards at a time.");
-        return ResilientTransaction.ExecuteAsync(factory, async db => await AddCardsAsync(db, await NamedAsync(db, terms, ct), count, user, null, ct), IsolationLevel.Serializable, ct);
+        return ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            var named = await NamedAsync(db, terms, ct);
+            var name = named.CampaignName.Trim();
+            var campaign = await db.DiscountCampaigns.FirstOrDefaultAsync(x => x.Name == name, ct);
+            if (campaign == null)
+            {
+                campaign = NewCampaign(new CampaignTerms(name, named.ValidFrom, named.ValidTo, named.Rates, named.UseLimit), user);
+                db.DiscountCampaigns.Add(campaign);
+                await db.SaveChangesAsync(ct);
+            }
+            return await AddCardsAsync(db, named, count, user, null, campaign.ID, ct);
+        }, IsolationLevel.Serializable, ct);
     }
+
+    // ── Campaigns ─────────────────────────────────────────────────────────
+
+    /// <summary>The campaigns, newest first, with their card counts; the search matches the campaign name.</summary>
+    public async Task<List<CampaignRow>> CampaignsAsync(string? search = null, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var term = (search ?? "").Trim();
+        var query = db.DiscountCampaigns.AsNoTracking().Include(x => x.Rates).AsSplitQuery();
+        if (term.Length > 0) query = query.Where(x => x.Name.Contains(term));
+        var campaigns = await query.OrderByDescending(x => x.ID).ToListAsync(ct);
+        var ids = campaigns.Select(x => x.ID).ToArray();
+        var cards = await db.DiscountCards.AsNoTracking().Where(x => x.CampaignID != null && ids.Contains(x.CampaignID.Value))
+            .GroupBy(x => x.CampaignID!.Value)
+            .Select(g => new { ID = g.Key, Count = g.Count(), Linked = g.Count(x => x.PatientID != null) })
+            .ToDictionaryAsync(x => x.ID, ct);
+        var uses = await (from u in db.DiscountCardUses
+                          join c in db.DiscountCards on u.CardID equals c.ID
+                          where u.Action == DiscountCardActions.Used && c.CampaignID != null && ids.Contains(c.CampaignID.Value)
+                          group u by c.CampaignID!.Value into g
+                          select new { ID = g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.ID, x => x.Count, ct);
+        return campaigns.Select(c => new CampaignRow(c,
+            cards.TryGetValue(c.ID, out var k) ? k.Count : 0,
+            cards.TryGetValue(c.ID, out var l) ? l.Linked : 0,
+            uses.GetValueOrDefault(c.ID))).ToList();
+    }
+
+    public async Task<DiscountCampaign?> FindCampaignAsync(int id, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        return await db.DiscountCampaigns.AsNoTracking().Include(x => x.Rates).SingleOrDefaultAsync(x => x.ID == id, ct);
+    }
+
+    /// <summary>A new campaign; its cards are made under it afterwards.</summary>
+    public Task<DiscountCampaign> CreateCampaignAsync(CampaignTerms terms, int user, CancellationToken ct = default)
+    {
+        if (ValidateCampaign(terms) is { } problem) throw new ArgumentException(problem);
+        return ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            var named = await NamedAsync(db, CardTermsOf(terms), ct);
+            var campaign = NewCampaign(new CampaignTerms(named.CampaignName.Trim(), named.ValidFrom, named.ValidTo, named.Rates, named.UseLimit), user);
+            db.DiscountCampaigns.Add(campaign);
+            await db.SaveChangesAsync(ct);
+            return campaign;
+        }, IsolationLevel.Serializable, ct);
+    }
+
+    /// <summary>Changes the campaign and every card made under it (name, validity, discounts, use limit).</summary>
+    public Task UpdateCampaignAsync(int campaignId, CampaignTerms terms, CancellationToken ct = default)
+    {
+        if (ValidateCampaign(terms) is { } problem) throw new ArgumentException(problem);
+        return ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            var campaign = await db.DiscountCampaigns.Include(x => x.Rates).SingleOrDefaultAsync(x => x.ID == campaignId, ct)
+                ?? throw new ArgumentException("The campaign was not found.");
+            var named = await NamedAsync(db, CardTermsOf(terms), ct);
+            var cards = await db.DiscountCards.Include(x => x.Rates).Where(x => x.CampaignID == campaignId).ToListAsync(ct);
+            if (named.UseLimit is { } limit && cards.Count > 0)
+            {
+                var cardIds = cards.Select(x => x.ID).ToArray();
+                var most = await db.DiscountCardUses.Where(x => cardIds.Contains(x.CardID) && x.Action == DiscountCardActions.Used)
+                    .GroupBy(x => x.CardID).Select(g => g.Count()).OrderByDescending(x => x).FirstOrDefaultAsync(ct);
+                if (limit < most) throw new InvalidOperationException($"A card of this campaign has already been used {most} times; the use limit cannot be lower.");
+            }
+            campaign.Name = named.CampaignName.Trim();
+            campaign.ValidFrom = named.ValidFrom.Date;
+            campaign.ValidTo = named.ValidTo.Date;
+            campaign.UseLimit = named.UseLimit;
+            db.DiscountCampaignRates.RemoveRange(campaign.Rates);
+            campaign.Rates = NewCampaignRates(named.Rates);
+            foreach (var card in cards)
+            {
+                card.CampaignName = campaign.Name;
+                card.ValidFrom = campaign.ValidFrom;
+                card.ValidTo = campaign.ValidTo;
+                card.UseLimit = campaign.UseLimit;
+                db.DiscountCardRates.RemoveRange(card.Rates);
+                card.Rates = NewRates(named.Rates);
+            }
+            await db.SaveChangesAsync(ct);
+            return true;
+        }, IsolationLevel.Serializable, ct);
+    }
+
+    /// <summary>Deletes a campaign made by mistake: only one without cards.</summary>
+    public Task DeleteCampaignAsync(int campaignId, CancellationToken ct = default) =>
+        ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            var campaign = await db.DiscountCampaigns.Include(x => x.Rates).SingleOrDefaultAsync(x => x.ID == campaignId, ct)
+                ?? throw new ArgumentException("The campaign was not found.");
+            if (await db.DiscountCards.AnyAsync(x => x.CampaignID == campaignId, ct))
+                throw new InvalidOperationException($"Campaign {campaign.Name} has cards, so it is kept.");
+            db.DiscountCampaigns.Remove(campaign);
+            await db.SaveChangesAsync(ct);
+            return true;
+        }, IsolationLevel.Serializable, ct);
+
+    /// <summary>Makes cards under the campaign: its terms, and who the card is for (name, phone, sex, all optional).</summary>
+    public Task<List<DiscountCard>> CreateCardsAsync(int campaignId, string? holderName, string? holderPhone, string? holderSex, int count, int user, CancellationToken ct = default)
+    {
+        if (ValidateHolder(holderName, holderPhone, holderSex) is { } problem) throw new ArgumentException(problem);
+        if (count is < 1 or > MaxCopies) throw new ArgumentException($"Create between 1 and {MaxCopies} cards at a time.");
+        return ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            var campaign = await db.DiscountCampaigns.AsNoTracking().Include(x => x.Rates).SingleOrDefaultAsync(x => x.ID == campaignId, ct)
+                ?? throw new ArgumentException("The campaign was not found.");
+            if (DateTime.Today > campaign.ValidTo.Date) throw new InvalidOperationException($"Campaign {campaign.Name} ended on {campaign.ValidTo:dd/MM/yyyy}.");
+            return await AddCardsAsync(db, CardTermsOf(TermsOf(campaign), holderName, holderPhone, holderSex), count, user, null, campaign.ID, ct);
+        }, IsolationLevel.Serializable, ct);
+    }
+
+    /// <summary>Changes who the card is for; its terms follow its campaign.</summary>
+    public Task UpdateHolderAsync(int cardId, string? holderName, string? holderPhone, string? holderSex, CancellationToken ct = default)
+    {
+        if (ValidateHolder(holderName, holderPhone, holderSex) is { } problem) throw new ArgumentException(problem);
+        return ResilientTransaction.ExecuteAsync(factory, async db =>
+        {
+            var card = await db.DiscountCards.SingleOrDefaultAsync(x => x.ID == cardId, ct) ?? throw new ArgumentException("The card was not found.");
+            (card.HolderName, card.HolderPhone, card.HolderSex) = (Blank(holderName), Blank(holderPhone), Blank(holderSex));
+            await db.SaveChangesAsync(ct);
+            return true;
+        }, IsolationLevel.Serializable, ct);
+    }
+
+    private static DiscountCampaign NewCampaign(CampaignTerms terms, int user) => new()
+    {
+        Name = terms.Name.Trim(),
+        ValidFrom = terms.ValidFrom.Date,
+        ValidTo = terms.ValidTo.Date,
+        UseLimit = terms.UseLimit,
+        Rates = NewCampaignRates(terms.Rates),
+        CreatedAt = DateTime.Now,
+        CreatedBy = user
+    };
+
+    private static List<DiscountCampaignRate> NewCampaignRates(IEnumerable<RateTerms> rates) =>
+        NewRates(rates).Select(r => new DiscountCampaignRate
+        {
+            Label = r.Label,
+            CategoryIDs = r.CategoryIDs,
+            DiscountType = r.DiscountType,
+            DiscountValue = r.DiscountValue,
+            SortOrder = r.SortOrder
+        }).ToList();
 
     /// <summary>Changes a card's campaign, validity, discounts and use limit; its number, holder and history stay.</summary>
     public Task UpdateAsync(int cardId, CardTerms terms, CancellationToken ct = default)
@@ -232,11 +422,11 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
         {
             var source = await db.DiscountCards.AsNoTracking().Include(x => x.Rates).SingleOrDefaultAsync(x => x.ID == cardId, ct)
                 ?? throw new ArgumentException("The card was not found.");
-            return await AddCardsAsync(db, TermsOf(source), count, user, source.ID, ct);
+            return await AddCardsAsync(db, TermsOf(source), count, user, source.ID, source.CampaignID, ct);
         }, IsolationLevel.Serializable, ct);
     }
 
-    private static async Task<List<DiscountCard>> AddCardsAsync(HpmDbContext db, CardTerms terms, int count, int user, int? copiedFrom, CancellationToken ct)
+    private static async Task<List<DiscountCard>> AddCardsAsync(HpmDbContext db, CardTerms terms, int count, int user, int? copiedFrom, int? campaignId, CancellationToken ct)
     {
         if (db.Database.IsSqlServer()) await SqlServerConcurrency.AcquireTransactionLockAsync(db, "HPM:DiscountCardNo", ct);
         var next = await NextNumberAsync(db, ct);
@@ -249,6 +439,7 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
             HolderPhone = holderPhone,
             HolderSex = holderSex,
             CardNo = Prefix + (next + i).ToString(CultureInfo.InvariantCulture),
+            CampaignID = campaignId,
             CampaignName = terms.CampaignName.Trim(),
             ValidFrom = terms.ValidFrom.Date,
             ValidTo = terms.ValidTo.Date,
@@ -272,13 +463,14 @@ public sealed class DiscountCardService(IDbContextFactory<HpmDbContext> factory)
             ? number + 1 : FirstNumber;
     }
 
-    /// <summary>The latest cards, newest first; the search matches card number, campaign, the name or phone the card was
-    /// made out to, or a linked patient's ID or name.</summary>
-    public async Task<List<CardRow>> ListAsync(string? search, int take = 300, CancellationToken ct = default)
+    /// <summary>The latest cards of one campaign (or of all with null), newest first; the search matches card number,
+    /// campaign, the name or phone the card was made out to, or a linked patient's ID or name.</summary>
+    public async Task<List<CardRow>> ListAsync(string? search, int? campaignId = null, int take = 300, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var term = (search ?? "").Trim();
         var query = db.DiscountCards.AsNoTracking().Include(x => x.Rates).AsSplitQuery();
+        if (campaignId is { } cid) query = query.Where(x => x.CampaignID == cid);
         if (term.Length > 0)
         {
             var linked = from h in db.DiscountCardHolders
