@@ -831,6 +831,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         e.Property(x => x.Comments).HasMaxLength(200);
         e.Property(x => x.Total).HasColumnType("numeric(18,0)");
         e.Property(x => x.EnteredBy).HasColumnName("Entered_By");
+        e.Property(x => x.PaymentMethod).HasColumnName("Payment_Method").HasMaxLength(40);
+        e.Property(x => x.PaymentRef).HasColumnName("Payment_Ref").HasMaxLength(100);
         e.HasIndex(x => x.TransDate);
         e.HasIndex(x => x.RegNo);
         e.HasIndex(x => new { x.RegNo, x.DoctorID, x.TransDate });

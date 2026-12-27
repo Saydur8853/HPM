@@ -79,6 +79,10 @@ public sealed class OPDTicket
     [Range(0, double.MaxValue)] public decimal Total { get; set; }
     public bool Posted { get; set; } = true;
     public int EnteredBy { get; set; } = 1;
+    /// <summary>How the fee was paid: Cash, bKash, Nagad or Card. Null on older tickets, which were all cash.</summary>
+    [StringLength(40)] public string? PaymentMethod { get; set; }
+    /// <summary>Transaction ID of a bKash / Nagad / card payment, when given.</summary>
+    [StringLength(100)] public string? PaymentRef { get; set; }
 }
 
 public sealed class CashMemoDInvestigation

@@ -4909,6 +4909,16 @@ namespace HPM.Web.Data.Migrations
                     b.Property<int>("OPD")
                         .HasColumnType("int");
 
+                    b.Property<string>("PaymentMethod")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)")
+                        .HasColumnName("Payment_Method");
+
+                    b.Property<string>("PaymentRef")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Payment_Ref");
+
                     b.Property<bool>("Posted")
                         .HasColumnType("bit");
 

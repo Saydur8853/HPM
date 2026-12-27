@@ -96,7 +96,8 @@ public static class OperationalAccounting
         int? cashModuleFlag = null,
         int revenueAccountId = AccountingPosting.HospitalRevenue,
         decimal doctorShareAmount = 0,
-        int doctorPayableAccountId = 0)
+        int doctorPayableAccountId = 0,
+        decimal? drawerAmount = null)
     {
         if (amount < 0) throw new InvalidOperationException("Revenue amount cannot be negative.");
         doctorShareAmount = Math.Clamp(Math.Round(doctorShareAmount, 2), 0, amount);
@@ -141,7 +142,8 @@ public static class OperationalAccounting
             var collected = await db.CentralCashCollections
                 .Where(x => x.ModuleFlag == cashModuleFlag && x.ReferenceID == sourceId)
                 .SumAsync(x => (decimal?)x.Amount) ?? 0;
-            var delta = amount - collected;
+            // The drawer holds only cash: a bKash / card payment passes drawerAmount 0 (and an edit to it takes the cash back out).
+            var delta = (drawerAmount ?? amount) - collected;
             if (delta != 0)
                 db.CentralCashCollections.Add(new CentralCashCollection
                 {
