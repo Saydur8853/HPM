@@ -156,7 +156,7 @@ public class MaglumiOrderTests
     }
 
     /// <summary>A loopback stand-in for HPM's order endpoint: answers every POST with the given JSON.</summary>
-    private sealed class FakeHpm : IDisposable
+    internal sealed class FakeHpm : IDisposable
     {
         private readonly TcpListener listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource stop = new();

@@ -1,6 +1,6 @@
 # Asoftpro Lab Gateway
 
-Standalone Windows desktop gateway for the hospital mother PC. Local collection runs independently of HPM.Web. Version 0.2.3 adds persistent local diagnostics and a Logs tab. Version 0.2.2 fixes the captured BS-240 direct-STX TCP profile and result fields; version 0.2.1 adds BS-240 ASTM 1394 protocol detection; version 0.2.0 adds optional authenticated REST delivery to the accompanying HPM integration.
+Standalone Windows desktop gateway for the hospital mother PC. Local collection runs independently of HPM.Web. Version 0.5.0 adds BS-240 order download (host query). Version 0.4.0 adds MAGLUMI 800 order download. Version 0.2.3 adds persistent local diagnostics and a Logs tab. Version 0.2.2 fixes the captured BS-240 direct-STX TCP profile and result fields; version 0.2.1 adds BS-240 ASTM 1394 protocol detection; version 0.2.0 adds optional authenticated REST delivery to the accompanying HPM integration.
 
 This release implements PostgreSQL setup, an automatic Windows receiver service, a tray/desktop portal, MAGLUMI 800 ASTM, BC-760 Mindray ASTM and BS-240 ASTM 1394 and HL7/MLLP TCP receivers, local raw-message/result storage and duplicate suppression. All six device tabs can be opened; MAGLUMI, BS-240 and BC-760 have connection drivers.
 
@@ -19,7 +19,7 @@ Events cover service startup/shutdown, listener failures, rejected source IPs, T
 1. Deploy the accompanying HPM changes and gateway-only EF migration. See [HPM integration and rollout](../deployment/LAB_GATEWAY.md).
 2. In HPM open `/diagnostic/gateway-setup` as Administrator, register the lab PC and copy its one-time token and Gateway ID.
 3. Update the installed Gateway using `--setup` as described below. Open **HPM Sync → HPM Sync settings**, enter the HTTPS HPM base URL, Gateway ID and API token, enable sync, then save. This restarts the receiver briefly; device settings and stored results are preserved. Credentials remain in the existing ACL-protected, DPAPI-encrypted configuration.
-4. With the specimen-workflow HPM migration deployed, allocate a tube under **Sample Collection → Specimen tubes**, record collection and laboratory receipt, and scan its complete numeric barcode as the analyzer sample ID. Current dated tube barcodes have 10 digits. Older numeric tube barcodes have 12 digits. See [specimen rollout](../deployment/LAB_SPECIMEN_ROLLOUT.md). Earlier HPM builds use `SMP-{MemoID}-{ServiceID}`; legacy import remains available only for orders without numeric tube assignments. Patient ID alone and bill receipt QR codes are not sample identifiers.
+4. With the specimen-workflow HPM migration deployed, allocate a tube under **Sample Collection → Specimen tubes**, record collection and laboratory receipt, and scan its complete numeric barcode as the analyzer sample ID. Current tube barcodes are 10-digit running numbers (1000000001, 1000000002 …). Older numeric tube barcodes have 12 digits. See [specimen rollout](../deployment/LAB_SPECIMEN_ROLLOUT.md). Earlier HPM builds use `SMP-{MemoID}-{ServiceID}`; legacy import remains available only for orders without numeric tube assignments. Patient ID alone and bill receipt QR codes are not sample identifiers.
 5. Use the analyzer codes shown in Gateway Results to configure HPM test/parameter mappings, including exact matching units. Open the order in HPM **Pathology Results** to load matching machine results into the report draft. Check completeness before verification.
 
 Sync is disabled by default. Enabling it also sends old unsent results; these remain subject to HPM review. The Windows service retains pending records across restarts and network failures. Event IDs remain stable through retries; HPM acknowledges only committed inbox records. **Sent to HPM inbox** is a delivery status, not clinical approval. Authentication, redirect, server and receipt failures preserve unsent records. Permanent HTTP 400/409/413 responses and oversized/invalid fields are retained for sync review; raw records are never deleted. The HPM Sync tab shows worker activity and pending/sent/review counts. When a field-limit/protocol issue causes a blocked record, correct the driver first and have an administrator reconcile/resubmit the original result with its existing event ID; the portal does not silently edit or resend blocked clinical data.
@@ -72,13 +72,26 @@ When MAGLUMI reads a tube barcode it asks the host which tests to run (`Q|1|<bar
 
 An acknowledgement means the message was durably captured, **not** that a result was clinically approved. Malformed/unmatched messages are retained for review. `Q` query records do not create results. Non-ASCII wire bytes are preserved byte-for-byte through Latin-1 storage; field encoding must be confirmed if the analyzer sends localized patient text.
 
+## BS-240 order download (0.5.0)
+
+With LIS **Bidirectional** communication on (ASTM 1394), the BS-240 asks the host which tests a tube needs when it reads the barcode, as in the ASTM part of the Mindray LIS manual (record Q, sections 2.3.2 and 2.3.3):
+
+- Query: `H|…|RQ|1394-97|…`, `Q|1|^<tube barcode>||||||||||O`, `L|1|N`. A query with `A` in Q-13 withdraws the question and gets no answer. A query without a barcode (by sample number or time range) gets "no information".
+- After the analyzer's EOT the gateway asks HPM (`POST /api/lab-gateway/orders`, device `BS240`, 2.5 s), or the worklist kept on this PC, and answers in standard checksum frames: ENQ, one frame per record (a record over 240 characters continues in ETB frames), each answered by ACK (a NAK resends the frame, up to six times), then EOT.
+- With tests: `H|\^&|||Asoftpro^^|||||||SA|1394-97|…`, `P|1` with every field empty (no patient details go to the analyzer), `O|1||<tube barcode>|^<test name>^^\^<test name>^^|R|…` with O-26 `Q`, `L|1|N`. With nothing: `H|…|QA|1394-97|…`, `L|1|I`.
+- The BS-240 here has no channel numbers set and names a test by its full assay name (for example `Creatinine (Sarcosine Oxidase Method)`). HPM sends back the names it maps for BS240, up to 60 characters; names with ASTM delimiters are left out.
+- This BS-240 starts its own transmissions with STX and no ENQ. The query is complete at its L record; the gateway then waits up to 2 seconds for EOT before it answers.
+- Every query is logged as ORDER_SENT, ORDER_NONE or ORDER_NOT_DELIVERED and kept in `order_queries`. The worklist (`order_cache`) is refreshed every minute while the BS-240 connection is configured and HPM Sync is on.
+
+**Qualification:** the reply follows the manual; no BS-240 query has been captured from the real analyzer yet. Turn Bidirectional on, read one received HPM tube and check that its tests appear on the analyzer and ORDER_SENT in Logs before relying on it. If the analyzer does not take the tests, keep the query from Messages for the next driver change and turn Bidirectional off again; results keep coming either way.
+
 ## Mindray device settings
 
 Both Mindray PCs act as TCP clients. The gateway listens on the mother PC. Enter the mother PC lab IP and the same port in the analyzer software; enter the device PC source IP in the corresponding gateway connection window. The source TCP port on the device PC is assigned automatically and is not a second setting.
 
 | Device | Gateway port (default) | Device communication settings |
 | --- | --- | --- |
-| BS-240 | 7118 | TCP/IP; ASTM 1394 or HL7 (automatically detected); Unidirectional; Auto Connect to LIS; Retry after Disconnect; Send Complete Samples on, Send Incomplete Samples off |
+| BS-240 | 7118 | TCP/IP; ASTM 1394 or HL7 (automatically detected); Unidirectional, or Bidirectional for order download (0.5.0, ASTM only); Auto Connect to LIS; Retry after Disconnect; Send Complete Samples on, Send Incomplete Samples off |
 | BC-760 | 5001 | Network Connection; ASTM; labXpert 20.0; labXpert as Server unchecked; Sample Direct Communication; all tests completed; 2-Way LIS/HIS Not enabled |
 
 On BC-760, leave print bitmap, histogram, scattergram and 3D scattergram transmission off. Disable Auto transmit QC data for the first patient-result rollout. Do not enable QC transmission in common-sample format. Native QC messages and the documented QC-level marker (05001) are retained with QC status and do not produce patient result rows. Analysis results, instrument flags, test identifiers and original analyzer times are retained; patient/order matching and approval still remain pending.

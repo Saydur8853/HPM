@@ -34,9 +34,9 @@ public sealed class ReceiverService : ServiceBase
                 await store.InitializeAsync(ct);
                 var workers = config.Connections.Select(c => RunDeviceLoopAsync(config, c.Id, c.Settings, ct))
                     .Append(HpmSyncWorker.RunAsync(config, ct)).Append(HealthMonitor.RunAsync(config, ct));
-                // Order download: keep MAGLUMI's worklist for the moments HPM cannot be reached.
-                if (config.Connections.Any(c => c.Id == GatewayStore.DeviceId && OrdersOn(c.Settings)))
-                    workers = workers.Append(OrderLookup.RunWorklistAsync(config, GatewayStore.DeviceId, ct));
+                // Order download: keep each analyzer's worklist (MAGLUMI 800, BS-240) for the moments HPM cannot be reached.
+                foreach (var c in config.Connections.Where(c => OrdersAvailable(c.Id, c.Settings)))
+                    workers = workers.Append(OrderLookup.RunWorklistAsync(config, c.Id, ct));
                 await Task.WhenAll(workers);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
@@ -203,8 +203,8 @@ public sealed class ReceiverService : ServiceBase
             GatewayDiagnostics.Write("Info", deviceId, "Connection", "TCP_CONNECTED", "Analyzer TCP connection accepted.",
                 $"Peer {remote}; port {settings.Port}.", "TCP connected alone does not mean a result was sent. Check automatic upload or resend one completed sample.");
             await using var stream = client.GetStream();
-            var orders = deviceId == GatewayStore.DeviceId && OrdersOn(settings) ? new OrderLookup(store.Config, store) : null;
-            (MaglumiQuery? Query, Task<OrderLookupResult> Lookup)? asked = null;
+            var orders = OrdersAvailable(deviceId, settings) ? new OrderLookup(store.Config, store) : null;
+            AskedOrder? asked = null;
             var session = new AstmSession(deviceId == "BC760" || settings.FrameMode == "StandardChecksum", async (message, token) =>
             {
                 if (deviceId == "BC760") message = new System.Text.UTF8Encoding(false, true).GetString(System.Text.Encoding.Latin1.GetBytes(message));
@@ -212,8 +212,8 @@ public sealed class ReceiverService : ServiceBase
                 // A host query: ask HPM now, answer once the analyzer has ended its transmission (EOT).
                 if (orders != null && IsQuery(message))
                     asked = MaglumiQuery.TryParse(message) is { } query
-                        ? (query, orders.FindAsync(deviceId, query.SampleId, ct))
-                        : (null, Task.FromResult(new OrderLookupResult(null, "None", "The query has no readable tube barcode or sample number.")));
+                        ? new(query.SampleId, query.Specimen, query, orders.FindAsync(deviceId, query.SampleId, ct))
+                        : new(null, "", null, Task.FromResult(new OrderLookupResult(null, "None", "The query has no readable tube barcode or sample number.")));
                 receivedMessage = true;
                 state.Set("Connected", "ASTM message stored. Review received results and raw-message status.", true);
             }, async (b, token) => await stream.WriteAsync(new byte[] { b }, token), store.StageFrameAsync, mindrayChecksum: deviceId == "BC760",
@@ -221,28 +221,48 @@ public sealed class ReceiverService : ServiceBase
             var chemistry = deviceId == "BS240" ? new Bs240Session(async (message, token) =>
             {
                 await store.SaveMessageAsync(message, token); receivedMessage = true;
+                // A host query (ASTM, LIS bidirectional on): ask HPM now, answer once the analyzer has sent EOT.
+                if (orders != null && message.StartsWith("H|", StringComparison.Ordinal) && IsQuery(message) && Bs240Query.TryParse(message) is { } query)
+                    asked = query.Cancel ? null : query.SampleId.Length > 0
+                        ? new(query.SampleId, query.SampleId, null, orders.FindAsync(deviceId, query.SampleId, ct))
+                        : new(null, "", null, Task.FromResult(new OrderLookupResult(null, "None", "The query has no tube barcode (asked by sample number or time).")));
                 state.Set("Connected", "BS-240 message stored. Review results and raw-message status.", true);
             }, async (bytes, token) => await stream.WriteAsync(bytes, token), store.StageFrameAsync,
                 detail => ProtocolFault(deviceId, detail)) : null;
             var buffer = new byte[8192];
+            var waitingForEot = false;
             while (!ct.IsCancellationRequested)
             {
                 using var readDeadline = CancellationTokenSource.CreateLinkedTokenSource(connection.Cancel.Token);
                 if (midTransmission) readDeadline.CancelAfter(TimeSpan.FromSeconds(30));
-                var count = await stream.ReadAsync(buffer, readDeadline.Token);
+                else if (waitingForEot) readDeadline.CancelAfter(TimeSpan.FromSeconds(2));
+                int count;
+                try { count = await stream.ReadAsync(buffer, readDeadline.Token); }
+                catch (OperationCanceledException) when (waitingForEot && !connection.Cancel.IsCancellationRequested) { count = -1; }
                 if (count == 0) break;
-                receivedBytes += count;
-                state.Set("Receiving", "Processing result transmission.", true);
-                if (chemistry != null) await chemistry.FeedAsync(buffer.AsMemory(0, count), ct);
-                else await session.FeedAsync(buffer.AsMemory(0, count), ct);
+                if (count > 0)
+                {
+                    receivedBytes += count;
+                    state.Set("Receiving", "Processing result transmission.", true);
+                    if (chemistry != null) await chemistry.FeedAsync(buffer.AsMemory(0, count), ct);
+                    else await session.FeedAsync(buffer.AsMemory(0, count), ct);
+                }
+                waitingForEot = false;
                 midTransmission = chemistry?.InTransmission ?? session.InTransmission;
                 if (!midTransmission && asked is { } ask)
                 {
+                    // The BS-240 query is complete at its L record, but the line is the analyzer's until its EOT:
+                    // wait up to 2 seconds for it, then answer anyway (an analyzer that never sends EOT).
+                    if (count > 0 && chemistry is { Idle: false }) { waitingForEot = true; continue; }
                     asked = null;
                     state.Set("Receiving", "Sending the tube's tests to the analyzer.", true);
-                    var leftover = await AnswerOrderAsync(stream, ask.Query, ask.Lookup, store, deviceId, connection.Cancel.Token);
-                    if (leftover.Length > 0) await session.FeedAsync(leftover, ct);
-                    midTransmission = session.InTransmission;
+                    var leftover = await AnswerOrderAsync(stream, ask, store, deviceId, connection.Cancel.Token);
+                    if (leftover.Length > 0)
+                    {
+                        if (chemistry != null) await chemistry.FeedAsync(leftover, ct);
+                        else await session.FeedAsync(leftover, ct);
+                    }
+                    midTransmission = chemistry?.InTransmission ?? session.InTransmission;
                 }
                 if (!midTransmission)
                     state.Set(receivedMessage ? "Connected" : "TCP connected", receivedMessage
@@ -318,35 +338,46 @@ public sealed class ReceiverService : ServiceBase
 
     private static bool OrdersOn(DeviceConnection settings) => settings.FrameMode == "MaglumiLegacy";
 
+    // MAGLUMI 800 answers in its legacy exchange only. The BS-240 asks only when its LIS bidirectional setting is on.
+    private static bool OrdersAvailable(string deviceId, DeviceConnection settings) =>
+        deviceId == GatewayStore.DeviceId ? OrdersOn(settings) : deviceId == OrderCodes.Bs240 && settings.Enabled;
+
+    /// <summary>A query waiting for the analyzer's EOT: the tube (null when unreadable), what is logged as its specimen, and HPM's answer.</summary>
+    private sealed record AskedOrder(string? SampleId, string Specimen, MaglumiQuery? Maglumi, Task<OrderLookupResult> Lookup);
+
     private static bool IsQuery(string message) =>
         message.Replace("\r\n", "\r").Replace('\n', '\r').Split('\r').Any(r => r.StartsWith("Q|", StringComparison.Ordinal));
 
-    // Tells MAGLUMI the tube's tests (or ENQ, EOT: nothing for it) and logs what was sent; returns bytes read past the reply.
-    private static async Task<byte[]> AnswerOrderAsync(NetworkStream stream, MaglumiQuery? query, Task<OrderLookupResult> lookup,
-        GatewayStore store, string deviceId, CancellationToken ct)
+    // Tells the analyzer the tube's tests and logs what was sent; returns bytes read past the reply.
+    // MAGLUMI: its legacy exchange, or ENQ, EOT for nothing. BS-240: standard frames, or a QA answer ended with I for nothing.
+    private static async Task<byte[]> AnswerOrderAsync(NetworkStream stream, AskedOrder ask, GatewayStore store, string deviceId, CancellationToken ct)
     {
         OrderLookupResult found;
-        try { found = await lookup; }
+        try { found = await ask.Lookup; }
         catch (Exception error) when (error is not OperationCanceledException || !ct.IsCancellationRequested)
         { found = new(null, "None", "Order lookup failed: " + SafeError.Describe(error)); }
-        var assays = query != null && found.Answer?.Status == Hpm.LabIntegration.GatewayOrderStatus.Orders
-            ? found.Answer.Assays.Select(a => a.Trim()).Where(MaglumiOrderReply.UsableCode).Distinct(StringComparer.Ordinal).ToList() : [];
+        var assays = ask.SampleId != null && found.Answer?.Status == Hpm.LabIntegration.GatewayOrderStatus.Orders
+            ? found.Answer.Assays.Select(a => a.Trim()).Where(code => OrderCodes.Usable(deviceId, code)).Distinct(StringComparer.Ordinal).ToList() : [];
         var transmitter = new HostTransmitter((memory, token) => stream.ReadAsync(memory, token), async (bytes, token) => await stream.WriteAsync(bytes, token));
-        var outcome = await transmitter.SendAsync(assays.Count > 0 ? MaglumiOrderReply.Build(query!, assays, DateTime.Now) : null, ct);
-        var tube = query?.SampleId ?? "(unreadable)";
+        var analyzer = deviceId == OrderCodes.Bs240 ? "BS-240" : "MAGLUMI";
+        var outcome = deviceId == OrderCodes.Bs240
+            ? await transmitter.SendFramesAsync(AstmFrames.Build(assays.Count > 0
+                ? Bs240OrderReply.Build(ask.SampleId!, assays, DateTime.Now) : Bs240OrderReply.NotFound(DateTime.Now)), assays.Count > 0, ct)
+            : await transmitter.SendAsync(assays.Count > 0 ? MaglumiOrderReply.Build(ask.Maglumi!, assays, DateTime.Now) : null, ct);
+        var tube = ask.SampleId ?? "(unreadable)";
         var reason = found.Answer?.Detail is { Length: > 0 } d ? d : found.Detail;
         if (outcome == HostSendOutcome.Sent)
             GatewayDiagnostics.Write("Info", deviceId, "Orders", "ORDER_SENT", $"Tube {tube}: sent {string.Join(", ", assays)} to the analyzer.",
                 found.Source == "HPM" ? reason : $"{found.Detail}", "Nothing to do. The analyzer runs these tests; results come back to HPM as usual.");
         else if (outcome == HostSendOutcome.NoOrdersSent)
             GatewayDiagnostics.Write("Warning", deviceId, "Orders", "ORDER_NONE", $"Tube {tube}: no tests sent to the analyzer.", reason,
-                "Check the tube in HPM (billed, collected and received in the lab) and that its tests are mapped to MAGLUMI codes. Or select the tests on the analyzer by hand.");
+                $"Check the tube in HPM (billed, collected and received in the lab) and that its tests are mapped to {analyzer} codes. Or select the tests on the analyzer by hand.");
         else
             GatewayDiagnostics.Write("Warning", deviceId, "Orders", "ORDER_NOT_DELIVERED", $"Tube {tube}: the analyzer did not take the test list ({outcome}).",
                 outcome == HostSendOutcome.AnalyzerBusy ? "The analyzer started sending at the same moment." : "No ACK, or NAK, from the analyzer.",
-                "Read the barcode again on MAGLUMI, or select the tests by hand.");
-        if (query != null)
-            try { await store.SaveOrderQueryAsync(query, found, outcome == HostSendOutcome.Sent ? assays : [], outcome.ToString(), ct); }
+                $"Read the barcode again on {analyzer}, or select the tests by hand.");
+        if (ask.SampleId != null)
+            try { await store.SaveOrderQueryAsync(ask.SampleId, ask.Specimen, found, outcome == HostSendOutcome.Sent ? assays : [], outcome.ToString(), ct); }
             catch (Npgsql.NpgsqlException) { }
         return transmitter.Leftover;
     }

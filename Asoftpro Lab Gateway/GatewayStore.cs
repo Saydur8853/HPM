@@ -165,8 +165,8 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
         if (parsed.Status is "Rejected" or "Unsupported")
             GatewayDiagnostics.Write("Warning", deviceId, "Parser", "MESSAGE_REVIEW", "Received message requires review.", parsed.Detail,
                 "Open this device's Messages tab for the original message. Check protocol, sample ID and test mapping.");
-        else if (parsed.Status == "Query" && deviceId != DeviceId)
-            GatewayDiagnostics.Write("Warning", deviceId, "Parser", "MESSAGE_REVIEW", "The analyzer asked for orders; order download is only for MAGLUMI 800.", parsed.Detail,
+        else if (parsed.Status == "Query" && deviceId is not (DeviceId or OrderCodes.Bs240))
+            GatewayDiagnostics.Write("Warning", deviceId, "Parser", "MESSAGE_REVIEW", "The analyzer asked for orders; order download is only for MAGLUMI 800 and BS-240.", parsed.Detail,
                 "Turn off order download (host query) on this analyzer.");
         else if (id != null)
             GatewayDiagnostics.Write("Info", deviceId, "Results", "MESSAGE_SAVED", "Analyzer message saved.",
@@ -206,7 +206,7 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
     }
 
     /// <summary>Keeps each order query and what the analyzer was told, for the Orders log.</summary>
-    public async Task SaveOrderQueryAsync(MaglumiQuery query, OrderLookupResult lookup, IReadOnlyList<string> sent, string outcome, CancellationToken ct)
+    public async Task SaveOrderQueryAsync(string sampleId, string specimen, OrderLookupResult lookup, IReadOnlyList<string> sent, string outcome, CancellationToken ct)
     {
         await using var db = new NpgsqlConnection(config.ConnectionString);
         await db.OpenAsync(ct);
@@ -214,8 +214,8 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
             INSERT INTO order_queries(device_id,sample_id,specimen,status,assays,source,outcome,detail)
             VALUES(@device,@sample,@specimen,@status,@assays,@source,@outcome,@detail)
             """, db);
-        cmd.Parameters.AddWithValue("device", deviceId); cmd.Parameters.AddWithValue("sample", query.SampleId);
-        cmd.Parameters.AddWithValue("specimen", query.Specimen); cmd.Parameters.AddWithValue("status", lookup.Answer?.Status ?? "No answer");
+        cmd.Parameters.AddWithValue("device", deviceId); cmd.Parameters.AddWithValue("sample", sampleId);
+        cmd.Parameters.AddWithValue("specimen", specimen); cmd.Parameters.AddWithValue("status", lookup.Answer?.Status ?? "No answer");
         cmd.Parameters.AddWithValue("assays", string.Join(", ", sent)); cmd.Parameters.AddWithValue("source", lookup.Source);
         cmd.Parameters.AddWithValue("outcome", outcome); cmd.Parameters.AddWithValue("detail", lookup.Detail);
         await cmd.ExecuteNonQueryAsync(ct);

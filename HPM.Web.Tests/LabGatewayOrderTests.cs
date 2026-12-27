@@ -63,6 +63,25 @@ public sealed class LabGatewayOrderTests
     }
 
     [Fact]
+    public async Task BS240_gets_its_full_assay_names_back()
+    {
+        // The BS-240 here sends full assay names as test codes; the 10-character MAGLUMI limit does not apply to it.
+        var f = await SeedAsync();
+        const string creatinine = "Creatinine (Sarcosine Oxidase Method)";
+        await using (var db = f.CreateDbContext())
+        {
+            db.LabGatewayMappings.Add(new LabGatewayMapping { GatewayID = Gateway, DeviceID = "BS240", TestCode = creatinine, ParameterID = 601, ServiceID = Tsh, ExpectedUnit = "uIU/mL" });
+            db.LabGatewayMappings.Add(new LabGatewayMapping { GatewayID = Gateway, DeviceID = "BS240", TestCode = new string('X', 61), ParameterID = 611, ServiceID = Ft4, ExpectedUnit = "ng/dL" });
+            await db.SaveChangesAsync();
+        }
+        var answer = await Ask(f, device: "BS240");
+        Assert.Equal(GatewayOrderStatus.Orders, answer.Status);
+        Assert.Equal([creatinine], answer.Assays);
+        Assert.Contains("longer than 60", answer.Detail);
+        Assert.Equal([creatinine], Assert.Single((await new LabGatewayService(f).WorklistAsync(Gateway, new GatewayWorklistQuery { DeviceId = "BS240" })).Items).Assays);
+    }
+
+    [Fact]
     public async Task Worklist_holds_received_tubes_with_work_for_the_analyzer()
     {
         var f = await SeedAsync();

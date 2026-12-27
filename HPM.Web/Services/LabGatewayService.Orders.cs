@@ -11,6 +11,10 @@ public sealed partial class LabGatewayService
 {
     /// <summary>MAGLUMI keeps at most 10 characters of a test code (Universal Test ID); a longer code cannot be ordered.</summary>
     public const int MaxOrderCodeLength = 10;
+    /// <summary>The BS-240 names a test by its full assay name, such as "Creatinine (Sarcosine Oxidase Method)", and takes it back so.</summary>
+    public const int MaxBs240OrderCodeLength = 60;
+
+    public static int OrderCodeLimit(string deviceId) => deviceId == "BS240" ? MaxBs240OrderCodeLength : MaxOrderCodeLength;
     public static readonly TimeSpan WorklistWindow = TimeSpan.FromDays(2);
     public const int WorklistLimit = 300;
 
@@ -75,10 +79,11 @@ public sealed partial class LabGatewayService
             var sample = await db.LabSampleCollections.AsNoTracking().SingleOrDefaultAsync(x => x.MemoID == memo && x.ServiceID == service, ct);
             if (sample?.Status == "Completed" || await db.LabTestResults.AnyAsync(x => x.MemoID == memo && x.ServiceID == service && x.IsVerified, ct))
             { skipped.Add("a report is already completed or verified"); continue; }
+            var limit = OrderCodeLimit(deviceId);
             foreach (var (_, map) in await PickSampleMappingAsync(db, candidates, ct))
             {
                 var code = map.TestCode.Trim();
-                if (code.Length is 0 or > MaxOrderCodeLength) { skipped.Add($"code '{code}' is longer than {MaxOrderCodeLength} characters"); continue; }
+                if (code.Length == 0 || code.Length > limit) { skipped.Add($"code '{code}' is longer than {limit} characters"); continue; }
                 if (!codes.Contains(code, StringComparer.Ordinal)) codes.Add(code);
             }
         }

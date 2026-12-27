@@ -76,6 +76,8 @@ public sealed class AstmSession
     private byte[]? lastFrame;
     private byte lastTerminator;
     public bool InTransmission => active && !(allowDirectStart && legacyComplete);
+    /// <summary>No transmission open at all: the sender ended with EOT (or never started).</summary>
+    public bool Idle => !active;
 
     public AstmSession(bool standardChecksum, Func<string, CancellationToken, Task> persistMessage, Func<byte, CancellationToken, Task> sendReply,
         Func<byte[], CancellationToken, Task>? persistFrame = null, bool mindrayChecksum = false, bool allowDirectStart = false, Action<string>? reportFault = null)

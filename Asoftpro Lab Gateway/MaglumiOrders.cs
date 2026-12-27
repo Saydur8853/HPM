@@ -82,6 +82,29 @@ public sealed class HostTransmitter(Func<Memory<byte>, CancellationToken, ValueT
         return etx == AstmSession.ACK ? HostSendOutcome.Sent : etx == AstmSession.NAK ? HostSendOutcome.Refused : HostSendOutcome.NoAnswer;
     }
 
+    /// <summary>
+    /// The standard ASTM exchange the BS-240 uses: ENQ, then each frame answered by ACK (a NAK resends the frame, up
+    /// to six times), then EOT. <paramref name="orders"/> says whether the frames carry tests or only "nothing for it".
+    /// </summary>
+    public async Task<HostSendOutcome> SendFramesAsync(IReadOnlyList<byte[]> frames, bool orders, CancellationToken ct)
+    {
+        var first = await StepAsync([AstmSession.ENQ], AckTimeout, ct);
+        if (first != AstmSession.ACK) return Failed(first);
+        foreach (var frame in frames)
+        {
+            byte? answer = null;
+            for (var attempt = 0; attempt < 6 && (answer = await StepAsync(frame, AckTimeout, ct)) == AstmSession.NAK; attempt++) { }
+            if (answer != AstmSession.ACK)
+            {
+                await write([AstmSession.EOT], ct);
+                return answer == AstmSession.NAK ? HostSendOutcome.Refused : answer == AstmSession.ENQ ? HostSendOutcome.AnalyzerBusy : HostSendOutcome.NoAnswer;
+            }
+        }
+        // EOT is not answered: the next byte is the analyzer's own, for the receiving session.
+        await write([AstmSession.EOT], ct);
+        return orders ? HostSendOutcome.Sent : HostSendOutcome.NoOrdersSent;
+    }
+
     // ASTM contention: the analyzer's ENQ wins; it stays queued so the receiving session answers it.
     private static HostSendOutcome Failed(byte? answer) =>
         answer == AstmSession.ENQ ? HostSendOutcome.AnalyzerBusy : answer == AstmSession.NAK ? HostSendOutcome.Refused : HostSendOutcome.NoAnswer;
@@ -141,7 +164,7 @@ public sealed class OrderLookup(GatewayConfig config, GatewayStore store)
                 $"{failure} Answered from the worklist kept on this PC (updated {cached.Value.RefreshedAt.ToLocalTime():HH:mm}).");
     }
 
-    /// <summary>Keeps the worklist of tubes waiting on the analyzer, every minute, for the moments HPM cannot be reached.</summary>
+    /// <summary>Keeps the worklist of tubes waiting on an analyzer (MAGLUMI 800, BS-240), every minute, for the moments HPM cannot be reached.</summary>
     public static async Task RunWorklistAsync(GatewayConfig config, string deviceId, CancellationToken ct)
     {
         var store = new GatewayStore(config, deviceId);
@@ -156,7 +179,7 @@ public sealed class OrderLookup(GatewayConfig config, GatewayStore store)
                     deadline.CancelAfter(TimeSpan.FromSeconds(30));
                     var list = await lookup.PostAsync<GatewayWorklist>(config.HpmSync.WorklistEndpoint, new GatewayWorklistQuery { DeviceId = deviceId }, deadline.Token)
                         ?? throw new InvalidDataException("Empty worklist.");
-                    await store.ReplaceOrderCacheAsync(list.Items.Where(i => i.Status == GatewayOrderStatus.Orders).Select(i => (i.SampleId, i.Assays.Where(MaglumiOrderReply.UsableCode).ToList()))
+                    await store.ReplaceOrderCacheAsync(list.Items.Where(i => i.Status == GatewayOrderStatus.Orders).Select(i => (i.SampleId, i.Assays.Where(code => OrderCodes.Usable(deviceId, code)).ToList()))
                         .Where(i => i.Item2.Count > 0).ToList(), ct);
                     if (lastFailure != null)
                         GatewayDiagnostics.Write("Info", deviceId, "Orders", "WORKLIST_BACK", "The worklist from HPM is updating again.", $"{list.Items.Count} tubes waiting.");
