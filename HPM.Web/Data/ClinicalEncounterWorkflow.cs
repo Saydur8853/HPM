@@ -62,6 +62,7 @@ public static class ClinicalEncounterWorkflow
             WeightKg = parsedWeightKg,
             DoctorID = appointment.DoctorID,
             AppointmentID = appointment.ID,
+            VisitPurpose = VisitPurposes.Normalize(appointment.VisitPurpose),
             QueueNo = nextQueue,
             VisitDate = appointment.ApptDate.Date,
             CheckedInAt = DateTime.Now,
@@ -84,6 +85,7 @@ public static class ClinicalEncounterWorkflow
             if (existing.AppointmentID.HasValue && existing.DoctorID != ticket.DoctorID)
                 throw new InvalidOperationException("The doctor cannot be changed after the ticket is linked to a checked-in appointment.");
             ApplyTicket(existing, ticket);
+            await ApplyTicketPurposeAsync(db, existing, ticket, cancellationToken);
             return existing;
         }
 
@@ -118,6 +120,7 @@ public static class ClinicalEncounterWorkflow
         }
 
         ApplyTicket(encounter, ticket);
+        await ApplyTicketPurposeAsync(db, encounter, ticket, cancellationToken);
         if (encounter.AppointmentID is null && !string.IsNullOrWhiteSpace(ticket.RegNo))
         {
             var appointment = await db.DoctorAppointments
@@ -128,9 +131,26 @@ public static class ClinicalEncounterWorkflow
             {
                 encounter.AppointmentID = appointment.ID;
                 appointment.Status = "CheckedIn";
+                // A plain (new) ticket keeps what reception noted on the booking: follow-up or report.
+                if (VisitPurposes.Normalize(encounter.VisitPurpose) == VisitPurposes.New)
+                    encounter.VisitPurpose = VisitPurposes.Normalize(appointment.VisitPurpose);
             }
         }
         return encounter;
+    }
+
+    /// <summary>
+    /// The ticket's type says why the patient came (its name: Follow-up, Report, or anything else = new).
+    /// A follow-up or report ticket always counts; a plain ticket does not undo what the visit already had.
+    /// </summary>
+    private static async Task ApplyTicketPurposeAsync(HpmDbContext db, PatientEncounter encounter, OPDTicket ticket, CancellationToken cancellationToken)
+    {
+        string? typeName = null;
+        if (int.TryParse(ticket.TicketRate, out var typeId) && typeId > 0)
+            typeName = await db.TicketTypes.AsNoTracking().Where(x => x.ID == typeId).Select(x => x.Name).FirstOrDefaultAsync(cancellationToken);
+        var purpose = VisitPurposes.FromTicketTypeName(typeName);
+        if (purpose != VisitPurposes.New || string.IsNullOrWhiteSpace(encounter.VisitPurpose))
+            encounter.VisitPurpose = purpose;
     }
 
     private static void ApplyTicket(PatientEncounter encounter, OPDTicket ticket)

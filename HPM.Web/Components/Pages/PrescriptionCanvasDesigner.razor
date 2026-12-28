@@ -1,0 +1,386 @@
+@page "/doctor/prescription-canvas"
+@attribute [Authorize(Roles = RoleNames.Administrator + "," + RoleNames.Doctor)]
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject IJSRuntime JS
+@inject AuthenticationStateProvider AuthStateProvider
+@implements IDisposable
+@using System.Security.Claims
+@using HPM.Web.Components.Common
+
+<PageTitle>@I18n.T("Prescription Canvas") | @Branding.HospitalName</PageTitle>
+
+<div class="rxcd">
+    <div class="rxcd-top">
+        <h2>@I18n.T("Prescription Canvas")</h2>
+        @if (doctorLocked)
+        {
+            <span class="rxcd-doctor-name">@DoctorTitle(doctorId)</span>
+        }
+        else
+        {
+            <select class="rxcd-select" value="@doctorId" @onchange="OnDoctorChangedAsync">
+                <option value="0">@I18n.T("Choose a doctor")</option>
+                @foreach (var d in doctors)
+                {
+                    <option value="@d.ID">@DoctorTitle(d.ID)@(withLayout.Contains(d.ID) ? "  ✓" : "")</option>
+                }
+            </select>
+        }
+        <div class="rxcd-seg">
+            <button type="button" class="@(PrescriptionCanvas.IsA5(settings.Paper) ? "" : "active")" @onclick="@(() => SetPaper("A4"))">A4</button>
+            <button type="button" class="@(PrescriptionCanvas.IsA5(settings.Paper) ? "active" : "")" @onclick="@(() => SetPaper("A5"))">A5</button>
+        </div>
+        <div class="rxcd-seg">
+            <button type="button" class="@(settings.PrePrintedPad ? "" : "active")" @onclick="@(() => SetPadMode(false))">@I18n.T("Plain paper")</button>
+            <button type="button" class="@(settings.PrePrintedPad ? "active" : "")" @onclick="@(() => SetPadMode(true))">@I18n.T("Printed pad")</button>
+        </div>
+        <div class="rxcd-top-actions">
+            <button type="button" class="btn btn-secondary" @onclick="ResetToSample">@I18n.T("Start from sample")</button>
+            <button type="button" class="btn btn-secondary" @onclick="TestPrintAsync">🖨️ @I18n.T("Test print")</button>
+            <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@(saving || doctorId <= 0)">@(saving ? I18n.T("Saving...") : I18n.T("Save"))</button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(message))
+    {
+        <div class="rxcd-msg @(messageIsError ? "error" : "")">@message</div>
+    }
+
+    <div class="rxcd-body">
+        <div class="rxcd-canvas-wrap">
+            <div class="rxcd-hint">
+                @I18n.T("Drag a box to move it, drag its corner to resize it. Arrow keys move the chosen box (Shift = 5 mm).")
+                @if (settings.PrePrintedPad)
+                {
+                    <span> @I18n.T("Faded boxes are already on the pad and are not printed.")</span>
+                }
+            </div>
+            <PrescriptionCanvasSheet @ref="sheet" Settings="settings" Data="previewData" Background="@background" Design="true" SelectedKey="@selectedKey" />
+        </div>
+
+        <aside class="rxcd-panel">
+            <section>
+                <h3>@I18n.T("Pad picture")</h3>
+                <p class="rxcd-note">@I18n.T("A photo or scan of the doctor's pad, to line the boxes up with it.")</p>
+                <div class="rxcd-row">
+                    <label class="btn btn-secondary rxcd-file">
+                        @(string.IsNullOrWhiteSpace(background) ? I18n.T("Upload picture") : I18n.T("Change picture"))
+                        <input type="file" accept="image/*" @ref="fileInput" @onchange="OnPictureChosenAsync" />
+                    </label>
+                    @if (!string.IsNullOrWhiteSpace(background))
+                    {
+                        <button type="button" class="btn btn-secondary" @onclick="RemovePicture">@I18n.T("Remove")</button>
+                    }
+                </div>
+                @if (!settings.PrePrintedPad && !string.IsNullOrWhiteSpace(background))
+                {
+                    <label class="rxcd-check"><input type="checkbox" checked="@settings.PrintBackground" @onchange="@(e => { settings.PrintBackground = e.Value is true; dirty = true; })" /> @I18n.T("Print the picture too")</label>
+                }
+                @if (settings.PrePrintedPad)
+                {
+                    <div class="rxcd-grid2">
+                        <label>@I18n.T("Move right (mm)")<input type="number" step="0.5" class="rxcd-input" value="@F(settings.OffsetX)" @onchange="@(e => { settings.OffsetX = Num(e, settings.OffsetX); dirty = true; })" /></label>
+                        <label>@I18n.T("Move down (mm)")<input type="number" step="0.5" class="rxcd-input" value="@F(settings.OffsetY)" @onchange="@(e => { settings.OffsetY = Num(e, settings.OffsetY); dirty = true; })" /></label>
+                    </div>
+                    <p class="rxcd-note">@I18n.T("If the printer puts the words a little off the pad, move them here.")</p>
+                }
+            </section>
+
+            <section>
+                <h3>@I18n.T("Boxes")</h3>
+                <div class="rxcd-blocks">
+                    @foreach (var b in settings.Blocks)
+                    {
+                        <div class="rxcd-block-row @(b.Key == selectedKey ? "active" : "")">
+                            <input type="checkbox" checked="@b.Visible" title="@I18n.T("Show")" @onchange="@(e => { b.Visible = e.Value is true; dirty = true; })" />
+                            <button type="button" class="rxcd-block-name" @onclick="@(() => selectedKey = b.Key)">@BlockName(b)</button>
+                            @if (b.Kind is RxCanvasKinds.Text or RxCanvasKinds.HLine or RxCanvasKinds.VLine)
+                            {
+                                <button type="button" class="rxcd-x" title="@I18n.T("Delete")" @onclick="@(() => RemoveBlock(b))">✕</button>
+                            }
+                        </div>
+                    }
+                </div>
+                <select class="rxcd-select rxcd-add" @key="addSelectKey" @onchange="AddBlock">
+                    <option value="">+ @I18n.T("Add a box...")</option>
+                    @foreach (var k in PrescriptionCanvas.SingleKinds.Where(k => settings.Blocks.All(b => b.Kind != k.Kind)))
+                    {
+                        <option value="@k.Kind">@k.Name</option>
+                    }
+                    <option value="@RxCanvasKinds.Text">@I18n.T("Text")</option>
+                    <option value="@RxCanvasKinds.HLine">@I18n.T("Line (across)")</option>
+                    <option value="@RxCanvasKinds.VLine">@I18n.T("Line (down)")</option>
+                </select>
+            </section>
+
+            @if (Selected is { } s)
+            {
+                <section>
+                    <h3>@BlockName(s)</h3>
+                    @if (!s.IsLine && HasHeading(s.Kind))
+                    {
+                        <div class="rxcd-field">@I18n.T("Heading")
+                            <div class="rxcd-row">
+                                <input class="rxcd-input" value="@s.Label" @onchange="@(e => { s.Label = e.Value?.ToString()?.Trim() ?? ""; dirty = true; })" />
+                                <label class="rxcd-check"><input type="checkbox" checked="@s.ShowLabel" @onchange="@(e => { s.ShowLabel = e.Value is true; dirty = true; })" /> @I18n.T("Show")</label>
+                            </div>
+                        </div>
+                    }
+                    @if (s.Kind == RxCanvasKinds.Text)
+                    {
+                        <label class="rxcd-field">@I18n.T("Words")
+                            <textarea class="rxcd-input rxcd-textarea" value="@s.Text" @onchange="@(e => { s.Text = e.Value?.ToString(); dirty = true; })"></textarea>
+                        </label>
+                    }
+                    @if (!s.IsLine)
+                    {
+                        <div class="rxcd-grid2">
+                            <label>@I18n.T("Font size (pt)")<input type="number" step="0.5" min="5" max="40" class="rxcd-input" value="@F(s.FontSize)" @onchange="@(e => { s.FontSize = Math.Clamp(Num(e, s.FontSize), 5, 40); dirty = true; })" /></label>
+                            <label class="rxcd-check rxcd-bold"><input type="checkbox" checked="@s.Bold" @onchange="@(e => { s.Bold = e.Value is true; dirty = true; })" /> @I18n.T("Bold")</label>
+                        </div>
+                        <div class="rxcd-seg rxcd-align">
+                            @foreach (var a in new[] { "left", "center", "right" })
+                            {
+                                <button type="button" class="@(s.Align == a ? "active" : "")" @onclick="@(() => { s.Align = a; dirty = true; })">@I18n.T(a switch { "left" => "Left", "center" => "Centre", _ => "Right" })</button>
+                            }
+                        </div>
+                    }
+                    <div class="rxcd-grid4">
+                        <label>X<input type="number" step="0.5" class="rxcd-input" value="@F(s.X)" @onchange="@(e => { s.X = Num(e, s.X); dirty = true; })" /></label>
+                        <label>Y<input type="number" step="0.5" class="rxcd-input" value="@F(s.Y)" @onchange="@(e => { s.Y = Num(e, s.Y); dirty = true; })" /></label>
+                        <label>@I18n.T("Width")<input type="number" step="0.5" min="0.3" class="rxcd-input" value="@F(s.W)" @onchange="@(e => { s.W = Math.Max(0.3, Num(e, s.W)); dirty = true; })" /></label>
+                        <label>@I18n.T("Height")<input type="number" step="0.5" min="0.3" class="rxcd-input" value="@F(s.H)" @onchange="@(e => { s.H = Math.Max(0.3, Num(e, s.H)); dirty = true; })" /></label>
+                    </div>
+                    <p class="rxcd-note">@I18n.T("Millimetres from the top-left corner of the paper.")</p>
+                </section>
+            }
+        </aside>
+    </div>
+
+    <div class="rxc-print-holder" id="rxc-test-print" aria-hidden="true">
+        <PrescriptionCanvasSheet Settings="settings" Data="previewData" Background="@background" />
+    </div>
+</div>
+
+@code {
+    private List<DoctorsProfile> doctors = [];
+    private HashSet<int> withLayout = [];
+    private Dictionary<int, string> departmentNames = [];
+    private int doctorId;
+    private bool doctorLocked;
+    private RxCanvasSettings settings = PrescriptionCanvas.Sample();
+    private string? background;
+    private string? selectedKey;
+    private RxCanvasData previewData = PrescriptionCanvas.SampleData();
+    private PrescriptionCanvasSheet? sheet;
+    private ElementReference fileInput;
+    private DotNetObjectReference<PrescriptionCanvasDesigner>? dotnetRef;
+    private bool saving;
+    private int addSelectKey;
+    private bool dirty;
+    private string? message;
+    private bool messageIsError;
+
+    private RxCanvasBlock? Selected => settings.Blocks.FirstOrDefault(b => b.Key == selectedKey);
+
+    protected override async Task OnInitializedAsync()
+    {
+        doctors = (await MasterCache.GetActiveDoctorsAsync()).OrderBy(x => x.Name).ToList();
+        departmentNames = await MasterCache.GetDepartmentNamesMapAsync();
+        await using (var db = await DbFactory.CreateDbContextAsync())
+            withLayout = (await db.PrescriptionLayouts.AsNoTracking().Select(x => x.DoctorID).ToListAsync()).ToHashSet();
+
+        var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        if (!principal.IsInRole(RoleNames.Administrator)
+            && int.TryParse(principal.FindFirstValue(AppUserClaimsPrincipalFactory.DoctorProfileIdClaim), out var own))
+        {
+            doctorLocked = true;
+            await LoadDoctorAsync(own);
+        }
+        else if (!principal.IsInRole(RoleNames.Administrator))
+        {
+            doctorLocked = true;
+            Say(I18n.T("Your account is not linked to a doctor profile, so there is no canvas to set up."), true);
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (sheet is null) return;
+        dotnetRef ??= DotNetObjectReference.Create(this);
+        await JS.InvokeVoidAsync("hpmRxCanvas.attach", sheet.PageRef, dotnetRef);
+    }
+
+    [JSInvokable]
+    public Task OnBlockChanged(string key, double x, double y, double w, double h)
+    {
+        var b = settings.Blocks.FirstOrDefault(b => b.Key == key);
+        if (b is null) return Task.CompletedTask;
+        b.X = PrescriptionCanvas.Round(x);
+        b.Y = PrescriptionCanvas.Round(y);
+        b.W = b.Kind == RxCanvasKinds.VLine ? b.W : Math.Max(0.3, PrescriptionCanvas.Round(w));
+        b.H = b.Kind == RxCanvasKinds.HLine ? b.H : Math.Max(0.3, PrescriptionCanvas.Round(h));
+        selectedKey = key;
+        dirty = true;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnBlockSelected(string key)
+    {
+        selectedKey = key;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private async Task OnDoctorChangedAsync(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var id)) await LoadDoctorAsync(id);
+    }
+
+    private async Task LoadDoctorAsync(int id)
+    {
+        doctorId = id;
+        selectedKey = null;
+        message = null;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var saved = await PrescriptionCanvas.LoadAsync(db, id);
+        settings = saved?.Settings ?? PrescriptionCanvas.Sample();
+        background = saved?.Background;
+        dirty = false;
+        previewData = PreviewFor(id);
+        if (id > 0 && saved is null) Say(I18n.T("This doctor has no canvas yet: the sample is shown. Arrange it and press Save."), false);
+    }
+
+    private RxCanvasData PreviewFor(int id)
+    {
+        var data = PrescriptionCanvas.SampleData();
+        var d = doctors.FirstOrDefault(x => x.ID == id);
+        if (d is null) return data;
+        data.DoctorName = DoctorTitle(id);
+        data.DoctorDegree = d.Degree;
+        data.DoctorDesignation = string.Equals(d.Attachment, "Temporary", StringComparison.OrdinalIgnoreCase) ? null : d.Attachment;
+        data.Department = d.Department is int dep && departmentNames.TryGetValue(dep, out var name) ? name : null;
+        data.Room = d.Room;
+        data.ChamberTime = d.ConsultationTime;
+        data.OffDay = d.OffDay;
+        return data;
+    }
+
+    private string DoctorTitle(int id)
+    {
+        var d = doctors.FirstOrDefault(x => x.ID == id);
+        return d is null ? "" : $"{d.Title} {d.Name}".Trim();
+    }
+
+    private void SetPaper(string paper)
+    {
+        if (PrescriptionCanvas.IsA5(paper) == PrescriptionCanvas.IsA5(settings.Paper)) return;
+        settings = PrescriptionCanvas.Rescale(settings, paper);
+        dirty = true;
+    }
+
+    private void SetPadMode(bool pad)
+    {
+        settings.PrePrintedPad = pad;
+        dirty = true;
+    }
+
+    private void ResetToSample()
+    {
+        var pad = settings.PrePrintedPad;
+        settings = PrescriptionCanvas.Sample(settings.Paper);
+        settings.PrePrintedPad = pad;
+        selectedKey = null;
+        dirty = true;
+    }
+
+    private void AddBlock(ChangeEventArgs e)
+    {
+        var kind = e.Value?.ToString();
+        if (string.IsNullOrWhiteSpace(kind)) return;
+        var b = PrescriptionCanvas.NewBlock(settings, kind);
+        settings.Blocks.Add(b);
+        selectedKey = b.Key;
+        addSelectKey++;
+        dirty = true;
+    }
+
+    private void RemoveBlock(RxCanvasBlock b)
+    {
+        settings.Blocks.Remove(b);
+        if (selectedKey == b.Key) selectedKey = null;
+        dirty = true;
+    }
+
+    private async Task OnPictureChosenAsync()
+    {
+        var data = await JS.InvokeAsync<string?>("hpmRxCanvas.readImage", fileInput, 1400);
+        if (string.IsNullOrWhiteSpace(data)) { Say(I18n.T("That picture could not be read."), true); return; }
+        background = data;
+        dirty = true;
+    }
+
+    private void RemovePicture()
+    {
+        background = null;
+        settings.PrintBackground = false;
+        dirty = true;
+    }
+
+    private async Task TestPrintAsync()
+    {
+        await JS.InvokeVoidAsync("hpm.printRxCanvas", "rxc-test-print", "Prescription canvas test", settings.Paper, !settings.PrePrintedPad);
+    }
+
+    private async Task SaveAsync()
+    {
+        if (doctorId <= 0) { Say(I18n.T("Choose a doctor first."), true); return; }
+        saving = true;
+        try
+        {
+            var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            if (!principal.IsInRole(RoleNames.Administrator)
+                && (!int.TryParse(principal.FindFirstValue(AppUserClaimsPrincipalFactory.DoctorProfileIdClaim), out var own) || own != doctorId))
+            {
+                Say(I18n.T("You can change only your own canvas."), true);
+                return;
+            }
+            var userId = int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var uid) ? uid : 0;
+            await using var db = await DbFactory.CreateDbContextAsync();
+            await PrescriptionCanvas.SaveAsync(db, doctorId, settings, background, userId);
+            withLayout.Add(doctorId);
+            dirty = false;
+            Say(I18n.T("Saved. This doctor's prescriptions now print on this canvas."), false);
+        }
+        catch (Exception ex)
+        {
+            Say(I18n.T("Could not save: ") + ex.GetBaseException().Message, true);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private void Say(string text, bool error) { message = text; messageIsError = error; }
+
+    private static bool HasHeading(string kind) => kind is RxCanvasKinds.Vitals or RxCanvasKinds.Complaints or RxCanvasKinds.Diagnosis
+        or RxCanvasKinds.Investigations or RxCanvasKinds.Rx or RxCanvasKinds.Advice or RxCanvasKinds.Signature;
+
+    private string BlockName(RxCanvasBlock b) => b.Kind == RxCanvasKinds.Text
+        ? $"{I18n.T("Text")}: {Short(b.Text)}"
+        : I18n.T(PrescriptionCanvas.KindName(b.Kind));
+
+    private static string Short(string? s)
+    {
+        var t = (s ?? "").Replace('\n', ' ').Trim();
+        return t.Length > 22 ? t[..22] + "…" : t;
+    }
+
+    private static string F(double v) => v.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static double Num(ChangeEventArgs e, double fallback) =>
+        double.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : fallback;
+
+    public void Dispose() => dotnetRef?.Dispose();
+}

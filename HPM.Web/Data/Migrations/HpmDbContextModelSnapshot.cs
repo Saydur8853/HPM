@@ -2152,6 +2152,11 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("datetime")
                         .HasColumnName("Trans_Date");
 
+                    b.Property<string>("VisitPurpose")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasColumnName("Visit_Purpose");
+
                     b.Property<string>("Weight")
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)")
@@ -5389,6 +5394,11 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("date")
                         .HasColumnName("Visit_Date");
 
+                    b.Property<string>("VisitPurpose")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasColumnName("Visit_Purpose");
+
                     b.Property<string>("VisitType")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -6169,6 +6179,43 @@ namespace HPM.Web.Data.Migrations
                     b.HasIndex("PrescriptionMedicineID");
 
                     b.ToTable("Pharmacy_Prescription_Dispense_Sub", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.PrescriptionLayout", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<string>("BackgroundImage")
+                        .HasColumnType("nvarchar(max)")
+                        .HasColumnName("Background_Image");
+
+                    b.Property<int>("DoctorID")
+                        .HasColumnType("int")
+                        .HasColumnName("Doctor_ID");
+
+                    b.Property<string>("LayoutJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)")
+                        .HasColumnName("Layout_Json");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("Updated_At");
+
+                    b.Property<int>("UpdatedBy")
+                        .HasColumnType("int")
+                        .HasColumnName("Updated_By");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("DoctorID")
+                        .IsUnique();
+
+                    b.ToTable("Prescription_Layout", (string)null);
                 });
 
             modelBuilder.Entity("HPM.Web.Data.Entities.PrescriptionMedicine", b =>

@@ -1500,6 +1500,44 @@ window.hpm = {
         });
     },
 
+    /** A doctor's own prescription page (canvas): blocks sit at fixed millimetres, so the paper has no margin. */
+    printRxCanvas: function (elementId, title, paper, withDeveloperFooter) {
+        const source = document.getElementById(elementId);
+        if (!source) return;
+        const page = source.querySelector('.rxc-page') || source;
+        const isA5 = String(paper || '').toUpperCase() === 'A5';
+        const w = isA5 ? 148 : 210, h = isA5 ? 210 : 297;
+        const safeTitle = String(title || 'Prescription').replace(/[<>&"']/g, '');
+        const frame = document.createElement('iframe');
+        frame.style.position = 'fixed';
+        frame.style.right = '0';
+        frame.style.bottom = '0';
+        frame.style.width = '0';
+        frame.style.height = '0';
+        frame.style.border = '0';
+        document.body.appendChild(frame);
+        const printWindow = frame.contentWindow;
+        const appCssHref = document.querySelector('link[rel="stylesheet"][href*="app.css"]')?.href || '/app.css';
+        const devFooter = withDeveloperFooter && this.showDeveloperFooterOnPrints
+            ? `<div style="position:absolute;left:0;right:0;bottom:1.5mm;">${this.getDeveloperFooterHtml(false)}</div>` : '';
+        const outer = page.outerHTML, end = outer.lastIndexOf('</div>');
+        const pageHtml = end > 0 ? outer.slice(0, end) + devFooter + outer.slice(end) : outer;
+        printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${safeTitle}</title>
+        <link rel="stylesheet" href="${appCssHref}">
+        <style>
+            ${this.getDeveloperFooterCss()}
+            @page { size: ${isA5 ? 'A5' : 'A4'} portrait; margin: 0; }
+            * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+            html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; width: ${w}mm; height: ${h}mm; overflow: hidden; }
+            .rxc-page { margin: 0 !important; box-shadow: none !important; border: 0 !important; }
+        </style></head><body>${pageHtml}</body></html>`);
+        printWindow.document.close();
+        const cleanup = () => {
+            try { if (document.body.contains(frame)) document.body.removeChild(frame); } catch (e) {}
+        };
+        this._printWhenReady(printWindow, cleanup, null);
+    },
+
     printElement: function (elementId, title) {
         if (elementId === 'patient-print' || elementId === 'patient-card-print') {
             return this.printPatientCard(elementId, title);
@@ -2749,3 +2787,161 @@ window.hpmRefPop = {
 document.addEventListener('scroll', function () {
     document.querySelectorAll('.results-ref-cell.is-open').forEach(function (cell) { window.hpmRefPop.place(cell); });
 }, true);
+
+/* Prescription canvas designer: drag a block to move it, drag its corner to resize it, arrow keys nudge the chosen one.
+   Positions are millimetres on the paper; Blazor is told the new place when the mouse is let go. */
+window.hpmRxCanvas = {
+    attach: function (page, dotnet) {
+        if (!page || page._rxcAttached) { if (page) page._rxcDotnet = dotnet; return; }
+        page._rxcAttached = true;
+        page._rxcDotnet = dotnet;
+        const snap = v => Math.round(v * 2) / 2;
+        const num = (el, prop) => parseFloat(el.style[prop]) || 0;
+        page.addEventListener('pointerdown', e => {
+            const block = e.target.closest('.rxc-block');
+            if (!block || !page.contains(block) || e.button !== 0) return;
+            e.preventDefault();
+            const key = block.dataset.key;
+            const resizing = !!e.target.closest('.rxc-resize');
+            const mmPerPx = (parseFloat(page.dataset.wmm) || 210) / page.getBoundingClientRect().width;
+            const start = { x: e.clientX, y: e.clientY, l: num(block, 'left'), t: num(block, 'top'), w: num(block, 'width'), h: num(block, 'height') };
+            const isH = block.classList.contains('rxc-k-hline'), isV = block.classList.contains('rxc-k-vline');
+            page.querySelectorAll('.rxc-block.selected').forEach(b => b.classList.remove('selected'));
+            block.classList.add('selected');
+            block.setPointerCapture(e.pointerId);
+            let moved = false;
+            const move = ev => {
+                const dx = (ev.clientX - start.x) * mmPerPx, dy = (ev.clientY - start.y) * mmPerPx;
+                if (Math.abs(dx) + Math.abs(dy) > 0.3) moved = true;
+                if (resizing) {
+                    if (!isV) block.style.width = Math.max(2, snap(start.w + dx)) + 'mm';
+                    if (!isH) block.style.height = Math.max(2, snap(start.h + dy)) + 'mm';
+                } else {
+                    block.style.left = snap(start.l + dx) + 'mm';
+                    block.style.top = snap(start.t + dy) + 'mm';
+                }
+            };
+            const up = () => {
+                block.removeEventListener('pointermove', move);
+                block.removeEventListener('pointerup', up);
+                block.removeEventListener('pointercancel', up);
+                page.focus({ preventScroll: true });
+                if (moved) {
+                    page._rxcDotnet.invokeMethodAsync('OnBlockChanged', key, num(block, 'left'), num(block, 'top'), num(block, 'width'), num(block, 'height'));
+                } else {
+                    page._rxcDotnet.invokeMethodAsync('OnBlockSelected', key);
+                }
+            };
+            block.addEventListener('pointermove', move);
+            block.addEventListener('pointerup', up);
+            block.addEventListener('pointercancel', up);
+        });
+        page.addEventListener('keydown', e => {
+            const block = page.querySelector('.rxc-block.selected');
+            if (!block) return;
+            const step = e.shiftKey ? 5 : 0.5;
+            const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+            if (!d) return;
+            e.preventDefault();
+            const l = num(block, 'left') + d[0], t = num(block, 'top') + d[1];
+            block.style.left = l + 'mm';
+            block.style.top = t + 'mm';
+            clearTimeout(page._rxcNudge);
+            page._rxcNudge = setTimeout(() => page._rxcDotnet.invokeMethodAsync('OnBlockChanged', block.dataset.key, l, t, num(block, 'width'), num(block, 'height')), 250);
+        });
+    },
+    /** Reads a picked image file as a data URL, shrunk so the saved page stays small. */
+    readImage: function (input, maxWidth) {
+        return new Promise(resolve => {
+            const file = input && input.files && input.files[0];
+            if (!file) { resolve(null); return; }
+            const reader = new FileReader();
+            reader.onload = () => {
+                const img = new Image();
+                img.onload = () => {
+                    const scale = Math.min(1, (maxWidth || 1400) / img.width);
+                    const c = document.createElement('canvas');
+                    c.width = Math.round(img.width * scale);
+                    c.height = Math.round(img.height * scale);
+                    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                    resolve(c.toDataURL('image/jpeg', 0.82));
+                };
+                img.onerror = () => resolve(null);
+                img.src = reader.result;
+            };
+            reader.onerror = () => resolve(null);
+            reader.readAsDataURL(file);
+            input.value = '';
+        });
+    }
+};
+
+/* Prescription boxes with suggestions (RxSuggestBox): keep the arrow keys, Tab and Enter for the list while it is open. */
+window.hpmSuggest = {
+    attach: function (el) {
+        if (!el || el._hpmSuggest) return;
+        el._hpmSuggest = true;
+        el.addEventListener('keydown', e => {
+            if (el.dataset.suggestOpen !== '1') return;
+            const pick = e.key === 'Enter' && el.dataset.suggestActive !== '-1';
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Escape' || e.key === 'Tab' || pick) e.preventDefault();
+        });
+    },
+    focusEnd: function (el) {
+        if (!el) return;
+        el.focus();
+        const n = el.value.length;
+        el.setSelectionRange(n, n);
+        el.scrollTop = el.scrollHeight;
+    }
+};
+
+// Doctor queue: the clicked patient card grows into the prescription popup.
+window.hpmDq = (function () {
+    let origin = null;
+    document.addEventListener('click', function (e) {
+        const card = e.target.closest && e.target.closest('.dq-card');
+        if (card) origin = card.getBoundingClientRect();
+    }, true);
+
+    function expand() {
+        const modal = document.querySelector('.dq-modal.is-open');
+        const box = modal && modal.querySelector('.dq-modal-box');
+        const from = origin;
+        origin = null;
+        if (!box) return;
+        const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        modal.animate([{ backgroundColor: 'rgba(15,23,42,0)' }, { backgroundColor: 'rgba(15,23,42,.5)' }], { duration: 260, easing: 'ease-out' });
+        if (!from || reduce || !box.animate) {
+            box.animate([{ opacity: 0, transform: 'scale(.97)' }, { opacity: 1, transform: 'none' }], { duration: 180, easing: 'ease-out' });
+            return;
+        }
+        box.style.opacity = '0';
+        requestAnimationFrame(function () { grow(box, from); });
+    }
+
+    function grow(box, from) {
+        const to = box.getBoundingClientRect();
+        const ghost = document.createElement('div');
+        ghost.className = 'dq-ghost';
+        document.body.appendChild(ghost);
+        let done = false;
+        function finish() {
+            if (done) return;
+            done = true;
+            box.style.opacity = '';
+            box.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+            const fade = ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, fill: 'forwards' });
+            fade.onfinish = function () { ghost.remove(); };
+            setTimeout(function () { ghost.remove(); }, 400);
+        }
+        const growing = ghost.animate([
+            { left: from.left + 'px', top: from.top + 'px', width: from.width + 'px', height: from.height + 'px' },
+            { left: to.left + 'px', top: to.top + 'px', width: to.width + 'px', height: to.height + 'px' }
+        ], { duration: 360, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' });
+        growing.onfinish = finish;
+        setTimeout(finish, 700);
+    }
+
+    return { expand: expand };
+})();

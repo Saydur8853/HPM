@@ -1,9 +1,11 @@
+@page "/doctor"
 @page "/doctor/queue"
 @page "/doctor/consultation"
 @page "/clinical/doctor-queue"
 @attribute [Authorize(Roles = RoleNames.Administrator + "," + RoleNames.Doctor + "," + RoleNames.Nurse)]
 @inject IDbContextFactory<HpmDbContext> DbFactory
 @inject AuthenticationStateProvider AuthStateProvider
+@inject IJSRuntime JS
 @implements IDisposable
 @using System.Security.Claims
 
@@ -14,47 +16,41 @@
 <div class="doctor-queue-classic-fit">
     <!-- Topbar -->
     <div class="doctor-queue-classic-topbar">
-        <div class="diagnostic-title-block">
-            <span class="diagnostic-title-eyebrow">@I18n.T("Clinical Care")</span>
-            <h1 class="diagnostic-title-main">@I18n.T("Doctor Queue & Consultation")</h1>
-            <span class="diagnostic-title-subtitle">@I18n.T("Checked-in patients, vitals, consultation notes and clinical handoff.")</span>
-        </div>
-
-        <div style="display: flex; align-items: center; gap: 8px;">
-            <label style="display: flex; align-items: center; gap: 4px; margin: 0; font-size: 12px; font-weight: 600; color: #475569;">
+        <div class="dq-top-left">
+            <label class="dq-filter">
                 <span>@I18n.T("Date"):</span>
-                <InputDate class="form-control form-control-sm" style="width: 125px; height: 28px; padding: 2px 6px;" @bind-Value="queueDate" @bind-Value:after="LoadAsync" />
+                <InputDate class="form-control form-control-sm" style="width: 125px; height: 28px; padding: 2px 6px;" @bind-Value="queueDate" @bind-Value:after="OnDateChangedAsync" />
             </label>
-            <label style="display: flex; align-items: center; gap: 4px; margin: 0; font-size: 12px; font-weight: 600; color: #475569;">
-                <span>@I18n.T("Doctor"):</span>
-                <select class="form-select form-select-sm" style="max-width: 180px; height: 28px; padding: 2px 8px; font-size: 11.5px;" @bind="doctorId" @bind:after="LoadAsync" disabled="@isDoctor">
-                    <option value="0">@I18n.T("All doctors")</option>
-                    @foreach (var d in doctors)
-                    {
-                        <option value="@d.ID">D@(d.ID) - @DoctorName(d.ID)</option>
-                    }
-                </select>
-            </label>
-        </div>
-
-        <div class="diagnostic-metrics-strip">
-            <div class="diagnostic-metric-chip">
-                <span class="metric-label">@I18n.T("Waiting")</span>
-                <span class="metric-value text-amber" style="color: #d97706;">@queue.Count(x => x.Status == EncounterStatuses.Waiting)</span>
-            </div>
-            <div class="diagnostic-metric-chip">
-                <span class="metric-label">@I18n.T("In Consultation")</span>
-                <span class="metric-value" style="color: #0284c7;">@queue.Count(x => x.Status == EncounterStatuses.InConsultation)</span>
-            </div>
-            <div class="diagnostic-metric-chip">
-                <span class="metric-label">@I18n.T("Total Visits")</span>
-                <span class="metric-value">@queue.Count</span>
-            </div>
+            @if (!isDoctor)
+            {
+                <label class="dq-filter">
+                    <span>@I18n.T("Doctor"):</span>
+                    <select class="form-select form-select-sm" style="max-width: 180px; height: 28px; padding: 2px 8px; font-size: 11.5px;" @bind="doctorId" @bind:after="OnDateChangedAsync">
+                        <option value="0">@I18n.T("All doctors")</option>
+                        @foreach (var d in doctors)
+                        {
+                            <option value="@d.ID">D@(d.ID) - @DoctorName(d.ID)</option>
+                        }
+                    </select>
+                </label>
+            }
+            <span class="dq-counts">
+                <span><b class="w">@queue.Count(x => x.Status == EncounterStatuses.Waiting)</b> @I18n.T("waiting")</span>
+                <span><b class="c">@queue.Count(x => x.Status == EncounterStatuses.InConsultation)</b> @I18n.T("in consultation")</span>
+                <span><b class="d">@queue.Count(x => x.Status == EncounterStatuses.Completed)</b> @I18n.T("done")</span>
+                @if (booked.Count > 0)
+                {
+                    <span title="@I18n.T("Appointments not checked in yet")"><b class="b">@booked.Count</b> @I18n.T("booked")</span>
+                }
+            </span>
         </div>
 
         <div class="diagnostic-topbar-actions">
-            <button class="btn btn-primary btn-sm" @onclick="SelectNextWaitingAsync" disabled="@(!queue.Any(x => x.Status == EncounterStatuses.Waiting))">Next waiting</button>
-            <button class="btn btn-secondary btn-sm" @onclick="LoadAsync">↻ @I18n.T("Refresh")</button>
+            @* Calls the next waiting patient (urgent first, then by token); hidden while nobody waits. *@
+            @if (NextWaiting is { } nextUp)
+            {
+                <button class="btn btn-primary btn-sm" title="@I18n.T("Call the next waiting patient")" @onclick="@(canClinicalDecision ? OpenNextPatientAsync : SelectNextWaitingAsync)">@I18n.T("Next"): #@nextUp.QueueNo @ShortText(nextUp.PatientName, 18) →</button>
+            }
         </div>
     </div>
 
@@ -63,223 +59,465 @@
         <div class="alert @messageClass" style="margin: 0.25rem 0.75rem 0; padding: 0.35rem 0.75rem; font-size: 0.82rem;">@message</div>
     }
 
+    @if (staleCount > 0)
+    {
+        <a class="dq-stale" href="/doctor/overview">⚠ @staleCount @I18n.T("visit(s) from earlier days were never closed") — @I18n.T("review") →</a>
+    }
+
     <!-- 2-Panel Workspace Grid -->
-    <div class="doctor-queue-classic-workspace">
+    <div class="doctor-queue-classic-workspace @(canClinicalDecision ? "dq-full" : "")">
         <!-- Left: Patient Queue Card -->
         <div class="worklist-card">
-            <div class="worklist-header" style="padding: 6px 10px;">
-                <div style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
-                    <h2>@I18n.T("Patient Queue")</h2>
-                    <span class="diagnostic-badge">@FilteredQueue.Count @I18n.T("visits")</span>
-                </div>
+            @* Why each patient came: reception sets it on the appointment, or the OPD ticket's type says it. All is the default. *@
+            <div class="dq-list-tabs dq-purpose-tabs">
+                @foreach (var seg in PurposeSegments)
+                {
+                    <button type="button" class="@(purposeFilter == seg ? "is-on" : "") @("seg-" + seg.ToLowerInvariant())" @onclick="() => purposeFilter = seg">@(seg == "All" ? I18n.T("All") : I18n.T(VisitPurposes.Label(seg))) <b>@PurposeCount(seg)</b></button>
+                }
             </div>
 
             <!-- Queue Search -->
-            <div style="padding: 4px 8px; border-bottom: 1px solid #e2e8f0; background: #f8fafc; display:grid; grid-template-columns:1fr 112px; gap:5px;">
-                <input type="text"
-                       class="form-control form-control-sm"
-                       placeholder="@I18n.T("Search patient, token, ID...")"
-                       @bind="searchQuery"
-                       @bind:event="oninput"
-                       style="font-size: 11.5px; height: 26px;" />
-                <select class="form-select form-select-sm" style="font-size:11px;height:26px;padding:2px 5px" @bind="statusFilter">
-                    <option>Active</option><option>All</option><option value="Waiting">Waiting</option><option value="InConsultation">In consultation</option><option value="Completed">Completed</option><option value="NoShow">No show</option>
-                </select>
+            <div class="dq-search">
+                <input type="text" class="form-control form-control-sm" placeholder="@I18n.T("Search patient, token, ID...")"
+                       @bind="searchQuery" @bind:event="oninput" />
             </div>
 
             <!-- Scrollable Queue List -->
             <div class="billing-queue-list">
-                @if (FilteredQueue.Count == 0)
+                @if (ActiveQueue.Count == 0 && BookedList.Count > 0 && string.IsNullOrWhiteSpace(searchQuery))
                 {
-                    <div class="empty-state small" style="padding: 24px 0; text-align: center; color: #94a3b8; font-size: 11.5px;">
-                        @I18n.T("No checked-in patient in this queue.")
+                    <div class="dq-empty-list">
+                        <strong>@I18n.T("No one has checked in yet.")</strong>
+                        <span>@I18n.T("The booked patients below join the queue when reception checks them in.")</span>
                     </div>
                 }
-                @foreach (var item in FilteredQueue)
+                else if (ActiveQueue.Count == 0)
+                {
+                    <div class="dq-empty-list">
+                        <strong>@(!string.IsNullOrWhiteSpace(searchQuery) ? I18n.T("No patient matches the search.") : purposeFilter != "All" ? I18n.T("No patient in this group right now.") : I18n.T("No patient waiting right now."))</strong>
+                        <span>@I18n.T("New check-ins appear here by themselves.")</span>
+                    </div>
+                }
+                @* Doctor: small cards in queue order. A click grows the card into the prescription popup (hpmDq.expand). *@
+                @if (canClinicalDecision)
+                {
+                    @if (ActiveQueue.Count > 0)
+                    {
+                        <div class="dq-cards">
+                            @foreach (var item in ActiveQueue)
+                            {
+                                var inRoom = item.Status == EncounterStatuses.InConsultation;
+                                var purpose = VisitPurposes.Normalize(item.VisitPurpose).ToLowerInvariant();
+                                var chips = VitalChips(item);
+                                <div class="dq-card p-@purpose @(inRoom ? "is-room" : "")" role="button" tabindex="0"
+                                     title="@I18n.T("Open the prescription")" @onclick="() => OpenPadAsync(item.ID)">
+                                    <div class="dq-card-top">
+                                        <span class="dq-card-no">#@item.QueueNo</span>
+                                        <span class="dq-purpose is-@purpose">@I18n.T(VisitPurposes.Label(item.VisitPurpose))</span>
+                                        @if (item.Priority != "Normal") { <span class="dq-tag urgent">@item.Priority</span> }
+                                        @if (inRoom)
+                                        {
+                                            <span class="dq-card-state is-room">● @I18n.T("In room")</span>
+                                        }
+                                        else if (WaitMinutes(item) is int wait)
+                                        {
+                                            <span class="dq-card-state @(wait >= 30 ? "is-long" : "")">⏱ @WaitText(wait)</span>
+                                        }
+                                    </div>
+                                    <div class="dq-card-name">@item.PatientName</div>
+                                    <div class="dq-card-meta">@(string.IsNullOrWhiteSpace(AgeSex(item)) ? "—" : AgeSex(item))</div>
+                                    <div class="dq-card-vitals">
+                                        @if (chips.Count == 0) { <span class="dq-muted">@I18n.T("No vitals yet")</span> }
+                                        @foreach (var v in chips) { <span><i>@v.Label</i> @v.Value</span> }
+                                    </div>
+                                    @if (!string.IsNullOrWhiteSpace(item.Allergies))
+                                    {
+                                        <div class="dq-card-allergy">⚠ @ShortText(item.Allergies, 40)</div>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(item.PatientID) && lastDxByPatient.TryGetValue(item.PatientID, out var cardDx))
+                                    {
+                                        <div class="dq-card-dx">@I18n.T("Last") @cardDx.Date.ToString("dd MMM")@(string.IsNullOrWhiteSpace(cardDx.Diagnosis) ? "" : ": " + ShortText(cardDx.Diagnosis, 44))</div>
+                                    }
+                                    <div class="dq-card-foot">
+                                        @if (!string.IsNullOrWhiteSpace(item.PatientID) && prevRxByPatient.TryGetValue(item.PatientID, out var cardRx))
+                                        {
+                                            <button type="button" class="dq-card-prev" title="@I18n.T("Previous prescription") #@cardRx.Id" @onclick:stopPropagation="true" @onclick="() => ShowPad(null, cardRx.Id, null)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>@I18n.T("Prev Rx")@(cardRx.Date is DateTime cd ? " · " + cd.ToString("dd MMM") : "")</button>
+                                        }
+                                        <span class="dq-card-go">@(inRoom ? I18n.T("Continue") : "Rx") →</span>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+
+                    @if (BookedList.Count > 0)
+                    {
+                        <div class="dq-booked-head"><span>📅 @I18n.T("Booked, not checked in")</span><b>@BookedList.Count</b></div>
+                        <div class="dq-cards">
+                            @foreach (var appt in BookedList)
+                            {
+                                var bPurpose = VisitPurposes.Normalize(appt.VisitPurpose).ToLowerInvariant();
+                                var bAgeSex = string.Join(" · ", new[] { appt.Age, string.IsNullOrWhiteSpace(appt.Sex) ? null : appt.Sex![..1] }.Where(x => !string.IsNullOrWhiteSpace(x)));
+                                <div class="dq-card is-booked">
+                                    <div class="dq-card-top">
+                                        <span class="dq-card-no is-booked">#@appt.ApptSLNO.ToString("00")</span>
+                                        <span class="dq-purpose is-@bPurpose">@I18n.T(VisitPurposes.Label(appt.VisitPurpose))</span>
+                                        @if (appt.ApptDate.TimeOfDay > TimeSpan.Zero) { <span class="dq-card-state">🕒 @appt.ApptDate.ToString("hh:mm tt")</span> }
+                                    </div>
+                                    <div class="dq-card-name">@appt.Name</div>
+                                    <div class="dq-card-meta">@(string.IsNullOrWhiteSpace(bAgeSex) ? "—" : bAgeSex)</div>
+                                    @if (!string.IsNullOrWhiteSpace(appt.PatientID) && lastDxByPatient.TryGetValue(appt.PatientID, out var bDx))
+                                    {
+                                        <div class="dq-card-dx">@I18n.T("Last") @bDx.Date.ToString("dd MMM")@(string.IsNullOrWhiteSpace(bDx.Diagnosis) ? "" : ": " + ShortText(bDx.Diagnosis, 44))</div>
+                                    }
+                                    <div class="dq-card-foot">
+                                        @if (!string.IsNullOrWhiteSpace(appt.PatientID) && prevRxByPatient.TryGetValue(appt.PatientID, out var bRx))
+                                        {
+                                            <button type="button" class="dq-card-prev" title="@I18n.T("Previous prescription") #@bRx.Id" @onclick="() => ShowPad(null, bRx.Id, null)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>@I18n.T("Prev Rx")@(bRx.Date is DateTime bd ? " · " + bd.ToString("dd MMM") : "")</button>
+                                        }
+                                        <span class="dq-card-wait">@I18n.T("Not checked in yet")</span>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                }
+                else
+                {
+                @foreach (var item in ActiveQueue)
                 {
                     var isSelected = selected?.ID == item.ID;
-                    var statusColor = item.Status == EncounterStatuses.InConsultation ? "#0284c7" : item.Status == EncounterStatuses.Waiting ? "#d97706" : "#15803d";
-                    var statusBg = item.Status == EncounterStatuses.InConsultation ? "#e0f2fe" : item.Status == EncounterStatuses.Waiting ? "#fef3c7" : "#dcfce7";
-                    <div class="billing-queue-item @(isSelected ? "active" : "")" @onclick="() => SelectAsync(item)">
-                        <div class="billing-queue-serial" style="background: @statusBg; color: @statusColor;">
+                    var inRoom = item.Status == EncounterStatuses.InConsultation;
+                    <div class="billing-queue-item dq-row @(isSelected && !canClinicalDecision ? "active" : "") @(inRoom ? "is-room" : "")" @onclick="() => RowClickAsync(item)"
+                         title="@(canClinicalDecision ? I18n.T("Open the prescription pad") : null)">
+                        <div class="billing-queue-serial" style="background:@(inRoom ? "#e0f2fe" : "#fef3c7"); color:@(inRoom ? "#0284c7" : "#d97706");">
                             #@item.QueueNo
                         </div>
                         <div class="billing-queue-info">
                             <div class="billing-queue-name">
                                 @item.PatientName
+                                @if (item.Priority != "Normal") { <span class="dq-tag urgent">@item.Priority</span> }
+                                <span class="dq-purpose is-@VisitPurposes.Normalize(item.VisitPurpose).ToLowerInvariant()">@I18n.T(VisitPurposes.Label(item.VisitPurpose))</span>
                             </div>
-                            <div class="billing-queue-meta">
-                                @(item.PatientID ?? I18n.T("Walk-in")) · @item.CheckedInAt.ToString("hh:mm tt")
-                                @if (item.Priority != "Normal") { <span style="color:#b4233b;font-weight:800"> · @item.Priority</span> }
+                            <div class="billing-queue-meta dq-meta">
+                                @if (!string.IsNullOrWhiteSpace(AgeSex(item))) { <span>@AgeSex(item)</span> }
+                                @if (inRoom)
+                                {
+                                    <span class="dq-now">● @I18n.T("In consultation")</span>
+                                }
+                                else if (WaitMinutes(item) is int wait)
+                                {
+                                    <span class="dq-wait @(wait >= 30 ? "is-long" : "")">⏱ @WaitText(wait)</span>
+                                }
+                                @if (!canClinicalDecision && HasVitals(item)) { <span class="dq-vit">✓ @I18n.T("vitals")</span> }
                             </div>
                         </div>
-                        <div class="billing-queue-actions">
-                            <span class="badge" style="font-size: 9.5px; padding: 2px 6px; background: @statusBg; color: @statusColor; border: 1px solid transparent;">
-                                @item.Status
-                            </span>
-                        </div>
+                        @if (canClinicalDecision)
+                        {
+                            <div class="dq-row-details">
+                                <div class="dq-row-line">
+                                    @if (VitalChips(item).Count == 0)
+                                    {
+                                        <span class="dq-muted">@I18n.T("No vitals yet")</span>
+                                    }
+                                    @foreach (var v in VitalChips(item))
+                                    {
+                                        <span class="dq-chip"><i>@v.Label</i> @v.Value</span>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(item.Allergies))
+                                    {
+                                        <span class="dq-chip is-allergy">⚠ @item.Allergies</span>
+                                    }
+                                </div>
+                                @if (!string.IsNullOrWhiteSpace(item.PatientID) && lastDxByPatient.TryGetValue(item.PatientID, out var lastDx))
+                                {
+                                    <div class="dq-row-line dq-lastdx">@I18n.T("Last visit") @lastDx.Date.ToString("dd MMM yy")@(string.IsNullOrWhiteSpace(lastDx.Diagnosis) ? "" : ": " + ShortText(lastDx.Diagnosis, 60))</div>
+                                }
+                            </div>
+                            <div class="billing-queue-actions dq-row-actions" @onclick:stopPropagation="true">
+                                @* Same size on every row: Prev Rx when there is one, Rx always on the right. *@
+                                @if (!string.IsNullOrWhiteSpace(item.PatientID) && prevRxByPatient.TryGetValue(item.PatientID, out var prevRx))
+                                {
+                                    <button type="button" class="dq-btn is-soft" title="@I18n.T("Previous prescription") #@prevRx.Id" @onclick="() => ShowPad(null, prevRx.Id, null)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg><span>@I18n.T("Prev Rx")@(prevRx.Date is DateTime pd ? " · " + pd.ToString("dd MMM") : "")</span></button>
+                                }
+                                <button type="button" class="dq-btn is-primary" title="@(inRoom ? I18n.T("Continue") : I18n.T("Prescribe"))" @onclick="() => OpenPadAsync(item.ID)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>Rx</span></button>
+                            </div>
+                        }
                     </div>
+                }
+
+                @* Booked appointments not checked in yet: shown so the doctor can see who is coming, on any date. *@
+                @if (BookedList.Count > 0)
+                {
+                    <div class="dq-booked-head"><span>📅 @I18n.T("Booked, not checked in")</span><b>@BookedList.Count</b></div>
+                    @foreach (var appt in BookedList)
+                    {
+                        var ageSex = string.Join(" · ", new[] { appt.Age, string.IsNullOrWhiteSpace(appt.Sex) ? null : appt.Sex![..1] }.Where(x => !string.IsNullOrWhiteSpace(x)));
+                        <div class="billing-queue-item dq-row dq-booked">
+                            <div class="billing-queue-serial dq-booked-no">#@appt.ApptSLNO.ToString("00")</div>
+                            <div class="billing-queue-info">
+                                <div class="billing-queue-name">
+                                    @appt.Name
+                                    <span class="dq-purpose is-@VisitPurposes.Normalize(appt.VisitPurpose).ToLowerInvariant()">@I18n.T(VisitPurposes.Label(appt.VisitPurpose))</span>
+                                </div>
+                                <div class="billing-queue-meta dq-meta">
+                                    @if (!string.IsNullOrWhiteSpace(ageSex)) { <span>@ageSex</span> }
+                                    @if (appt.ApptDate.TimeOfDay > TimeSpan.Zero) { <span>🕒 @appt.ApptDate.ToString("hh:mm tt")</span> }
+                                </div>
+                            </div>
+                            @if (canClinicalDecision)
+                            {
+                                <div class="dq-row-details">
+                                    @if (!string.IsNullOrWhiteSpace(appt.PatientID) && lastDxByPatient.TryGetValue(appt.PatientID, out var apptDx))
+                                    {
+                                        <div class="dq-row-line dq-lastdx">@I18n.T("Last visit") @apptDx.Date.ToString("dd MMM yy")@(string.IsNullOrWhiteSpace(apptDx.Diagnosis) ? "" : ": " + ShortText(apptDx.Diagnosis, 60))</div>
+                                    }
+                                    else
+                                    {
+                                        <span class="dq-muted">@I18n.T("Not checked in yet")</span>
+                                    }
+                                </div>
+                                <div class="billing-queue-actions dq-row-actions">
+                                    @if (!string.IsNullOrWhiteSpace(appt.PatientID) && prevRxByPatient.TryGetValue(appt.PatientID, out var apptRx))
+                                    {
+                                        <button type="button" class="dq-btn is-soft" title="@I18n.T("Previous prescription") #@apptRx.Id" @onclick="() => ShowPad(null, apptRx.Id, null)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg><span>@I18n.T("Prev Rx")@(apptRx.Date is DateTime ad ? " · " + ad.ToString("dd MMM") : "")</span></button>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                }
+
+                }
+
+                @if (DoneQueue.Count > 0)
+                {
+                    <button type="button" class="dq-done-toggle" @onclick="() => showDone = !showDone">
+                        <span>@(showDone ? "▾" : "▸") @(queueDate.Date == DateTime.Today ? I18n.T("Seen today") : I18n.T("Seen"))</span><b>@DoneQueue.Count</b>
+                    </button>
+                    @if (showDone)
+                    {
+                        @foreach (var item in DoneQueue)
+                        {
+                            var noShow = item.Status != EncounterStatuses.Completed;
+                            <div class="billing-queue-item dq-row dq-done @(selected?.ID == item.ID && !canClinicalDecision ? "active" : "")" @onclick="() => DoneRowClickAsync(item)">
+                                <div class="billing-queue-serial" style="background:@(noShow ? "#f1f5f9" : "#dcfce7"); color:@(noShow ? "#64748b" : "#15803d");">#@item.QueueNo</div>
+                                <div class="billing-queue-info">
+                                    <div class="billing-queue-name">@item.PatientName</div>
+                                    <div class="billing-queue-meta dq-meta">
+                                        @if (noShow) { <span>@StatusText(item.Status)</span> }
+                                        else
+                                        {
+                                            <span>✓ @(item.CompletedAt?.ToString("hh:mm tt"))</span>
+                                            @if (!string.IsNullOrWhiteSpace(item.Diagnosis)) { <span class="dq-dx">@ShortText(item.Diagnosis, 40)</span> }
+                                        }
+                                    </div>
+                                </div>
+                                @if (rxByEncounter.TryGetValue(item.ID, out var rxId))
+                                {
+                                    <div class="billing-queue-actions dq-row-actions">
+                                        <button type="button" class="dq-open" @onclick:stopPropagation="true" @onclick="() => ShowPad(null, rxId, null)" title="@I18n.T("Open, reprint or edit the prescription")">Rx #@rxId</button>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    }
                 }
             </div>
         </div>
 
+        @if (!canClinicalDecision)
+        {
         <!-- Right: Consultation Form Card -->
         <div class="results-form-card">
             @if (selected is null)
             {
                 <div class="empty-state" style="margin: auto; padding: 40px; text-align: center;">
                     <div style="font-size: 32px; margin-bottom: 8px;">🩺</div>
-                    <h3 style="font-size: 15px; font-weight: 700; color: #334155;">@I18n.T("No Patient Selected")</h3>
-                    <p style="font-size: 12px; color: #64748b;">@I18n.T("Select a patient from the queue to start consultation or review triage.")</p>
+                    <h3 style="font-size: 15px; font-weight: 700; color: #334155;">@I18n.T("No patient waiting")</h3>
+                    <p style="font-size: 12px; color: #64748b;">@I18n.T("The next patient opens here as soon as they check in.")</p>
                 </div>
             }
             else
             {
-                <div class="results-card-header" style="padding: 6px 12px;">
+                <div class="results-card-header dq-card-head">
                     <div>
-                        <h2 style="font-size: 14px;">@selected.PatientName</h2>
-                        <span style="font-size: 11px; color: #64748b;">
-                            @(selected.PatientID ?? I18n.T("Walk-in")) · @I18n.T("Queue") #@selected.QueueNo · @DoctorName(selected.DoctorID)
+                        <h2>
+                            #@selected.QueueNo · @selected.PatientName
+                            @if (IsFollowUp(selected)) { <span class="dq-tag fu">@I18n.T("Follow-up")</span> }
+                            else if (IsReturning(selected)) { <span class="dq-tag old">@I18n.T("Returning")</span> }
+                        </h2>
+                        <span class="dq-head-meta">
+                            @if (!string.IsNullOrWhiteSpace(AgeSex(selected))) { <span>@AgeSex(selected)</span> }
+                            @if (selected.Status == EncounterStatuses.Waiting && WaitMinutes(selected) is int wait) { <span class="dq-wait @(wait >= 30 ? "is-long" : "")">⏱ @I18n.T("waiting") @WaitText(wait)</span> }
+                            <span>@(selected.PatientID ?? I18n.T("Walk-in"))</span>
+                            @if (!isDoctor) { <span>@DoctorName(selected.DoctorID)</span> }
                         </span>
                     </div>
-                    <span class="badge @(selected.Status == EncounterStatuses.InConsultation ? "badge-info" : selected.Status == EncounterStatuses.Waiting ? "badge-warning" : "badge-success")">
-                        @selected.Status
-                    </span>
+                    <span class="dq-status @StatusClass(selected.Status)">@StatusText(selected.Status)</span>
                 </div>
 
-                <div class="results-form-body" style="padding: 8px 12px; gap: 8px;">
-                    <div class="clinical-context-strip">
-                        <article><small>PREVIOUS VISITS</small><strong>@previousVisits.Count</strong><span>@(previousVisits.FirstOrDefault()?.Diagnosis ?? "No prior diagnosis")</span></article>
-                        <article><small>LAST PRESCRIPTION</small><strong>@(recentPrescriptions.FirstOrDefault()?.VisitDate?.ToString("dd MMM yyyy") ?? "None")</strong><span>@ShortText(recentPrescriptions.FirstOrDefault()?.Medicine, 55)</span></article>
-                        <article><small>LAB / IMAGING</small><strong>@(recentOrders.FirstOrDefault()?.Status ?? "No orders")</strong><span>@(recentOrders.FirstOrDefault()?.Description ?? "No recent investigation")</span></article>
-                        @if (!string.IsNullOrWhiteSpace(selected.PatientID)) { <a href="@($"/doctor/patient-documents/{selected.PatientID}")" target="_blank">Open full patient record →</a> }
-                    </div>
-
-                    <!-- Triage & Vitals Strip -->
-                    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 10px;">
-                        <span style="font-size: 10.5px; font-weight: 800; text-transform: uppercase; color: #0284c7; letter-spacing: 0.5px; display: block; margin-bottom: 4px;">
-                            @I18n.T("Triage & Vitals")
-                        </span>
-                        <div class="row g-2">
-                            <div class="col-md-2 col-4">
-                                <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px;">BP</label>
-                                <InputText class="form-control form-control-sm" @bind-Value="selected.BloodPressure" @bind-Value:after="MarkDirty" placeholder="120/80" style="font-size: 11.5px; height: 26px;" />
-                            </div>
-                            <div class="col-md-2 col-4">
-                                <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px;">@I18n.T("Pulse")</label>
-                                <InputText class="form-control form-control-sm" @bind-Value="selected.Pulse" @bind-Value:after="MarkDirty" placeholder="72/min" style="font-size: 11.5px; height: 26px;" />
-                            </div>
-                            <div class="col-md-2 col-4">
-                                <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px;">@I18n.T("Temp")</label>
-                                <InputText class="form-control form-control-sm" @bind-Value="selected.Temperature" @bind-Value:after="MarkDirty" placeholder="98.4 F" style="font-size: 11.5px; height: 26px;" />
-                            </div>
-                            <div class="col-md-2 col-4">
-                                <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px;">SpO₂</label>
-                                <InputText class="form-control form-control-sm" @bind-Value="selected.OxygenSaturation" @bind-Value:after="MarkDirty" placeholder="98%" style="font-size: 11.5px; height: 26px;" />
-                            </div>
-                            <div class="col-md-2 col-4">
-                                <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px;">@I18n.T("Height (cm)")</label>
-                                <InputNumber class="form-control form-control-sm" @bind-Value="selected.HeightCm" @bind-Value:after="MarkDirty" style="font-size: 11.5px; height: 26px;" />
-                            </div>
-                            <div class="col-md-2 col-4">
-                                <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px;">@I18n.T("Weight (kg)")</label>
-                                <InputNumber class="form-control form-control-sm" @bind-Value="selected.WeightKg" @bind-Value:after="MarkDirty" style="font-size: 11.5px; height: 26px;" />
-                            </div>
-                            <div class="col-12">
-                                <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px; color: #dc2626;">@I18n.T("Allergy / Critical Alert")</label>
-                                <InputText class="form-control form-control-sm" @bind-Value="selected.Allergies" @bind-Value:after="MarkDirty" placeholder="Penicillin, Peanuts..." style="font-size: 11.5px; height: 26px; border-color: #fca5a5;" />
-                            </div>
-                            <div class="col-md-3 col-6">
-                                <label class="form-label" style="font-size:10.5px;font-weight:600;margin-bottom:1px">Clinical priority</label>
-                                <select class="form-select form-select-sm" style="height:26px;font-size:11px;padding:2px 6px" @bind="selected.Priority" @bind:after="MarkDirty"><option>Normal</option><option>Urgent</option><option>Emergency</option></select>
+                <div class="results-form-body dq-card-body">
+                    @if (ShowVitalsForm)
+                    {
+                        <!-- Triage & Vitals Strip -->
+                        <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 10px;">
+                            <span style="font-size: 10.5px; font-weight: 800; text-transform: uppercase; color: #0284c7; letter-spacing: 0.5px; display: block; margin-bottom: 4px;">
+                                @I18n.T("Triage & Vitals")
+                            </span>
+                            <div class="row g-2 dq-vitals">
+                                <div class="col-md-2 col-4">
+                                    <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px;">BP</label>
+                                    <InputText class="form-control form-control-sm" @bind-Value="selected.BloodPressure" @bind-Value:after="MarkDirty" placeholder="—" style="font-size: 11.5px; height: 26px;" />
+                                </div>
+                                <div class="col-md-2 col-4">
+                                    <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px;">@I18n.T("Pulse")</label>
+                                    <InputText class="form-control form-control-sm" @bind-Value="selected.Pulse" @bind-Value:after="MarkDirty" placeholder="—" style="font-size: 11.5px; height: 26px;" />
+                                </div>
+                                <div class="col-md-2 col-4">
+                                    <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px;">@I18n.T("Temp")</label>
+                                    <InputText class="form-control form-control-sm" @bind-Value="selected.Temperature" @bind-Value:after="MarkDirty" placeholder="—" style="font-size: 11.5px; height: 26px;" />
+                                </div>
+                                <div class="col-md-2 col-4">
+                                    <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px;">SpO₂</label>
+                                    <InputText class="form-control form-control-sm" @bind-Value="selected.OxygenSaturation" @bind-Value:after="MarkDirty" placeholder="—" style="font-size: 11.5px; height: 26px;" />
+                                </div>
+                                <div class="col-md-2 col-4">
+                                    <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px;">@I18n.T("Height (cm)")</label>
+                                    <InputNumber class="form-control form-control-sm" @bind-Value="selected.HeightCm" @bind-Value:after="MarkDirty" style="font-size: 11.5px; height: 26px;" />
+                                </div>
+                                <div class="col-md-2 col-4">
+                                    <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px;">@I18n.T("Weight (kg)")</label>
+                                    <InputNumber class="form-control form-control-sm" @bind-Value="selected.WeightKg" @bind-Value:after="MarkDirty" style="font-size: 11.5px; height: 26px;" />
+                                </div>
+                                <div class="col-12">
+                                    <label class="form-label" style="font-size: 10.5px; font-weight: 600; margin-bottom: 1px; color: #dc2626;">@I18n.T("Allergy / Critical Alert")</label>
+                                    <InputText class="form-control form-control-sm" @bind-Value="selected.Allergies" @bind-Value:after="MarkDirty" placeholder="Penicillin, Peanuts..." style="font-size: 11.5px; height: 26px; border-color: #fca5a5;" />
+                                </div>
+                                <div class="col-md-3 col-6">
+                                    <label class="form-label" style="font-size:10.5px;font-weight:600;margin-bottom:1px">Clinical priority</label>
+                                    <select class="form-select form-select-sm" style="height:26px;font-size:11px;padding:2px 6px" @bind="selected.Priority" @bind:after="MarkDirty"><option>Normal</option><option>Urgent</option><option>Emergency</option></select>
+                                </div>
                             </div>
                         </div>
-                    </div>
-
-                    <!-- Clinical Encounter Form -->
-                    <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 10px; flex: 1 1 auto; display: flex; flex-direction: column; gap: 6px;">
-                        <span style="font-size: 10.5px; font-weight: 800; text-transform: uppercase; color: #0f172a; letter-spacing: 0.5px;">
-                            @I18n.T("Clinical Encounter")
-                        </span>
-                        <div class="row g-2">
-                            <div class="col-md-6">
-                                <label class="form-label" style="font-size: 11px; font-weight: 600; margin-bottom: 1px;">@I18n.T("Chief Complaint")</label>
-                                <InputTextArea class="form-control form-control-sm" rows="2" @bind-Value="selected.ChiefComplaint" @bind-Value:after="MarkDirty" style="font-size: 11.5px;" />
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label" style="font-size: 11px; font-weight: 600; margin-bottom: 1px;">@I18n.T("Clinical Notes / Findings")</label>
-                                <InputTextArea class="form-control form-control-sm" rows="2" @bind-Value="selected.ClinicalNotes" @bind-Value:after="MarkDirty" style="font-size: 11.5px;" />
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label" style="font-size: 11px; font-weight: 600; margin-bottom: 1px;">@I18n.T("Diagnosis *")</label>
-                                <InputTextArea class="form-control form-control-sm" rows="2" @bind-Value="selected.Diagnosis" @bind-Value:after="MarkDirty" disabled="@(!canClinicalDecision)" style="font-size: 11.5px;" />
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label" style="font-size: 11px; font-weight: 600; margin-bottom: 1px;">@I18n.T("Advice / Follow-up")</label>
-                                <InputTextArea class="form-control form-control-sm" rows="2" @bind-Value="selected.Advice" @bind-Value:after="MarkDirty" disabled="@(!canClinicalDecision)" style="font-size: 11.5px;" />
-                            </div>
-                        </div>
-                        @if (canClinicalDecision)
-                        {
-                            <div class="followup-editor">
-                                <label class="check"><InputCheckbox @bind-Value="selected.FollowUpRequired" @bind-Value:after="MarkDirty" /><span>Follow-up required</span></label>
-                                @if (selected.FollowUpRequired)
-                                {
-                                    <label><span>Follow-up date</span><InputDate class="form-control form-control-sm" @bind-Value="selected.FollowUpDate" @bind-Value:after="MarkDirty" /></label>
-                                    <label class="reason"><span>Reason / instruction</span><InputText class="form-control form-control-sm" @bind-Value="selected.FollowUpReason" @bind-Value:after="MarkDirty" placeholder="Review response, repeat test, wound check…" /></label>
-                                }
-                            </div>
-                        }
-                    </div>
-                </div>
-
-                <!-- Sticky Actions Footer -->
-                <div class="results-form-footer" style="padding: 6px 12px;">
-                    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                        @if (canClinicalDecision && selected.Status == EncounterStatuses.Waiting)
-                        {
-                            <button class="btn btn-primary btn-sm" @onclick="StartAsync" disabled="@isSaving">
-                                ▶ @I18n.T("Start Consultation")
-                            </button>
-                            <button class="btn btn-ghost btn-sm" @onclick="MarkNoShowAsync" disabled="@isSaving">Mark no-show</button>
-                        }
-                        @if (selected.Status is EncounterStatuses.Waiting or EncounterStatuses.InConsultation)
-                        {
-                            <button class="btn btn-secondary btn-sm" @onclick="SaveAsync" disabled="@isSaving">
-                                💾 @I18n.T("Save Notes & Vitals")
-                            </button>
-                            @if (canClinicalDecision)
+                    }
+                    else
+                    {
+                        <div class="dq-line">
+                            <span class="dq-line-label">@I18n.T("Vitals")</span>
+                            @if (VitalChips(selected).Count == 0)
                             {
-                                <a class="btn btn-ghost btn-sm" href="@($"doctor/prescriptions?encounterId={selected.ID}")" target="_blank">
-                                    💊 @I18n.T("Prescription")
-                                </a>
-                                <a class="btn btn-ghost btn-sm" href="@($"clinical/diagnostic-orders?encounterId={selected.ID}")" target="_blank">
-                                    🔬 @I18n.T("Lab Orders")
-                                </a>
-                                @if (!string.IsNullOrWhiteSpace(selected.PatientID))
-                                {
-                                    <a class="btn btn-ghost btn-sm" href="@($"ipd/admissions?patientId={selected.PatientID}")" target="_blank">
-                                        🏥 @I18n.T("Admit IPD")
-                                    </a>
-                                }
+                                <span class="dq-muted">@I18n.T("Not taken yet")</span>
+                            }
+                            @foreach (var v in VitalChips(selected))
+                            {
+                                <span class="dq-chip"><i>@v.Label</i> @v.Value</span>
+                            }
+                            @if (selected.Status is EncounterStatuses.Waiting or EncounterStatuses.InConsultation)
+                            {
+                                <button type="button" class="dq-link" @onclick="() => editVitals = true">✎ @(VitalChips(selected).Count == 0 ? I18n.T("Add") : I18n.T("Edit"))</button>
+                            }
+                        </div>
+                        @if (!string.IsNullOrWhiteSpace(selected.Allergies))
+                        {
+                            <div class="dq-allergy">⚠ @I18n.T("Allergy"): @selected.Allergies</div>
+                        }
+                    }
+
+                    <div class="dq-line">
+                        <span class="dq-line-label">@I18n.T("History")</span>
+                        @if (previousVisits.Count == 0 && recentPrescriptions.Count == 0 && recentOrders.Count == 0)
+                        {
+                            <span class="dq-muted">🆕 @I18n.T("First visit, nothing on record")</span>
+                        }
+                        else
+                        {
+                            <span>@previousVisits.Count @I18n.T(previousVisits.Count == 1 ? "earlier visit" : "earlier visits")</span>
+                            @if (recentPrescriptions.FirstOrDefault() is { } lastRx)
+                            {
+                                <span class="dq-sep">·</span>
+                                <span>@I18n.T("last Rx") @(lastRx.VisitDate?.ToString("dd MMM yy"))@(string.IsNullOrWhiteSpace(lastRx.Diagnosis) ? "" : ": " + ShortText(lastRx.Diagnosis, 40))</span>
+                            }
+                            @if (recentOrders.FirstOrDefault() is { } lastOrder)
+                            {
+                                <span class="dq-sep">·</span>
+                                <span>@I18n.T("lab"): @lastOrder.Status</span>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(selected.PatientID))
+                            {
+                                <a class="dq-link" href="@($"/doctor/patient-documents/{selected.PatientID}")" target="_blank">@I18n.T("Full record") →</a>
                             }
                         }
                     </div>
 
-                    <div>
-                        <span class="autosave-state">@(hasUnsavedChanges ? "Unsaved changes" : lastSavedAt.HasValue ? $"Saved {lastSavedAt:hh:mm:ss tt}" : "")</span>
-                        @if (canClinicalDecision && selected.Status == EncounterStatuses.InConsultation)
-                        {
-                            <button class="btn btn-success btn-sm" @onclick="CompleteAsync" disabled="@isSaving">
-                                ✓ @I18n.T("Complete Visit")
+                    @if (!string.IsNullOrWhiteSpace(selected.ChiefComplaint) || !string.IsNullOrWhiteSpace(selected.Diagnosis) || (selected.FollowUpRequired && selected.FollowUpDate.HasValue))
+                    {
+                        <dl class="dq-summary">
+                            @if (!string.IsNullOrWhiteSpace(selected.ChiefComplaint)) { <dt>C/C</dt><dd>@selected.ChiefComplaint</dd> }
+                            @if (!string.IsNullOrWhiteSpace(selected.Diagnosis)) { <dt>Dx</dt><dd>@selected.Diagnosis</dd> }
+                            @if (selected.FollowUpRequired && selected.FollowUpDate.HasValue) { <dt>@I18n.T("Next visit")</dt><dd>@selected.FollowUpDate.Value.ToString("dd MMM yyyy")</dd> }
+                        </dl>
+                    }
+
+                    @if (canClinicalDecision && selected.Status is EncounterStatuses.Waiting or EncounterStatuses.InConsultation)
+                    {
+                        <div class="dq-main-action">
+                            <button type="button" class="dq-write dq-write-big" @onclick="() => OpenPadAsync(selected.ID)">
+                                📝 @(selected.Status == EncounterStatuses.InConsultation ? I18n.T("Continue prescription") : I18n.T("Write prescription"))
                             </button>
-                        }
-                    </div>
+                            <small class="dq-write-hint">@I18n.T("Signing the prescription closes the visit.")</small>
+                            <div class="dq-minor">
+                                @if (selected.Status == EncounterStatuses.Waiting)
+                                {
+                                    <button type="button" class="dq-link" @onclick="MarkNoShowAsync" disabled="@isSaving">@I18n.T("Mark no-show")</button>
+                                }
+                                <a class="dq-link" href="@($"clinical/diagnostic-orders?encounterId={selected.ID}")" target="_blank">@I18n.T("Lab order")</a>
+                                @if (!string.IsNullOrWhiteSpace(selected.PatientID))
+                                {
+                                    <a class="dq-link" href="@($"ipd/admissions?patientId={selected.PatientID}")" target="_blank">@I18n.T("Admit to IPD")</a>
+                                }
+                                @if (selected.Status == EncounterStatuses.InConsultation)
+                                {
+                                    <button type="button" class="dq-link" @onclick="CompleteAsync" disabled="@isSaving">@I18n.T("Complete visit")</button>
+                                }
+                            </div>
+                        </div>
+                    }
+                    else if (!canClinicalDecision)
+                    {
+                        <small class="dq-write-hint">@I18n.T("Fill in the vitals; the doctor writes the prescription.")</small>
+                    }
                 </div>
+
+                @if (ShowVitalsForm && selected.Status is EncounterStatuses.Waiting or EncounterStatuses.InConsultation)
+                {
+                    <div class="results-form-footer" style="padding: 6px 12px;">
+                        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                            <button class="btn btn-primary btn-sm" @onclick="SaveVitalsAsync" disabled="@isSaving">💾 @I18n.T("Save vitals")</button>
+                            @if (canClinicalDecision)
+                            {
+                                <button class="btn btn-ghost btn-sm" @onclick="() => editVitals = false">@I18n.T("Close")</button>
+                            }
+                        </div>
+                        <div>
+                            <span class="autosave-state">@(hasUnsavedChanges ? "Unsaved changes" : lastSavedAt.HasValue ? $"Saved {lastSavedAt:hh:mm:ss tt}" : "")</span>
+                        </div>
+                    </div>
+                }
             }
         </div>
+        }
     </div>
 </div>
+
+@if (padRendered && canClinicalDecision)
+{
+    <div class="dq-modal @(padOpen ? "is-open" : "")" role="dialog" aria-modal="true" aria-hidden="@(!padOpen)">
+        <div class="dq-modal-box">
+            <PharmacyPrescriptions Embedded="true" EmbeddedSession="padSession" EmbeddedEncounterId="padEncounterId" EmbeddedRxId="padRxId" EmbeddedPatientId="@padPatientId" OnClose="ClosePadAsync" />
+        </div>
+    </div>
+}
 
 @code {
     [SupplyParameterFromQuery(Name = "encounterId")] public long? QueryEncounterId { get; set; }
@@ -299,16 +537,135 @@
     private bool hasUnsavedChanges;
     private DateTime? lastSavedAt;
     private readonly CancellationTokenSource autoSaveCts = new();
+    private int quietTicks;
     private string searchQuery = "";
-    private string statusFilter = "Active";
+    /// <summary>The day's appointments for this doctor that reception has not checked in yet.</summary>
+    private List<DoctorAppointment> booked = [];
+    private List<DoctorAppointment> BookedList => booked.Where(a => MatchesPurpose(a.VisitPurpose) && (string.IsNullOrWhiteSpace(searchQuery) ||
+        a.Name.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) ||
+        (a.PatientID?.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
+        (a.ContactNo?.Contains(searchQuery.Trim()) ?? false))).ToList();
+
+    private static readonly string[] PurposeSegments = ["All", VisitPurposes.New, VisitPurposes.FollowUp, VisitPurposes.Report];
+    /// <summary>The list's segment: All (default), New, FollowUp or Report.</summary>
+    private string purposeFilter = "All";
+    private bool MatchesPurpose(string? purpose) => purposeFilter == "All" || VisitPurposes.Normalize(purpose) == purposeFilter;
+    /// <summary>Patients still to be seen for a segment: in the queue (waiting or in the room) plus booked, not checked in.</summary>
+    private int PurposeCount(string seg) =>
+        queue.Count(x => x.Status is EncounterStatuses.Waiting or EncounterStatuses.InConsultation && (seg == "All" || VisitPurposes.Normalize(x.VisitPurpose) == seg))
+        + booked.Count(a => seg == "All" || VisitPurposes.Normalize(a.VisitPurpose) == seg);
+    private List<PatientEncounter> followUps = [];
+    private int staleCount;
     private string message = "", messageClass = "success";
 
-    private List<PatientEncounter> FilteredQueue => queue.Where(x =>
-                (statusFilter == "All" || (statusFilter == "Active" && (x.Status is EncounterStatuses.Waiting or EncounterStatuses.InConsultation)) || x.Status == statusFilter) &&
-                (string.IsNullOrWhiteSpace(searchQuery) ||
-                (x.PatientName?.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                (x.PatientID?.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                x.QueueNo.ToString().Contains(searchQuery.Trim()))).ToList();
+    private bool showDone;
+    private HashSet<string> returningPatients = [];
+    private HashSet<string> followUpPatients = [];
+    private Dictionary<long, long> rxByEncounter = [];
+
+    private bool MatchesSearch(PatientEncounter x) => string.IsNullOrWhiteSpace(searchQuery) ||
+        (x.PatientName?.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
+        (x.PatientID?.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
+        x.QueueNo.ToString() == searchQuery.Trim().TrimStart('#');
+
+    // Those still to be seen: the one in the room first, then by priority and token.
+    private List<PatientEncounter> ActiveQueue => queue
+        .Where(x => x.Status is EncounterStatuses.Waiting or EncounterStatuses.InConsultation && MatchesSearch(x) && MatchesPurpose(x.VisitPurpose))
+        .OrderBy(x => x.Status == EncounterStatuses.InConsultation ? 0 : 1)
+        .ThenBy(x => x.Priority == "Emergency" ? 0 : x.Priority == "Urgent" ? 1 : 2)
+        .ThenBy(x => x.QueueNo).ToList();
+
+    private List<PatientEncounter> DoneQueue => queue
+        .Where(x => x.Status is EncounterStatuses.Completed or EncounterStatuses.NoShow && MatchesSearch(x))
+        .OrderByDescending(x => x.CompletedAt ?? x.UpdatedAt).ToList();
+
+    private bool editVitals;
+    // The doctor reads the vitals; the nurse types them (or the doctor, after "Edit").
+    private bool ShowVitalsForm => !canClinicalDecision || editVitals;
+
+    private async Task SaveVitalsAsync()
+    {
+        await PersistAsync(null);
+        if (messageClass == "success") editVitals = false;
+    }
+
+    private static List<(string Label, string Value)> VitalChips(PatientEncounter v)
+    {
+        var list = new List<(string, string)>();
+        if (!string.IsNullOrWhiteSpace(v.BloodPressure)) list.Add(("BP", v.BloodPressure));
+        if (!string.IsNullOrWhiteSpace(v.Pulse)) list.Add(("Pulse", v.Pulse));
+        if (!string.IsNullOrWhiteSpace(v.Temperature)) list.Add(("Temp", v.Temperature));
+        if (!string.IsNullOrWhiteSpace(v.OxygenSaturation)) list.Add(("SpO₂", v.OxygenSaturation));
+        if (v.WeightKg is > 0) list.Add(("Wt", $"{v.WeightKg:0.#} kg"));
+        if (v.HeightCm is > 0) list.Add(("Ht", $"{v.HeightCm:0.#} cm"));
+        return list;
+    }
+
+    private static string StatusClass(string status) => status switch
+    {
+        EncounterStatuses.InConsultation => "is-room",
+        EncounterStatuses.Waiting => "is-wait",
+        EncounterStatuses.Completed => "is-done",
+        _ => "is-other"
+    };
+
+    private string StatusText(string status) => status switch
+    {
+        EncounterStatuses.InConsultation => I18n.T("In consultation"),
+        EncounterStatuses.NoShow => I18n.T("No-show"),
+        _ => I18n.T(status)
+    };
+
+    private static string AgeSex(PatientEncounter x)
+    {
+        var age = (x.Age ?? "").Trim();
+        if (age.Length > 0 && age.All(char.IsDigit)) age += "y";
+        var sex = string.IsNullOrWhiteSpace(x.Sex) ? "" : x.Sex.Trim()[..1].ToUpperInvariant();
+        return string.Join(" · ", new[] { age, sex }.Where(v => v.Length > 0));
+    }
+
+    private int? WaitMinutes(PatientEncounter x) =>
+        x.VisitDate == DateTime.Today ? Math.Max(0, (int)(DateTime.Now - x.CheckedInAt).TotalMinutes) : null;
+
+    private string WaitText(int minutes) => minutes < 1 ? I18n.T("just now") : minutes < 60 ? $"{minutes} min" : $"{minutes / 60}h {minutes % 60}m";
+
+    private static bool HasVitals(PatientEncounter x) =>
+        !string.IsNullOrWhiteSpace(x.BloodPressure) || !string.IsNullOrWhiteSpace(x.Pulse) || !string.IsNullOrWhiteSpace(x.Temperature) || x.WeightKg is > 0;
+
+    private bool IsReturning(PatientEncounter x) => !string.IsNullOrWhiteSpace(x.PatientID) && returningPatients.Contains(x.PatientID);
+    private bool IsFollowUp(PatientEncounter x) => !string.IsNullOrWhiteSpace(x.PatientID) && followUpPatients.Contains(x.PatientID);
+
+    private Dictionary<string, (DateTime Date, string? Diagnosis)> lastDxByPatient = [];
+    /// <summary>Each queued patient's latest prescription from an earlier visit.</summary>
+    private Dictionary<string, (long Id, DateTime? Date)> prevRxByPatient = [];
+
+    // The doctor goes straight to the pad; a nurse opens the patient's vitals.
+    private async Task RowClickAsync(PatientEncounter item)
+    {
+        if (canClinicalDecision) await OpenPadAsync(item.ID);
+        else await SelectAsync(item);
+    }
+
+    private async Task DoneRowClickAsync(PatientEncounter item)
+    {
+        if (canClinicalDecision && rxByEncounter.TryGetValue(item.ID, out var rxId)) ShowPad(null, rxId, null);
+        else if (!canClinicalDecision) await SelectAsync(item);
+    }
+
+    private async Task OnDateChangedAsync()
+    {
+        selected = null;
+        await LoadAsync();
+        await AutoSelectAsync();
+    }
+
+    /// <summary>The right side is never empty while someone waits: the patient in the room, else the next one.</summary>
+    private async Task AutoSelectAsync()
+    {
+        if (selected is not null || canClinicalDecision) return; // the doctor has no side panel
+        var pick = queue.Where(x => x.Status == EncounterStatuses.InConsultation).OrderBy(x => x.QueueNo).FirstOrDefault() ?? NextWaiting;
+        if (pick is not null) await SelectAsync(pick);
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -331,18 +688,85 @@
             var requested = queue.FirstOrDefault(x => x.ID == QueryEncounterId.Value);
             if (requested is not null) await SelectAsync(requested);
         }
+        await AutoSelectAsync();
+        ClinicalQueueSignal.Changed += OnQueueSignal;
         _ = RunAutoSaveAsync(autoSaveCts.Token);
+    }
+
+    // A check-in, a ticket or a closed visit anywhere: this doctor's queue reloads without a page refresh.
+    private void OnQueueSignal(int changedDoctorId)
+    {
+        var watching = currentDoctorProfileId ?? (doctorId > 0 ? doctorId : (int?)null);
+        if (watching.HasValue && watching.Value != changedDoctorId) return;
+        _ = InvokeAsync(RefreshQuietlyAsync);
+    }
+
+    private async Task RefreshQuietlyAsync()
+    {
+        if (isSaving || autoSaveCts.IsCancellationRequested) return;
+        var keep = hasUnsavedChanges ? selected : null; // vitals being typed are not thrown away
+        var wasActive = selected?.Status is EncounterStatuses.Waiting or EncounterStatuses.InConsultation;
+        try
+        {
+            await LoadAsync();
+            if (keep is not null) selected = keep;
+            else if (selected is null || (wasActive && selected.Status is not (EncounterStatuses.Waiting or EncounterStatuses.InConsultation)))
+            {
+                // The patient shown was seen or left: move on to the next one.
+                selected = null;
+                await AutoSelectAsync();
+            }
+        }
+        catch { return; }
+        StateHasChanged();
     }
 
     private async Task LoadAsync()
     {
         await using var db = await DbFactory.CreateDbContextAsync();
         var query = db.PatientEncounters.AsNoTracking().Where(x => x.VisitDate == queueDate.Date);
-        if (isDoctor && !currentDoctorProfileId.HasValue) { queue = []; selected = null; return; }
+        if (isDoctor && !currentDoctorProfileId.HasValue) { queue = []; booked = []; followUps = []; staleCount = 0; selected = null; return; }
         if (currentDoctorProfileId.HasValue) query = query.Where(x => x.DoctorID == currentDoctorProfileId.Value);
         else if (doctorId > 0) query = query.Where(x => x.DoctorID == doctorId);
         queue = await query.OrderBy(x => x.Status == EncounterStatuses.InConsultation ? 0 : x.Status == EncounterStatuses.Waiting ? 1 : 2)
             .ThenBy(x => x.QueueNo).ToListAsync();
+
+        var mine = db.PatientEncounters.AsNoTracking();
+        if (currentDoctorProfileId.HasValue) mine = mine.Where(x => x.DoctorID == currentDoctorProfileId.Value);
+        else if (doctorId > 0) mine = mine.Where(x => x.DoctorID == doctorId);
+        var dueBy = queueDate.Date < DateTime.Today ? DateTime.Today : queueDate.Date;
+        followUps = await mine.Where(x => x.FollowUpRequired && x.FollowUpDate != null && x.FollowUpDate <= dueBy && x.FollowUpCompletedAt == null)
+            .OrderBy(x => x.FollowUpDate).Take(200).ToListAsync();
+        var day = queueDate.Date;
+        var bookedDoctor = currentDoctorProfileId ?? (doctorId > 0 ? doctorId : (int?)null);
+        var checkedInAppts = queue.Where(x => x.AppointmentID != null).Select(x => x.AppointmentID!.Value).ToHashSet();
+        var nextDay = day.AddDays(1);
+        booked = (await db.DoctorAppointments.AsNoTracking()
+                .Where(a => a.ApptDate >= day && a.ApptDate < nextDay && a.Status == "Booked" && (bookedDoctor == null || a.DoctorID == bookedDoctor))
+                .OrderBy(a => a.ApptSLNO).ThenBy(a => a.ApptDate).ToListAsync())
+            .Where(a => !checkedInAppts.Contains(a.ID)).ToList();
+        var ids = queue.Where(x => !string.IsNullOrWhiteSpace(x.PatientID)).Select(x => x.PatientID!)
+            .Concat(booked.Where(a => !string.IsNullOrWhiteSpace(a.PatientID)).Select(a => a.PatientID!.Trim())).Distinct().ToList();
+        var earlier = ids.Count == 0 ? [] : await db.PatientEncounters.AsNoTracking()
+            .Where(x => x.PatientID != null && ids.Contains(x.PatientID) && x.VisitDate < day)
+            .Select(x => new { x.PatientID, x.FollowUpRequired, x.FollowUpDate, x.VisitDate, x.Diagnosis }).ToListAsync();
+        lastDxByPatient = earlier.GroupBy(x => x.PatientID!)
+            .ToDictionary(g => g.Key, g => { var last = g.OrderByDescending(x => x.VisitDate).First(); return (last.VisitDate, last.Diagnosis); });
+        returningPatients = earlier.Select(x => x.PatientID!).ToHashSet();
+        followUpPatients = earlier.Where(x => x.FollowUpRequired && x.FollowUpDate >= day.AddDays(-7) && x.FollowUpDate <= day.AddDays(7)).Select(x => x.PatientID!).ToHashSet();
+        var todayIds = queue.Select(x => x.ID).ToList();
+        prevRxByPatient = ids.Count == 0 ? [] : (await db.Prescriptions.AsNoTracking()
+                .Where(x => x.PatientID != null && ids.Contains(x.PatientID) && x.Type != "IPD-Indent" && x.VisitDate < day
+                    && (x.EncounterID == null || !todayIds.Contains(x.EncounterID.Value)))
+                .Select(x => new { x.PatientID, x.ID, x.VisitDate }).ToListAsync())
+            .GroupBy(x => x.PatientID!)
+            .ToDictionary(g => g.Key, g => { var last = g.OrderByDescending(x => x.VisitDate).ThenByDescending(x => x.ID).First(); return (last.ID, last.VisitDate); });
+        var doneIds = queue.Where(x => x.Status == EncounterStatuses.Completed).Select(x => x.ID).ToList();
+        rxByEncounter = doneIds.Count == 0 ? [] : (await db.Prescriptions.AsNoTracking()
+                .Where(x => x.EncounterID != null && doneIds.Contains(x.EncounterID.Value))
+                .Select(x => new { Encounter = x.EncounterID!.Value, x.ID }).ToListAsync())
+            .GroupBy(x => x.Encounter).ToDictionary(g => g.Key, g => g.Max(x => x.ID));
+        staleCount = await mine.CountAsync(x => x.VisitDate < DateTime.Today && (x.Status == EncounterStatuses.Waiting || x.Status == EncounterStatuses.InConsultation));
         if (selected is not null)
         {
             var refreshed = queue.FirstOrDefault(x => x.ID == selected.ID);
@@ -353,15 +777,74 @@
     private async Task SelectAsync(PatientEncounter item)
     {
         selected = Clone(item);
+        editVitals = false;
         hasUnsavedChanges = false;
         lastSavedAt = item.DraftSavedAt;
         await LoadPatientContextAsync(item);
     }
 
+    private PatientEncounter? NextWaiting => queue.Where(x => x.Status == EncounterStatuses.Waiting)
+        .OrderBy(x => x.Priority == "Emergency" ? 0 : x.Priority == "Urgent" ? 1 : 2).ThenBy(x => x.QueueNo).FirstOrDefault();
+
     private async Task SelectNextWaitingAsync()
     {
-        var next = queue.Where(x => x.Status == EncounterStatuses.Waiting).OrderBy(x => x.Priority == "Emergency" ? 0 : x.Priority == "Urgent" ? 1 : 2).ThenBy(x => x.QueueNo).FirstOrDefault();
-        if (next is not null) await SelectAsync(next);
+        if (NextWaiting is { } next) await SelectAsync(next);
+    }
+
+    private async Task OpenNextPatientAsync()
+    {
+        if (NextWaiting is { } next) await OpenPadAsync(next.ID);
+    }
+
+    // The prescription pad opens as a popup over this page; once opened it stays alive (hidden) so the next opening is quick.
+    private bool padRendered, padOpen;
+    private long? padEncounterId, padRxId;
+    private string? padPatientId;
+    private int padSession;
+
+    /// <summary>Opens the pad for a visit; vitals typed here are saved first. The pad starts the consultation.</summary>
+    private async Task OpenPadAsync(long encounterId)
+    {
+        if (selected?.ID == encounterId && hasUnsavedChanges) await PersistAsync(null, true);
+        ShowPad(encounterId, null, null);
+    }
+
+    private void ShowPad(long? encounterId, long? rxId, string? patientId)
+    {
+        padEncounterId = encounterId;
+        padRxId = rxId;
+        padPatientId = patientId;
+        padSession++;
+        padRendered = padOpen = true;
+        animatePad = true;
+    }
+
+    /// <summary>Set when the popup opens, so the next render plays the card-grows-into-popup animation.</summary>
+    private bool animatePad;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!animatePad) return;
+        animatePad = false;
+        try { await JS.InvokeVoidAsync("hpmDq.expand"); } catch (JSDisconnectedException) { } catch (InvalidOperationException) { }
+    }
+
+    private async Task ClosePadAsync()
+    {
+        padOpen = false;
+        await RefreshQuietlyAsync();
+    }
+
+    private async Task MarkFollowUpReviewedAsync(long id)
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var row = await db.PatientEncounters.SingleOrDefaultAsync(x => x.ID == id);
+        if (row is null || (currentDoctorProfileId.HasValue && row.DoctorID != currentDoctorProfileId.Value)) return;
+        row.FollowUpCompletedAt = DateTime.Now;
+        row.UpdatedAt = DateTime.Now;
+        await db.SaveChangesAsync();
+        Success($"Follow-up for {row.PatientName} marked as reviewed.");
+        await LoadAsync();
     }
 
     private async Task LoadPatientContextAsync(PatientEncounter encounter)
@@ -390,13 +873,12 @@
         }).ToList();
     }
 
-    private async Task StartAsync() => await PersistAsync(EncounterStatuses.InConsultation);
     private async Task MarkNoShowAsync() => await PersistAsync(EncounterStatuses.NoShow);
     private async Task CompleteAsync()
     {
         if (string.IsNullOrWhiteSpace(selected?.Diagnosis))
         {
-            Fail(I18n.IsBangla ? "ভিজিট সম্পন্ন করতে রোগ নির্ণয় লিখুন।" : "Diagnosis is required to complete the visit.");
+            Fail(I18n.IsBangla ? "আগে prescription লিখুন: তার diagnosis দিয়েই ভিজিট শেষ হয়।" : "Write the prescription first: its diagnosis closes the visit.");
             return;
         }
         if (selected.FollowUpRequired && !selected.FollowUpDate.HasValue)
@@ -406,7 +888,6 @@
         }
         await PersistAsync(EncounterStatuses.Completed);
     }
-    private async Task SaveAsync() => await PersistAsync(null);
 
     private async Task PersistAsync(string? nextStatus, bool autoSave = false)
     {
@@ -478,8 +959,6 @@
     private void MarkDirty()
     {
         if (selected is null) return;
-        if (selected.FollowUpRequired && !selected.FollowUpDate.HasValue) selected.FollowUpDate = DateTime.Today.AddDays(7);
-        if (!selected.FollowUpRequired) { selected.FollowUpDate = null; selected.FollowUpReason = null; }
         hasUnsavedChanges = true;
     }
 
@@ -492,6 +971,8 @@
                 await Task.Delay(TimeSpan.FromSeconds(15), cancellationToken);
                 if (hasUnsavedChanges && !isSaving && selected?.Status is EncounterStatuses.Waiting or EncounterStatuses.InConsultation)
                     await InvokeAsync(() => PersistAsync(null, true));
+                else if (++quietTicks % 2 == 0)
+                    await InvokeAsync(RefreshQuietlyAsync); // a fallback every 30 seconds
             }
         }
         catch (OperationCanceledException) { }
@@ -512,15 +993,8 @@
         to.HeightCm = from.HeightCm;
         to.WeightKg = from.WeightKg;
         to.Allergies = from.Allergies?.Trim();
-        to.ChiefComplaint = from.ChiefComplaint?.Trim();
-        to.ClinicalNotes = from.ClinicalNotes?.Trim();
-        to.Diagnosis = from.Diagnosis?.Trim();
-        to.Advice = from.Advice?.Trim();
         to.Priority = from.Priority;
-        to.FollowUpRequired = from.FollowUpRequired;
-        to.FollowUpDate = from.FollowUpRequired ? from.FollowUpDate?.Date : null;
-        to.FollowUpReason = from.FollowUpRequired ? from.FollowUpReason?.Trim() : null;
-        if (!from.FollowUpRequired) to.FollowUpCompletedAt = null;
+        // Complaints, diagnosis, advice and the follow-up are written on the prescription pad, which keeps them in step.
     }
 
     private static PatientEncounter Clone(PatientEncounter x) => new()
@@ -535,6 +1009,7 @@
         AppointmentID = x.AppointmentID,
         TicketID = x.TicketID,
         VisitType = x.VisitType,
+        VisitPurpose = x.VisitPurpose,
         Status = x.Status,
         QueueNo = x.QueueNo,
         VisitDate = x.VisitDate,
@@ -575,6 +1050,6 @@
     private void Fail(string text) { messageClass = "danger"; message = text; }
     private void HandleLanguageChanged() => InvokeAsync(StateHasChanged);
     private static string ShortText(string? value, int length) => string.IsNullOrWhiteSpace(value) ? "No record" : value.Length <= length ? value : value[..length] + "…";
-    public void Dispose() { autoSaveCts.Cancel(); autoSaveCts.Dispose(); I18n.OnLanguageChanged -= HandleLanguageChanged; }
+    public void Dispose() { ClinicalQueueSignal.Changed -= OnQueueSignal; autoSaveCts.Cancel(); autoSaveCts.Dispose(); I18n.OnLanguageChanged -= HandleLanguageChanged; }
     private sealed record ClinicalOrderSummary(string Status, string Description);
 }

@@ -1,0 +1,168 @@
+@using HPM.Web.Services
+@inject IJSRuntime JS
+
+@* A prescription box (C/C, Dx, Ix, Advice) that offers lines while the doctor types, and the doctor's most used lines as buttons. *@
+<div class="rx-pad-field rx-suggest @CssClass">
+    <span class="rx-pad-label">@Label</span>
+    @* An item is taken on mouse-down: the box keeps its focus and nothing is lost between press and release. *@
+    <div class="rx-suggest-wrap">
+        <textarea @ref="box"
+                  rows="@Rows"
+                  value="@Value"
+                  placeholder="@Placeholder"
+                  autocomplete="off"
+                  disabled="@Disabled"
+                  spellcheck="false"
+                  data-suggest-open="@(Open ? "1" : "0")"
+                  data-suggest-active="@active"
+                  @oninput="OnInputAsync"
+                  @onkeydown="OnKeyDownAsync"
+                  @onfocus="OnFocus"
+                  @onblur="OnBlur"></textarea>
+        @if (Open)
+        {
+            <div class="rx-suggest-list" role="listbox">
+                @for (var i = 0; i < matches.Count; i++)
+                {
+                    var text = matches[i];
+                    var index = i;
+                    <div class="rx-suggest-item @(index == active ? "active" : "")" role="option"
+                         @onmousedown="() => PickAsync(text)"
+                         @onmousedown:preventDefault="true">
+                        @Highlighted(text)
+                    </div>
+                }
+                <div class="rx-suggest-hint">↑ ↓ choose · Enter / Tab add · Esc close</div>
+            </div>
+        }
+    </div>
+    @if (ChipsToShow.Count > 0)
+    {
+        <div class="rx-suggest-chips">
+            @foreach (var f in ChipsToShow)
+            {
+                <button type="button" class="rx-suggest-chip" title="@f" @onclick="() => AddLineAsync(f)">+ @f</button>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public string Label { get; set; } = "";
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public EventCallback<string?> ValueChanged { get; set; }
+    [Parameter] public string? Placeholder { get; set; }
+    [Parameter] public int Rows { get; set; } = 3;
+    [Parameter] public IReadOnlyList<RxSuggestion> Items { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> Favourites { get; set; } = [];
+    /// <summary>Items may also be separated by commas (C/C, Dx, Ix); Advice is one item per line.</summary>
+    [Parameter] public bool CommaSeparated { get; set; } = true;
+    [Parameter] public string? CssClass { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+
+    private ElementReference box;
+    private List<string> matches = [];
+    private int active = -1;
+    private bool focused;
+    private string token = "";
+    private int tokenStart;
+
+    private bool Open => focused && matches.Count > 0;
+
+    private IReadOnlyList<string> ChipsToShow
+    {
+        get
+        {
+            var written = WrittenItems(Value ?? "");
+            return Favourites.Where(f => !written.Contains(f)).Take(6).ToList();
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) await JS.InvokeVoidAsync("hpmSuggest.attach", box);
+    }
+
+    private async Task OnInputAsync(ChangeEventArgs e)
+    {
+        Value = e.Value?.ToString();
+        await ValueChanged.InvokeAsync(Value);
+        Refresh();
+    }
+
+    private void OnFocus()
+    {
+        focused = true;
+        Refresh();
+    }
+
+    private void OnBlur()
+    {
+        focused = false;
+        active = -1;
+    }
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (!Open) return;
+        switch (e.Key)
+        {
+            case "ArrowDown": active = (active + 1) % matches.Count; break;
+            case "ArrowUp": active = active <= 0 ? matches.Count - 1 : active - 1; break;
+            case "Escape": matches = []; active = -1; break;
+            case "Tab": await PickAsync(matches[Math.Max(active, 0)]); break;
+            case "Enter" when active >= 0: await PickAsync(matches[active]); break;
+        }
+    }
+
+    /// <summary>The item being typed: the text after the last line break (or comma), with what is already written around it.</summary>
+    private void Refresh()
+    {
+        var text = Value ?? "";
+        var cut = CommaSeparated ? text.LastIndexOfAny(['\n', ',', ';']) : text.LastIndexOf('\n');
+        tokenStart = cut + 1;
+        token = text[tokenStart..];
+        var before = text[..tokenStart];
+        matches = token.Trim().Length == 0 ? [] : ClinicalSuggestions.Match(Items, token, WrittenItems(before));
+        active = -1;
+    }
+
+    private HashSet<string> WrittenItems(string text) => new(
+        (CommaSeparated ? ClinicalSuggestions.SplitShortLines(text) : ClinicalSuggestions.SplitAdviceLines(text)),
+        StringComparer.OrdinalIgnoreCase);
+
+    private async Task PickAsync(string text)
+    {
+        var current = Value ?? "";
+        var start = Math.Min(tokenStart, current.Length);
+        var head = current[..start];
+        // After a comma keep one space before the picked item.
+        if (head.Length > 0 && head[^1] is ',' or ';') head += " ";
+        Value = head + text + "\n";
+        await ValueChanged.InvokeAsync(Value);
+        matches = [];
+        active = -1;
+        await JS.InvokeVoidAsync("hpmSuggest.focusEnd", box);
+    }
+
+    private async Task AddLineAsync(string text)
+    {
+        var current = (Value ?? "").TrimEnd();
+        Value = (current.Length == 0 ? "" : current + "\n") + text + "\n";
+        await ValueChanged.InvokeAsync(Value);
+        matches = [];
+        await JS.InvokeVoidAsync("hpmSuggest.focusEnd", box);
+    }
+
+    private RenderFragment Highlighted(string text) => builder =>
+    {
+        var q = token.Trim();
+        var at = q.Length == 0 ? -1 : text.IndexOf(q, StringComparison.OrdinalIgnoreCase);
+        if (at < 0) { builder.AddContent(0, text); return; }
+        builder.AddContent(1, text[..at]);
+        builder.OpenElement(2, "b");
+        builder.AddContent(3, text.Substring(at, q.Length));
+        builder.CloseElement();
+        builder.AddContent(4, text[(at + q.Length)..]);
+    };
+}

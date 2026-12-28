@@ -119,6 +119,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<DiscountCardUse> DiscountCardUses => Set<DiscountCardUse>();
     public DbSet<DiscountCardHolder> DiscountCardHolders => Set<DiscountCardHolder>();
     public DbSet<DiscountCardRate> DiscountCardRates => Set<DiscountCardRate>();
+    public DbSet<PrescriptionLayout> PrescriptionLayouts => Set<PrescriptionLayout>();
     public DbSet<DiscountCampaign> DiscountCampaigns => Set<DiscountCampaign>();
     public DbSet<DiscountCampaignRate> DiscountCampaignRates => Set<DiscountCampaignRate>();
     public DbSet<ReportDelivery> ReportDeliveries => Set<ReportDelivery>();
@@ -211,6 +212,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         ConfigurePatientPortal(modelBuilder);
         ConfigureLicensing(modelBuilder);
         ConfigureDiscountCards(modelBuilder);
+        ConfigurePrescriptionLayouts(modelBuilder);
         ConfigureReportDelivery(modelBuilder);
     }
 
@@ -230,6 +232,18 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         d.HasIndex(x => x.SentAt);
         d.HasIndex(x => x.AtCounterAt);
         d.HasIndex(x => x.DeliveredAt);
+    }
+
+    private static void ConfigurePrescriptionLayouts(ModelBuilder b)
+    {
+        var layout = b.Entity<PrescriptionLayout>();
+        layout.ToTable("Prescription_Layout"); layout.HasKey(x => x.ID);
+        layout.Property(x => x.DoctorID).HasColumnName("Doctor_ID");
+        layout.Property(x => x.LayoutJson).HasColumnName("Layout_Json");
+        layout.Property(x => x.BackgroundImage).HasColumnName("Background_Image");
+        layout.Property(x => x.UpdatedAt).HasColumnName("Updated_At");
+        layout.Property(x => x.UpdatedBy).HasColumnName("Updated_By");
+        layout.HasIndex(x => x.DoctorID).IsUnique();
     }
 
     private static void ConfigureDiscountCards(ModelBuilder b)
@@ -507,6 +521,18 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
 
     public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
+        // Doctor Desk pages reload when a doctor's queue changes.
+        var queueDoctors = ChangeTracker.Entries<PatientEncounter>()
+            .Where(x => x.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            .Select(x => x.Entity.DoctorID).Where(x => x > 0).Distinct().ToList();
+        var insideTransaction = Database.CurrentTransaction is not null;
+        var result = await SaveChangesCoreAsync(cancellationToken);
+        HPM.Web.Services.ClinicalQueueSignal.RaiseAfterSave(queueDoctors, insideTransaction);
+        return result;
+    }
+
+    private async Task<int> SaveChangesCoreAsync(CancellationToken cancellationToken)
+    {
         await ValidateFinancialPostingControlsAsync(cancellationToken);
         var newVoucherLines = ChangeTracker.Entries<AccountVoucherLine>().Where(x => x.State == EntityState.Added).Select(x => x.Entity).ToList();
         if (newVoucherLines.Count > 0) await AccountingSetup.FillMissingCentersAsync(this, newVoucherLines);
@@ -756,6 +782,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         e.Property(x => x.AppointmentID).HasColumnName("Appointment_ID");
         e.Property(x => x.TicketID).HasColumnName("Ticket_ID");
         e.Property(x => x.VisitType).HasColumnName("Visit_Type").HasMaxLength(20);
+        e.Property(x => x.VisitPurpose).HasColumnName("Visit_Purpose").HasMaxLength(20);
         e.Property(x => x.Status).HasMaxLength(30);
         e.Property(x => x.QueueNo).HasColumnName("Queue_No");
         e.Property(x => x.VisitDate).HasColumnName("Visit_Date").HasColumnType("date");
@@ -805,6 +832,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         e.Property(x => x.ContactNo).HasColumnName("Contact_No").HasMaxLength(20);
         e.Property(x => x.PatientID).HasColumnName("Patient_ID").HasMaxLength(11);
         e.Property(x => x.Status).HasMaxLength(30).HasDefaultValue("Booked");
+        e.Property(x => x.VisitPurpose).HasColumnName("Visit_Purpose").HasMaxLength(20);
         e.Property(x => x.EnteredBy).HasColumnName("Entered_By");
         e.Property(x => x.TransDate).HasColumnName("Trans_Date").HasColumnType("datetime");
         e.HasIndex(x => new { x.DoctorID, x.ApptDate, x.ApptSLNO }).IsUnique();

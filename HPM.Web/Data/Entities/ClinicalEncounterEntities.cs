@@ -13,6 +13,44 @@ public static class EncounterStatuses
     public static readonly string[] All = [Waiting, InConsultation, Completed, Cancelled, NoShow];
 }
 
+/// <summary>
+/// Why the patient came to the doctor: a new problem, a follow-up of an earlier visit, or to show reports.
+/// Set on the appointment by reception, or taken from the OPD ticket's type; the doctor's list groups by it.
+/// </summary>
+public static class VisitPurposes
+{
+    public const string New = "New";
+    public const string FollowUp = "FollowUp";
+    public const string Report = "Report";
+
+    public static readonly string[] All = [New, FollowUp, Report];
+
+    /// <summary>Any stored value, or none, as one of the three (old rows have none and count as new).</summary>
+    public static string Normalize(string? value) =>
+        string.Equals(value, FollowUp, StringComparison.OrdinalIgnoreCase) ? FollowUp
+        : string.Equals(value, Report, StringComparison.OrdinalIgnoreCase) ? Report
+        : New;
+
+    public static string Label(string? value) => Normalize(value) switch
+    {
+        FollowUp => "Follow-up",
+        Report => "Report",
+        _ => "New"
+    };
+
+    /// <summary>Reads an OPD ticket type's name: "Follow-up", "Old patient" or "Revisit" is a follow-up, "Report" a report visit, any other new.</summary>
+    public static string FromTicketTypeName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return New;
+        var n = name.Trim();
+        if (n.Contains("report", StringComparison.OrdinalIgnoreCase) || n.Contains("রিপোর্ট", StringComparison.Ordinal)) return Report;
+        if (n.Contains("follow", StringComparison.OrdinalIgnoreCase) || n.Contains("old", StringComparison.OrdinalIgnoreCase)
+            || n.Contains("revisit", StringComparison.OrdinalIgnoreCase) || n.Contains("ফলো", StringComparison.Ordinal)
+            || n.Contains("পুরাতন", StringComparison.Ordinal) || n.Contains("পুরনো", StringComparison.Ordinal)) return FollowUp;
+        return New;
+    }
+}
+
 public sealed class PatientEncounter
 {
     public long ID { get; set; }
@@ -25,6 +63,8 @@ public sealed class PatientEncounter
     public int? AppointmentID { get; set; }
     public long? TicketID { get; set; }
     [Required, StringLength(20)] public string VisitType { get; set; } = "OPD";
+    /// <summary>New, FollowUp or Report (see <see cref="VisitPurposes"/>); null on older visits, which count as new.</summary>
+    [StringLength(20)] public string? VisitPurpose { get; set; }
     [Required, StringLength(30)] public string Status { get; set; } = EncounterStatuses.Waiting;
     public int QueueNo { get; set; }
     public DateTime VisitDate { get; set; } = DateTime.Today;

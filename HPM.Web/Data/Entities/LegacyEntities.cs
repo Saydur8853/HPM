@@ -59,6 +59,8 @@ public sealed class DoctorAppointment
     [Required, StringLength(30)] public string Status { get; set; } = "Booked";
     public int EnteredBy { get; set; } = 1;
     public DateTime TransDate { get; set; } = DateTime.Now;
+    /// <summary>What the patient is coming for: New, FollowUp or Report (see VisitPurposes). Null on older bookings (new).</summary>
+    [StringLength(20)] public string? VisitPurpose { get; set; }
 }
 
 public sealed class OPDTicket
