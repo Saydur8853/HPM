@@ -24,10 +24,23 @@ public sealed class Registration
     [StringLength(100)] public string? PresentPS { get; set; }
     [StringLength(50)] public string? PresentDistrict { get; set; }
     [StringLength(50)] public string? Contact { get; set; }
-    [EmailAddress, StringLength(50)] public string? Email { get; set; }
+    [StringLength(50)] public string? Email { get; set; }
     [StringLength(50)] public string? Occupation { get; set; }
     public int EnteredBy { get; set; } = 1;
     public DateTime TransDate { get; set; } = DateTime.Now;
+    // A deleted patient keeps its row and Patient ID so the gap in the running serial stays explained.
+    // A global query filter hides these rows; the deleted-ID list reads them with IgnoreQueryFilters.
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
+    [StringLength(100)] public string? DeletedBy { get; set; }
+    [StringLength(300)] public string? DeleteReason { get; set; }
+}
+
+/// <summary>A running number that only moves forward, so a number once issued is never handed out again.</summary>
+public sealed class NumberCounter
+{
+    [Required, StringLength(50)] public string Name { get; set; } = string.Empty;
+    public long LastValue { get; set; }
 }
 
 public sealed class DoctorAppointment
@@ -66,6 +79,10 @@ public sealed class OPDTicket
     [Range(0, double.MaxValue)] public decimal Total { get; set; }
     public bool Posted { get; set; } = true;
     public int EnteredBy { get; set; } = 1;
+    /// <summary>How the fee was paid: Cash, bKash, Nagad or Card. Null on older tickets, which were all cash.</summary>
+    [StringLength(40)] public string? PaymentMethod { get; set; }
+    /// <summary>Transaction ID of a bKash / Nagad / card payment, when given.</summary>
+    [StringLength(100)] public string? PaymentRef { get; set; }
 }
 
 public sealed class CashMemoDInvestigation
@@ -80,11 +97,18 @@ public sealed class CashMemoDInvestigation
     [Range(0, 9999999999999999d)] public decimal Total { get; set; }
     [Range(0, 9999999999999999d)] public decimal Discount { get; set; }
     [StringLength(50)] public string? DiscountBy { get; set; }
+    /// <summary>Bill-level discount % as entered (the Taka result is in Discount). Null when none or for old bills.</summary>
+    [Range(0, 100)] public decimal? BillDiscountPercent { get; set; }
     [Range(0, 9999999999999999d)] public decimal Paid { get; set; }
     [StringLength(50)] public string? RegNo { get; set; }
     public DateTime TransDate { get; set; } = DateTime.Now;
     [StringLength(11)] public string? PatientID { get; set; }
     public int? DoctorID { get; set; }
+    /// <summary>
+    /// Referring doctor typed by hand when they are not in the doctors list (e.g. from another hospital).
+    /// Used only when DoctorID is empty; such a referral earns no commission.
+    /// </summary>
+    [StringLength(100)] public string? ReferredByName { get; set; }
     public int? ModuleID { get; set; }
     public int EnteredBy { get; set; } = 1;
     public long? EncounterID { get; set; }
@@ -218,9 +242,38 @@ public sealed class Service
     public int? SupplierID { get; set; }
     public int? InvestigationModuleID { get; set; }
     public string? DiagnosticType { get; set; }
+    /// <summary>Old turnaround in hours; used only while DeliveryDays and DeliveryTime are both empty.</summary>
     public int? DeliveryHours { get; set; }
+    /// <summary>Report ready this many days after the bill (0 = the same day).</summary>
+    public int? DeliveryDays { get; set; }
+    /// <summary>Time of day the report is ready on that day (e.g. 17:00). Empty: the bill's own time.</summary>
+    public TimeSpan? DeliveryTime { get; set; }
     public string? DiscountType { get; set; }
     public decimal? DiscountValue { get; set; }
     public DateTime? DiscountStart { get; set; }
     public DateTime? DiscountEnd { get; set; }
+    /// <summary>A pathology test whose sample is blood: adding it to an OPD bill adds the auto needle.</summary>
+    public bool NeedsBlood { get; set; }
+    /// <summary>The one service (a Material) that OPD diagnostic bills add once when a blood test is on the bill.</summary>
+    public bool IsAutoNeedle { get; set; }
+    /// <summary>A material (a tube, a urine pot) that a new OPD diagnostic bill adds once when this test is on it.</summary>
+    public int? AutoMaterialID { get; set; }
+    /// <summary>This test takes its auto material for itself (Urine for C/S: a sterile pot), not shared with other tests on the bill.</summary>
+    public bool OwnAutoMaterial { get; set; }
+    /// <summary>Tests with the same auto material share a tube only when their tube group matches too (Hormone tests
+    /// take a Tube Red of their own, apart from the biochemistry Tube Red). Empty: the material's common tube.</summary>
+    [StringLength(40)] public string? TubeGroup { get; set; }
+    /// <summary>For a tube or pot (a Material): the specimen taken into it, e.g. Whole Blood for Tube Purple (EDTA).</summary>
+    [StringLength(100)] public string? SpecimenType { get; set; }
+    /// <summary>Short name on tube labels (CBC, S.Creat …). Empty: a short form is made from the name.</summary>
+    [StringLength(40)] public string? LabelName { get; set; }
+}
+
+/// <summary>Doctor categories (Permanent, Visiting, ...) managed on the Doctors Directory; a doctor keeps the name in Attachment.</summary>
+public sealed class DoctorCategory
+{
+    public int ID { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public int SortOrder { get; set; }
+    public bool IsActive { get; set; } = true;
 }

@@ -157,16 +157,14 @@ window.hpm = {
             return { target: value.target, message: value.message };
         } catch (_) { return null; }
     },
-    focusSheetParam: function (name) {
-        requestAnimationFrame(() => {
-            const rows = document.querySelectorAll('#publish-parameters tr.sheet-active-row');
-            for (const row of rows) {
-                if (row.getAttribute('data-param') !== name) continue;
-                const input = row.querySelector('input:not([readonly]), textarea');
-                if (input) { input.focus(); input.select && input.select(); row.scrollIntoView({ block: 'nearest' }); }
-                return;
-            }
-        });
+    // Result entry department sheet: bring one test's section to the top and put the cursor in its first empty result box.
+    scrollToSection: function (id) {
+        const section = document.getElementById(id);
+        if (!section) return;
+        section.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
+        const inputs = [...section.querySelectorAll('input[type="text"]:not([disabled]):not([readonly])')];
+        const target = inputs.find(x => !x.value) || inputs[0];
+        if (target) target.focus({ preventScroll: true });
     },
     revealDependency: function (id) {
         const reveal = () => {
@@ -207,13 +205,16 @@ window.hpm = {
     },
     _showConfirm: function (message, options) {
         return new Promise((resolve) => {
-            const bangla = /[ঀ-৿]/.test(message);
+            // Detect Bangla letters, not every character in the Bengali Unicode block.
+            // The Taka sign (৳) appears in otherwise-English money messages and must not
+            // switch the confirmation dialog chrome to Bangla.
+            const bangla = /[ঀ-ৢৰ-ৱ]/.test(message);
             const lower = message.toLowerCase();
             const variant = options.variant
                 || (/\b(delete|remove|discard|cancel|void|reverse|lost)\b|মুছ|বাতিল/.test(lower) ? 'danger' : 'warning');
             const title = options.title
                 || (variant === 'danger' ? (bangla ? 'আপনি কি নিশ্চিত?' : 'Are you sure?') : (bangla ? 'নিশ্চিত করুন' : 'Please confirm'));
-            const okText = options.okText || (bangla ? 'হ্যাঁ, নিশ্চিত' : (variant === 'danger' ? 'Yes, continue' : 'OK'));
+            const okText = options.okText || (bangla ? 'হ্যাঁ, নিশ্চিত' : (variant === 'danger' ? 'Yes, continue' : 'Yes, confirm'));
             const cancelText = options.cancelText || (bangla ? 'বাতিল' : 'Cancel');
 
             const previousFocus = document.activeElement;
@@ -419,6 +420,8 @@ window.hpm = {
             background: #ffffff !important;
             overflow: hidden !important;
             font-family: 'Plus Jakarta Sans', 'Hind Siliguri', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
         }
         .patient-cr80-card {
             width: 85.60mm !important;
@@ -440,9 +443,9 @@ window.hpm = {
             padding: 0 !important;
         }
         .patient-cr80-card .card-header {
-            height: 11.5mm !important;
-            min-height: 11.5mm !important;
-            max-height: 11.5mm !important;
+            height: 13mm !important;
+            min-height: 13mm !important;
+            max-height: 13mm !important;
             background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%) !important;
             color: #ffffff !important;
             padding: 1.5mm 3.5mm !important;
@@ -457,7 +460,8 @@ window.hpm = {
             display: flex !important;
             align-items: center !important;
             gap: 2mm !important;
-            max-width: 61mm !important;
+            flex: 1 !important;
+            min-width: 0 !important;
             overflow: hidden !important;
         }
         .patient-cr80-card .card-logo {
@@ -490,13 +494,16 @@ window.hpm = {
             overflow: hidden !important;
         }
         .patient-cr80-card .card-hospital-name {
-            font-size: 8pt !important;
+            font-size: 6.5pt !important;
             font-weight: 800 !important;
             color: #ffffff !important;
-            white-space: nowrap !important;
+            white-space: normal !important;
             overflow: hidden !important;
-            text-overflow: ellipsis !important;
-            letter-spacing: 0.2px !important;
+            letter-spacing: 0.1px !important;
+            line-height: 1.2 !important;
+            display: -webkit-box !important;
+            -webkit-line-clamp: 2 !important;
+            -webkit-box-orient: vertical !important;
         }
         .patient-cr80-card .card-doc-type {
             font-size: 5pt !important;
@@ -525,9 +532,9 @@ window.hpm = {
             text-transform: uppercase !important;
         }
         .patient-cr80-card .card-body {
-            height: 28mm !important;
-            min-height: 28mm !important;
-            max-height: 28mm !important;
+            height: 26mm !important;
+            min-height: 26mm !important;
+            max-height: 26mm !important;
             padding: 1.5mm 3.5mm 1mm 3.5mm !important;
             display: flex !important;
             align-items: center !important;
@@ -537,7 +544,7 @@ window.hpm = {
         }
         .patient-cr80-card .card-info-col {
             flex: 1 !important;
-            max-width: 58mm !important;
+            max-width: 54mm !important;
             display: flex !important;
             flex-direction: column !important;
             justify-content: space-around !important;
@@ -556,9 +563,9 @@ window.hpm = {
         }
         .patient-cr80-card .card-grid {
             display: grid !important;
-            grid-template-columns: 1fr 1fr !important;
-            row-gap: 0.6mm !important;
-            column-gap: 2mm !important;
+            grid-template-columns: 23mm 28mm !important;
+            row-gap: 0.5mm !important;
+            column-gap: 1.5mm !important;
         }
         .patient-cr80-card .card-field {
             display: flex !important;
@@ -579,12 +586,12 @@ window.hpm = {
             letter-spacing: 0.3px !important;
         }
         .patient-cr80-card .field-val {
-            font-size: 7pt !important;
+            font-size: 6.5pt !important;
             font-weight: 700 !important;
             color: #1e293b !important;
             white-space: nowrap !important;
             overflow: hidden !important;
-            text-overflow: ellipsis !important;
+            text-overflow: clip !important;
         }
         .patient-cr80-card .blood-highlight {
             color: #dc2626 !important;
@@ -669,12 +676,15 @@ window.hpm = {
         this._printWhenReady(printWindow, cleanup);
     },
 
-    _printWhenReady: function (printWindow, cleanup) {
+    _printWhenReady: function (printWindow, cleanup, beforePrint) {
         printWindow.onafterprint = cleanup;
         let printed = false;
         const triggerPrint = () => {
             if (printed) return;
             printed = true;
+            if (beforePrint) {
+                try { beforePrint(); } catch (e) { console.warn('Print layout step failed:', e); }
+            }
             window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
                 printWindow.focus();
                 printWindow.print();
@@ -709,6 +719,46 @@ window.hpm = {
             clearTimeout(fallbackTimer);
             triggerPrint();
         });
+    },
+
+    // A5 diagnostic bill: shrink a long bill (not below 85%) so it stays on one page. A bill too long even then
+    // starts its second page with the bill number and patient name, so a loose page can still be matched.
+    _fitA5Bill: function (printWindow) {
+        const doc = printWindow.document;
+        const sheet = doc.querySelector('.a5-memo-sheet');
+        if (!sheet) return;
+        // The bill is a print-only block; show it on this frame's screen too so it can be measured.
+        doc.head.insertAdjacentHTML('beforeend', '<style>@media screen { .print-document { display: block !important; } }</style>');
+        const mm = 96 / 25.4;
+        const pageHeight = (210 - 10 - 8 - 4) * mm - 6; // A5 less the @page margins, body padding and a little slack
+        const height = sheet.getBoundingClientRect().height;
+        if (height <= pageHeight) return;
+        const minScale = 0.85;
+        if (height * minScale <= pageHeight) {
+            const scale = Math.floor(pageHeight / height * 1000) / 1000;
+            sheet.style.zoom = String(scale);
+            // Zoom shrinks the width too; widen the sheet so the scaled bill still fills the page and both side margins stay equal.
+            sheet.style.setProperty('width', (134 / scale).toFixed(2) + 'mm', 'important');
+            sheet.style.setProperty('max-width', 'none', 'important');
+            return;
+        }
+        const top = sheet.getBoundingClientRect().top;
+        const below = (el) => el.getBoundingClientRect().bottom - top > pageHeight;
+        const billNo = doc.querySelector('.a5-bill-no-date strong')?.textContent?.trim() || '';
+        const name = doc.querySelector('.a5-patient-name')?.textContent?.trim() || '';
+        const label = `<span>Bill No. : <strong>${this._escapeHtml(billNo)}</strong> &bull; ${this._escapeHtml(name)}</span><span>(continued)</span>`;
+        for (const child of [...sheet.children]) {
+            if (!below(child)) continue;
+            const rows = child.matches('table') && child.tBodies[0] ? [...child.tBodies[0].rows] : [];
+            const row = rows.find(below);
+            if (row && row !== rows[0]) {
+                const cols = child.tHead?.rows[0]?.cells.length || 1;
+                row.insertAdjacentHTML('beforebegin', `<tr class="a5-continued-row"><td colspan="${cols}"><div class="a5-continued">${label}</div></td></tr>`);
+            } else {
+                child.insertAdjacentHTML('beforebegin', `<div class="a5-continued">${label}</div>`);
+            }
+            return;
+        }
     },
 
     _fitLabA4Pages: function (source) {
@@ -757,6 +807,8 @@ window.hpm = {
         if (!source) return this._fitLabA4Pages(host);
         host.replaceChildren(...[...source.children].map(node => node.cloneNode(true)));
         const minReadable = 0.8;
+        const compactReadable = 0.75; // tighter rows may go a little smaller before a second page
+        const oneTestReadable = 0.02; // one test (a CBC) never goes to a second page: it gets as small as it must
         const scaleFor = (sheet, scale) => {
             const area = sheet.querySelector('.lab-a4-results');
             const content = area?.querySelector('.lab-a4-results-content');
@@ -783,6 +835,11 @@ window.hpm = {
             const fitMessage = section.querySelector('.lab-a4-fit-message');
             if (fitMessage) fitMessage.hidden = true;
             if (!sheet || bestScale(sheet, minReadable) > 0) continue;
+            // Tighter rows first (less space between lines, letters the same size): a long test such as a CBC stays on one page.
+            sheet.classList.add('lab-a4-compact');
+            // A page with one test (a CBC) always stays on one page: its lines get as small as they must.
+            if (bestScale(sheet, section.dataset.oneTest === 'true' ? oneTestReadable : compactReadable) > 0) continue;
+            sheet.classList.remove('lab-a4-compact');
 
             const body = sheet.querySelector('tbody.delta-repeat-content');
             const content = sheet.querySelector('.lab-a4-results-content');
@@ -1331,6 +1388,9 @@ window.hpm = {
             .replace(/'/g, '&#39;');
     },
 
+    // Developer name and contact stay off every printout, like PrintDeveloperFooter (ShowOnPrints). Set true to bring them back.
+    showDeveloperFooterOnPrints: false,
+
     getDeveloperFooterHtml: function (isThermal) {
         const footerEl = document.getElementById('hpm-global-dev-footer');
         const company = footerEl?.dataset?.devCompany?.trim() || 'AsoftPro';
@@ -1426,12 +1486,27 @@ window.hpm = {
         }, 0);
     },
 
+    // Tube stickers: shrink each label's test list until it fits above "Col. by", so nothing is cut.
+    // The size is set inline, so it travels with the label into the print frame.
+    fitTubeLabels: function (root) {
+        (root || document).querySelectorAll('.lab-unique-tube-label.is-sticker .sample-sticker-tests').forEach(el => {
+            el.style.fontSize = '';
+            if (!el.clientHeight) return;
+            let size = parseFloat(getComputedStyle(el).fontSize) || 8;
+            while (el.scrollHeight > el.clientHeight + 0.5 && size > 4.5) {
+                size -= 0.25;
+                el.style.fontSize = size + 'px';
+            }
+        });
+    },
+
     printElement: function (elementId, title) {
         if (elementId === 'patient-print' || elementId === 'patient-card-print') {
             return this.printPatientCard(elementId, title);
         }
         const source = document.getElementById(elementId);
         if (!source) return;
+        this.fitTubeLabels(source);
 
         const safeTitle = String(title || 'Diagnostic Report').replace(/[<>&"']/g, '');
         const frame = document.createElement('iframe');
@@ -1445,16 +1520,24 @@ window.hpm = {
         const printWindow = frame.contentWindow;
         const isTubeLabelBatch = source && source.classList.contains('lab-tube-label-batch');
         const isUniqueTubeLabel = !isTubeLabelBatch && (elementId === 'unique-tube-label' || (source && source.classList.contains('lab-unique-tube-label')));
-        const labelWidth = Math.min(75, Math.max(40, Number(source.dataset.labelWidth) || 50));
+        const labelWidth = Math.min(75, Math.max(30, Number(source.dataset.labelWidth) || 50));
         const labelHeight = Math.min(60, Math.max(25, Number(source.dataset.labelHeight) || 32));
         const isTubeLabel = isTubeLabelBatch || isUniqueTubeLabel || elementId === 'sample-sticker-print' || elementId === 'tube-label-print' || elementId === 'imaging-tag-print' || (source && (source.classList.contains('specimen-tube-label') || source.classList.contains('tube-labels-container') || source.classList.contains('sample-sticker-label') || source.classList.contains('imaging-study-tag')));
-        const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt'))));
+        const isThermal = !isTubeLabel && (elementId === 'pharmacy-thermal-print' || elementId === 'ticket-thermal-print' || (source && (source.classList.contains('pos-receipt-80mm') || !!source.querySelector('.pos-receipt-80mm, .pos-thermal-receipt, .thermal-sheet'))));
         const isA5 = !isTubeLabel && ((source && (source.classList.contains('a5-memo-sheet') || source.classList.contains('print-a5-sheet'))) || (elementId === 'diagnostic-print' && source && !source.classList.contains('print-a4-sheet')));
         const isLabReport = elementId === 'lab-report-print' || elementId === 'lab-machine-copy-print';
+        const fitsA5Bill = isA5 && elementId === 'diagnostic-print';
+        if (fitsA5Bill) {
+            // Lay the bill out at its printed width (off screen) so its height can be measured before printing.
+            frame.style.right = 'auto';
+            frame.style.left = '-10000px';
+            frame.style.width = '148mm';
+            frame.style.height = '210mm';
+        }
         const isPadReport = !!source.querySelector('.delta-pad-mode');
         const padFooterGapCm = isPadReport ? Math.min(5, Math.max(0,
             parseFloat(getComputedStyle(source.querySelector('.delta-pad-mode')).getPropertyValue('--lab-pad-footer-gap')) || 0)) : 0;
-        const needsDevFooter = !isTubeLabel && !source.hasAttribute('data-hide-developer-footer')
+        const needsDevFooter = this.showDeveloperFooterOnPrints && !isTubeLabel && !source.hasAttribute('data-hide-developer-footer')
             && !source.querySelector('.print-dev-brand-footer');
         const devFooterHtml = needsDevFooter ? this.getDeveloperFooterHtml(isThermal) : '';
         // Print sheets wait hidden on the page (style="display:none"); the printed copy must show.
@@ -1539,7 +1622,7 @@ window.hpm = {
             }
             .pos-receipt-80mm table { width: 100% !important; font-size: 10.5px !important; }
             ` : isA5 ? `
-            @page { size: A5 portrait; margin: 4mm 6mm; }
+            @page { size: A5 portrait; margin: 10mm 7mm 8mm 7mm; } /* top room so printers with a wide unprintable edge do not cut the hospital name */
             * { box-sizing: border-box !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
             html, body {
                 background: #ffffff !important;
@@ -1549,7 +1632,7 @@ window.hpm = {
                 font-size: 10px !important;
                 color: #0f172a !important;
                 width: 100% !important;
-                max-width: 136mm !important;
+                max-width: 134mm !important;
                 margin: 0 auto !important;
             }
             body {
@@ -1558,7 +1641,7 @@ window.hpm = {
             }
             .a5-memo-sheet, .print-a5-sheet {
                 width: 100% !important;
-                max-width: 136mm !important;
+                max-width: 134mm !important;
                 margin: 0 !important;
                 padding: 0 !important;
                 box-shadow: none !important;
@@ -1667,7 +1750,7 @@ window.hpm = {
                 }
             } catch (e) {}
         };
-        this._printWhenReady(printWindow, cleanup);
+        this._printWhenReady(printWindow, cleanup, fitsA5Bill ? () => this._fitA5Bill(printWindow) : null);
     },
 
     downloadFile: function (fileName, contentType, base64Data) {
@@ -2006,6 +2089,11 @@ window.hpm = {
         return window.hpm._pageHotkeyToken;
     },
 
+    // Background polls skip their work while the tab is hidden (another tab, minimised window).
+    isPageVisible: function () {
+        return document.visibilityState !== 'hidden';
+    },
+
     // Pass the token attachPageHotkeys returned to remove only your own handler (a newer page may own it now).
     detachPageHotkeys: function (token) {
         if (token && token !== window.hpm._pageHotkeyToken) return;
@@ -2189,3 +2277,480 @@ document.addEventListener('keydown', function (e) {
     next.focus();
     if (next.select && next.tagName === 'INPUT') next.select();
 });
+
+// Hands-free USB/HID barcode scanner listener for Pathology & Lab Results.
+// Captures rapid scanner input anywhere on the page (no need to click an input box)
+// while safely ignoring normal typing inside form controls or open modals.
+// The scanned-bill popup: focus its main button (Enter answers it, Esc closes it).
+window.hpmBillScan = {
+    focus: function (dialog) {
+        if (!dialog) return;
+        const target = dialog.querySelector('[data-bsh-primary]') || dialog;
+        try { target.focus({ preventScroll: true }); } catch (_) { target.focus(); }
+    }
+};
+
+window.hpmLabScanner = (function () {
+    let dotNetRef = null;
+    // Lab staff only: receives tube barcodes scanned on pages that do not handle scans themselves.
+    let tubeReceiverRef = null;
+    // Every signed-in user: decides what a scanned bill barcode does (print, popup, results or billing).
+    let billScanRef = null;
+    let handler = null;
+    let buffer = '';
+    let firstKeyAt = 0;
+    let lastKeyAt = 0;
+    let resetTimer = null;
+    let autoSubmitTimer = null;
+    let lastDispatchedCode = '';
+    let lastDispatchedAt = 0;
+
+    function isEditableElement(el) {
+        if (!el || !(el instanceof Element)) return false;
+        const tag = el.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+        if (el.isContentEditable) return true;
+        return Boolean(el.closest('input, textarea, select, [contenteditable="true"]'));
+    }
+
+    function hasOpenModal() {
+        return Boolean(document.querySelector('.results-entry-modal, .tickets-modal-backdrop, .patient-modal-backdrop, .modal-backdrop'));
+    }
+
+    function clearState() {
+        buffer = '';
+        firstKeyAt = 0;
+        lastKeyAt = 0;
+        if (resetTimer) { clearTimeout(resetTimer); resetTimer = null; }
+        if (autoSubmitTimer) { clearTimeout(autoSubmitTimer); autoSubmitTimer = null; }
+    }
+
+    // A bill barcode (B + bill number, as printed on the diagnostic receipt) scanned on any other page opens
+    // that bill in Diagnostic Billing. The billing page handles its own scans.
+    function billIdFromCode(code) {
+        const match = /^B(\d{6,12})$/i.exec(code);
+        return match ? Number(match[1]) : 0;
+    }
+
+    // A printed report's barcode (R + bill number): at the delivery counter it takes the copy in;
+    // anyone else gets what the bill barcode would do.
+    function reportBillIdFromCode(code) {
+        const match = /^R(\d{6,12})$/i.exec(code);
+        return match ? Number(match[1]) : 0;
+    }
+
+    // Same rule as LabSampleCode.IsTubeBarcode: 10 or 12 digits, not starting with 0.
+    function isTubeCode(code) {
+        return /^[1-9](?:\d{9}|\d{11})$/.test(code);
+    }
+
+    function onBillingPage() {
+        return /^\/diagnostic\/billing\/?$/i.test(location.pathname);
+    }
+
+    function openBill(billId) {
+        const url = '/diagnostic/billing?bill=' + billId;
+        try { window.hpmLabScanner.playBeep('opened'); } catch (_) {}
+        if (window.Blazor && typeof window.Blazor.navigateTo === 'function') window.Blazor.navigateTo(url);
+        else location.href = url;
+    }
+
+    // The server answers "billing" when the bill should open in Diagnostic Billing as before
+    // (money due, or no lab report); anything else it has handled itself.
+    function handleBill(billId, code, report) {
+        billScanRef.invokeMethodAsync(report ? 'HandleReportScanAsync' : 'HandleBillScanAsync', billId)
+            .catch(() => 'billing')
+            .then(function (answer) {
+                if (answer !== 'billing') return;
+                if (!onBillingPage()) openBill(billId);
+                else if (dotNetRef) dotNetRef.invokeMethodAsync('HandleBarcodeScanAsync', code).catch(() => {});
+            });
+    }
+
+    // True when the code was taken (by the page or by opening a bill).
+    function dispatchCode(code) {
+        const trimmed = (code || '').trim();
+        clearState();
+        if (trimmed.length < 6) return false;
+        const reportBillId = billScanRef ? reportBillIdFromCode(trimmed) : 0;
+        if (reportBillId) {
+            const now = Date.now();
+            if (trimmed === lastDispatchedCode && now - lastDispatchedAt < 1200) { lastDispatchedAt = now; return true; }
+            lastDispatchedCode = trimmed;
+            lastDispatchedAt = now;
+            handleBill(reportBillId, 'B' + trimmed.slice(1), true);
+            return true;
+        }
+        const billId = billIdFromCode(trimmed);
+        const tube = !billId && !dotNetRef && Boolean(tubeReceiverRef) && isTubeCode(trimmed);
+        if (!billId && !dotNetRef && !tube) return false;
+        if (billId && onBillingPage() && !dotNetRef && !billScanRef) return false;
+        const now = Date.now();
+        // A scanner held over a barcode repeats it; each repeat keeps the window open.
+        if (trimmed === lastDispatchedCode && now - lastDispatchedAt < 1200) { lastDispatchedAt = now; return true; }
+        lastDispatchedCode = trimmed;
+        lastDispatchedAt = now;
+        if (billId && billScanRef) handleBill(billId, trimmed);
+        else if (billId && !onBillingPage()) openBill(billId);
+        else if (tube) tubeReceiverRef.invokeMethodAsync('HandleTubeScanAsync', trimmed).catch(() => {});
+        else dotNetRef.invokeMethodAsync('HandleBarcodeScanAsync', trimmed).catch(() => {});
+        return true;
+    }
+
+    // A scanner held in front of a barcode sends the same code again and again. In a text field the first
+    // scan stays; the same code arriving again within a moment is taken back out (and its Enter dropped).
+    const RepeatWindowMs = 1500;
+    const fieldBurst = { el: null, text: '', first: 0, last: 0, before: '', timer: null };
+    let lastFieldScan = { code: '', at: 0 };
+
+    function isTextField(el) {
+        if (el instanceof HTMLTextAreaElement) return true;
+        return el instanceof HTMLInputElement && /^(text|search|tel|number|email|url|password)$/i.test(el.type || 'text');
+    }
+
+    function setFieldValue(el, value) {
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    // True when the burst was a repeated scan and has been removed.
+    function finishFieldBurst() {
+        const el = fieldBurst.el, text = fieldBurst.text, before = fieldBurst.before;
+        const gaps = text.length > 1 ? (fieldBurst.last - fieldBurst.first) / (text.length - 1) : 999;
+        if (fieldBurst.timer) clearTimeout(fieldBurst.timer);
+        fieldBurst.el = null; fieldBurst.text = ''; fieldBurst.timer = null;
+        if (!el || text.length < 4 || gaps > 35) return false;
+        const code = repeatedUnit(text);
+        const now = Date.now();
+        const repeat = code === lastFieldScan.code && now - lastFieldScan.at < RepeatWindowMs;
+        lastFieldScan = { code, at: now };
+        if (repeat) {
+            if (el.value !== before) setFieldValue(el, before);
+            return true;
+        }
+        // Scans that ran together with no gap ("B1234B1234"): keep one copy.
+        if (code !== text && el.value.includes(text)) setFieldValue(el, el.value.replace(text, code));
+        return false;
+    }
+
+    // "AB12AB12AB12" → "AB12"; anything else comes back unchanged.
+    function repeatedUnit(text) {
+        for (let n = 4; n <= text.length / 2; n++) {
+            if (text.length % n === 0 && text === text.slice(0, n).repeat(text.length / n)) return text.slice(0, n);
+        }
+        return text;
+    }
+
+    function trackFieldKey(e) {
+        const el = e.target;
+        if (!isTextField(el)) return false;
+        const now = Date.now();
+        if (e.key === 'Enter' || e.key === 'Tab') {
+            if (fieldBurst.el === el && finishFieldBurst()) {
+                e.preventDefault();
+                e.stopPropagation();
+                return true;
+            }
+            return false;
+        }
+        if (!e.key || e.key.length !== 1) return false;
+        if (fieldBurst.el !== el || now - fieldBurst.last > 50) {
+            if (fieldBurst.el) finishFieldBurst();
+            fieldBurst.el = el; fieldBurst.text = ''; fieldBurst.first = now; fieldBurst.before = el.value;
+        }
+        fieldBurst.text += e.key;
+        fieldBurst.last = now;
+        if (fieldBurst.timer) clearTimeout(fieldBurst.timer);
+        fieldBurst.timer = setTimeout(finishFieldBurst, 80);
+        return false;
+    }
+
+    // Wanted: a page listens for scans, the code may be a bill barcode, or (for lab staff) a tube barcode.
+    function wanted(code) {
+        return Boolean(dotNetRef) || /^[BR]\d*$/i.test(code) || (Boolean(tubeReceiverRef) && /^\d{1,12}$/.test(code));
+    }
+
+    // Installed once for every page, so a bill barcode works wherever the user is.
+    handler = function (e) {
+        if (e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+        if (trackFieldKey(e)) return;
+        if (hasOpenModal() || isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+            clearState();
+            return;
+        }
+
+        const now = Date.now();
+        if (e.key === 'Enter' || e.key === 'Tab') {
+            if (buffer.length >= 6 && (now - lastKeyAt) <= 300 && wanted(buffer) && dispatchCode(buffer)) {
+                e.preventDefault();
+                e.stopPropagation();
+            } else {
+                clearState();
+            }
+            return;
+        }
+
+        if (!e.key || e.key.length !== 1) return;
+
+        if (buffer.length > 0 && (now - lastKeyAt) > 180) {
+            clearState();
+        }
+        if (buffer.length === 0) firstKeyAt = now;
+        buffer += e.key;
+        lastKeyAt = now;
+        if (!wanted(buffer)) { clearState(); return; }
+
+        if (resetTimer) clearTimeout(resetTimer);
+        resetTimer = setTimeout(clearState, 450);
+
+        // Fallback for scanners configured without a trailing Enter key:
+        // if a complete Patient ID (P...), Bill No (B...), or Tube barcode (10-12 digits)
+        // arrives at scanner speed, dispatch after brief idle.
+        if (autoSubmitTimer) clearTimeout(autoSubmitTimer);
+        if (/^(?:[PBDR]\d{6,12}|\d{10,12})$/i.test(buffer)) {
+            const avgMs = buffer.length > 1 ? (lastKeyAt - firstKeyAt) / (buffer.length - 1) : 0;
+            if (avgMs <= 80) {
+                const candidate = buffer;
+                autoSubmitTimer = setTimeout(function () {
+                    if (buffer === candidate && !hasOpenModal()) {
+                        dispatchCode(candidate);
+                    }
+                }, 240);
+            }
+        }
+    };
+    document.addEventListener('keydown', handler, true);
+
+    return {
+        register: function (ref) {
+            clearState();
+            dotNetRef = ref;
+        },
+
+        unregister: function () {
+            dotNetRef = null;
+            clearState();
+        },
+
+        registerTubeReceiver: function (ref) {
+            tubeReceiverRef = ref;
+        },
+
+        unregisterTubeReceiver: function () {
+            tubeReceiverRef = null;
+        },
+
+        registerBillScanHandler: function (ref) {
+            billScanRef = ref;
+        },
+
+        unregisterBillScanHandler: function () {
+            billScanRef = null;
+        },
+
+        playBeep: function (kind) {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                const ctx = new AudioCtx();
+                const playTone = (freq, startOffset, duration) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = kind === 'error' ? 'sawtooth' : 'sine';
+                    osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
+                    gain.gain.setValueAtTime(0.08, ctx.currentTime + startOffset);
+                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startOffset + duration);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(ctx.currentTime + startOffset);
+                    osc.stop(ctx.currentTime + startOffset + duration);
+                };
+                if (kind === 'error') {
+                    playTone(240, 0, 0.18);
+                } else if (kind === 'opened') {
+                    playTone(660, 0, 0.08);
+                    playTone(880, 0.09, 0.11);
+                } else {
+                    playTone(880, 0, 0.12);
+                }
+                setTimeout(() => { try { ctx.close(); } catch (_) {} }, 400);
+            } catch (_) {}
+        }
+    };
+})();
+
+// ── Sign-in page helpers ──────────────────────────────────────────────
+// The sign-in pages are plain server-rendered HTML (no live connection), so the
+// language buttons and the show/hide buttons there work with this script alone.
+(function () {
+    var LANGUAGE_KEY = 'hpm_language';
+
+    function isLanguage(code) { return code === 'en' || code === 'bn'; }
+
+    function readStoredLanguage() {
+        try { return localStorage.getItem(LANGUAGE_KEY); } catch (_) { return null; }
+    }
+
+    // The language cookie tells the server which language to render the sign-in page in.
+    window.hpmRememberLanguage = function (code) {
+        if (!isLanguage(code)) return;
+        document.cookie = LANGUAGE_KEY + '=' + code + '; path=/; max-age=31536000; samesite=lax';
+    };
+
+    window.hpmSwitchLanguage = function (code) {
+        if (!isLanguage(code)) return;
+        try { localStorage.setItem(LANGUAGE_KEY, code); } catch (_) { }
+        window.hpmRememberLanguage(code);
+        window.location.reload();
+    };
+
+    // A language chosen before the cookie existed lives only in localStorage:
+    // copy it into the cookie and, on a static page shown in the other language, reload once.
+    var stored = readStoredLanguage();
+    if (isLanguage(stored)) {
+        var hadCookie = document.cookie.split('; ').some(function (c) { return c === LANGUAGE_KEY + '=' + stored; });
+        window.hpmRememberLanguage(stored);
+        var shown = document.querySelector('[data-hpm-static-page] [data-hpm-lang]');
+        if (!hadCookie && shown && shown.getAttribute('data-hpm-lang') !== stored) {
+            window.location.reload();
+        }
+    }
+
+    // Show/hide buttons for password and phone fields: <button data-hpm-reveal="input-id">.
+    document.addEventListener('click', function (event) {
+        var button = event.target.closest && event.target.closest('[data-hpm-reveal]');
+        if (!button || button.disabled) return;
+        var input = document.getElementById(button.getAttribute('data-hpm-reveal'));
+        if (!input) return;
+        var reveal = input.type === 'password';
+        input.type = reveal ? 'text' : 'password';
+        button.setAttribute('aria-pressed', String(reveal));
+        var label = button.getAttribute(reveal ? 'data-hide-label' : 'data-show-label');
+        if (label) button.setAttribute('aria-label', label);
+    });
+})();
+
+// ── Calm typing for live text boxes (site-wide) ───────────────────────
+// Boxes that update the page on every keystroke (Blazor oninput) sent one server round trip per key.
+// Over a slow connection that made typing lag, jump and re-render whole pages for each letter.
+// Here the browser holds the keystrokes and sends the box's text once typing pauses. Enter, Tab,
+// Esc, arrow keys, leaving the box, or clicking elsewhere send it at once, so scanners, Enter-to-next
+// and Save always see the full text. Boxes with data-live-input or data-autocase are left as they were.
+(function () {
+    var PAUSE_MS = 250;
+    // Keys that only edit the text keep waiting; any other key (Enter, Tab, Esc, Up/Down, F-keys, Ctrl+…) sends first.
+    var EDIT_KEYS = { Backspace: 1, Delete: 1, ArrowLeft: 1, ArrowRight: 1, Home: 1, End: 1, Shift: 1, CapsLock: 1, Dead: 1, Process: 1, Unidentified: 1 };
+    var TEXT_TYPES = { text: 1, search: 1, number: 1, tel: 1, email: 1, url: 1, password: 1 };
+    var pending = new Map(); // box -> timer
+
+    function isCalmBox(el) {
+        if (!el || el.hasAttribute('data-live-input') || el.hasAttribute('data-autocase')) return false;
+        if (el instanceof HTMLTextAreaElement) return true;
+        return el instanceof HTMLInputElement && !!TEXT_TYPES[(el.type || 'text').toLowerCase()];
+    }
+
+    // The server's reply to a sent text arrives ~200 ms later. If the person kept typing meanwhile,
+    // Blazor would write that older text back into the box and the newest letters would vanish.
+    // While the box has focus, ignore a write that only repeats text we sent earlier but have
+    // typed past. Any other value from the server (cleared box, formatted text) still applies.
+    var NATIVE_VALUE = new Map([
+        [HTMLInputElement.prototype, Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')],
+        [HTMLTextAreaElement.prototype, Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')]
+    ]);
+
+    var ECHO_WINDOW_MS = 2000;
+    function wasJustSent(el, text) {
+        var now = Date.now();
+        return el.__hpmSent.some(function (s) { return s.text === text && now - s.at < ECHO_WINDOW_MS; });
+    }
+
+    function guardStaleEchoes(el) {
+        if (el.__hpmSent) return;
+        var native = NATIVE_VALUE.get(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype);
+        if (!native || !native.get || !native.set) return;
+        el.__hpmSent = [];
+        Object.defineProperty(el, 'value', {
+            configurable: true,
+            get: function () { return native.get.call(el); },
+            set: function (v) {
+                var next = v == null ? '' : String(v);
+                var current = native.get.call(el);
+                if (next !== current && document.activeElement === el && wasJustSent(el, next)) return;
+                native.set.call(el, v);
+            }
+        });
+        el.addEventListener('blur', function () { el.__hpmSent = []; });
+    }
+
+    function send(el) {
+        clearTimeout(pending.get(el));
+        pending.delete(el);
+        guardStaleEchoes(el);
+        if (el.__hpmSent) {
+            var now = Date.now();
+            el.__hpmSent = el.__hpmSent.filter(function (s) { return now - s.at < ECHO_WINDOW_MS; });
+            el.__hpmSent.push({ text: el.value, at: now });
+        }
+        var replay = new Event('input', { bubbles: true });
+        replay.hpmReplay = true;
+        el.dispatchEvent(replay);
+    }
+
+    function sendAll() {
+        Array.from(pending.keys()).forEach(send);
+    }
+
+    window.addEventListener('input', function (e) {
+        var el = e.target;
+        if (e.hpmReplay || e.isComposing || !isCalmBox(el)) return;
+        e.stopImmediatePropagation();
+        clearTimeout(pending.get(el));
+        pending.set(el, setTimeout(function () { send(el); }, PAUSE_MS));
+    }, true);
+
+    // Bangla/IME typing: send once the composed text is final.
+    window.addEventListener('compositionend', function (e) {
+        if (pending.has(e.target)) send(e.target);
+    }, true);
+
+    window.addEventListener('keydown', function (e) {
+        if (!pending.has(e.target)) return;
+        var typing = (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) || EDIT_KEYS[e.key];
+        if (!typing) send(e.target);
+    }, true);
+
+    // Leaving the box or clicking anything (Save, a suggestion, another tab) sends what was typed first.
+    // The browser fires "change" before "blur", so send on "change" too, ahead of the page's own change handler.
+    window.addEventListener('change', function (e) {
+        if (pending.has(e.target)) send(e.target);
+    }, true);
+    window.addEventListener('blur', function (e) {
+        if (pending.has(e.target)) send(e.target);
+    }, true);
+    window.addEventListener('pointerdown', sendAll, true);
+    window.addEventListener('submit', sendAll, true);
+})();
+
+// Pathology results: the reference range popup sits over the scrolling result table, so it is placed
+// beside its cell in window coordinates (below it, or above when the cell is low on the screen).
+window.hpmRefPop = {
+    place: function (cell) {
+        if (!cell || !cell.getBoundingClientRect) return;
+        const r = cell.getBoundingClientRect();
+        const width = Math.min(340, window.innerWidth - 16);
+        const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8));
+        cell.style.setProperty('--ref-pop-left', left + 'px');
+        if (r.bottom > window.innerHeight * 0.6) {
+            cell.style.setProperty('--ref-pop-top', 'auto');
+            cell.style.setProperty('--ref-pop-bottom', Math.max(8, window.innerHeight - r.top + 6) + 'px');
+        } else {
+            cell.style.setProperty('--ref-pop-top', (r.bottom + 6) + 'px');
+            cell.style.setProperty('--ref-pop-bottom', 'auto');
+        }
+    }
+};
+document.addEventListener('scroll', function () {
+    document.querySelectorAll('.results-ref-cell.is-open').forEach(function (cell) { window.hpmRefPop.place(cell); });
+}, true);

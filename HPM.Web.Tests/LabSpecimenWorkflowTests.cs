@@ -30,6 +30,7 @@ public sealed class LabSpecimenWorkflowTests
         Field("activeTestId", 41); Field("currentTestResults", before.Where(x => x.ServiceID == 41).ToList());
         var snapshot = (string)type.GetMethod("BuildDraftSnapshot", flags)!.Invoke(view, null)!;
         Field("draftSnapshot", snapshot); Field("selectedDoctorId", 5);
+        Field("checkedByTechnologist", "Lab Technician"); // publishing needs Check By and Finalize By
         await (Task)type.GetMethod("PublishAsync", flags)!.Invoke(view, null)!;
         Assert.True((bool)type.GetField("showMachineReportPreview", flags)!.GetValue(view)!);
         Assert.False((bool)type.GetField("showReportPreview", flags)!.GetValue(view)!);
@@ -210,20 +211,78 @@ public sealed class LabSpecimenWorkflowTests
         await using (var db = f.CreateDbContext()) await LabReportReleaseService.ValidateAsync(db, 5201, [41, 42], true);
     }
 
+    [Fact]
+    public async Task Lab_staff_verify_only_as_their_own_linked_signatory()
+    {
+        var f = await SeedAsync(); var s = new LabSpecimenService(f); var release = new LabReportReleaseService(f);
+        var tube = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await s.TransitionAsync(tube, "Collect", 7); await s.TransitionAsync(tube, "Receive", 8);
+        await ImportAsync(f, tube, "ALT", "25");
+        await using (var db = f.CreateDbContext())
+        {
+            db.LabConsultants.Add(new LabConsultant { ID = 31, Name = "Biochemist One", Is_Active = true });
+            db.LabConsultants.Add(new LabConsultant { ID = 32, Name = "Someone Else", Is_Active = true });
+            db.Users.Add(new HPM.Web.Security.AppUser { Id = 70, UserName = "bio", LabConsultantID = 31 });
+            db.Users.Add(new HPM.Web.Security.AppUser { Id = 71, UserName = "tech" });
+            await db.SaveChangesAsync();
+        }
+        // No linked signatory, or someone else's signatory: refused.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => release.VerifyAsync(5201, [41], -31, 71, false));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => release.VerifyAsync(5201, [41], -32, 70, false));
+        await using (var db = f.CreateDbContext()) Assert.False((await db.LabTestResults.SingleAsync(x => x.ServiceID == 41)).IsVerified);
+        // Own linked signatory: verified and signed as that consultant.
+        await release.VerifyAsync(5201, [41], -31, 70, false);
+        await using (var check = f.CreateDbContext())
+        {
+            var row = await check.LabTestResults.SingleAsync(x => x.ServiceID == 41);
+            Assert.True(row.IsVerified); Assert.Equal(-31, row.ReportedBy);
+        }
+    }
+
+    [Fact]
+    public async Task Lab_staff_who_sign_for_others_may_finalize_in_another_consultants_name()
+    {
+        var f = await SeedAsync(); var s = new LabSpecimenService(f); var release = new LabReportReleaseService(f);
+        var tube = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await s.TransitionAsync(tube, "Collect", 7); await s.TransitionAsync(tube, "Receive", 8);
+        await ImportAsync(f, tube, "ALT", "25");
+        await using (var db = f.CreateDbContext())
+        {
+            db.LabConsultants.Add(new LabConsultant { ID = 32, Name = "Someone Else", Is_Active = true });
+            db.Users.Add(new HPM.Web.Security.AppUser { Id = 71, UserName = "tech" });
+            await db.SaveChangesAsync();
+        }
+        // A lab technician with no signatory of their own picks another consultant: published in that name.
+        await release.VerifyAsync(5201, [41], -32, 71, false, anySigner: true);
+        await using var check = f.CreateDbContext();
+        var row = await check.LabTestResults.SingleAsync(x => x.ServiceID == 41);
+        Assert.True(row.IsVerified); Assert.Equal(-32, row.ReportedBy);
+    }
+
     [Theory]
     [InlineData("2612080001", true)] [InlineData("100000000001", true)] [InlineData("100000000001\n", false)]
     [InlineData("010000000001", false)] [InlineData("261208001", false)] [InlineData("P000125", false)] [InlineData("SMP-5201-41", false)]
     public void Numeric_tube_ids_require_exact_unique_format(string value, bool valid) => Assert.Equal(valid, LabTubeCode.IsTubeCode(value));
 
     [Fact]
-    public async Task New_tubes_are_numbered_by_day_and_serial()
+    public async Task New_tubes_get_a_running_number_that_is_never_reused()
     {
         var f = await SeedAsync(); var s = new LabSpecimenService(f);
-        var first = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7); var second = await s.CreateAsync(5201, "Serum", [new(12, 1)], 7);
-        var prefix = LabTubeCode.DayPrefix(DateTime.Now);
-        Assert.Equal(prefix + "0001", await CodeAsync(f, first)); Assert.Equal(prefix + "0002", await CodeAsync(f, second));
-        Assert.Equal("2612080001", LabTubeCode.Dated(new DateTime(2026, 12, 8), 1));
-        Assert.Throws<InvalidOperationException>(() => LabTubeCode.Dated(DateTime.Today, LabTubeCode.MaxDailySerial + 1));
+        var first = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        Assert.Equal("1000000001", await CodeAsync(f, first));
+
+        // The last tube is deleted: its number is not given to the next tube, so the gap shows.
+        await using (var db = f.CreateDbContext())
+        {
+            db.LabSpecimenTests.RemoveRange(db.LabSpecimenTests.Where(x => x.SpecimenID == first));
+            db.LabSpecimenEvents.RemoveRange(db.LabSpecimenEvents.Where(x => x.SpecimenID == first));
+            db.LabSpecimens.Remove(await db.LabSpecimens.SingleAsync(x => x.ID == first));
+            await db.SaveChangesAsync();
+        }
+        var second = await s.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        Assert.Equal("1000000002", await CodeAsync(f, second));
+        Assert.True(LabTubeCode.IsTubeCode("1000000002"));
+        Assert.Throws<InvalidOperationException>(() => LabTubeCode.Running(LabTubeCode.MaxRunningSerial + 1));
     }
 
     [Fact]
@@ -247,7 +306,7 @@ public sealed class LabSpecimenWorkflowTests
         await gateway.ReceiveAsync(Gateway, payload);
         long id; await using (var db = f.CreateDbContext()) id = (await db.LabGatewayIncomingResults.SingleAsync()).ID;
         Assert.Contains("explicitly acknowledge", await gateway.ImportAsync(id, 7));
-        Assert.Contains("explicitly reviewed", await gateway.ImportAsync(id, 7, confirmMissingStatus: true));
+        Assert.Contains("no final status", await gateway.ImportAsync(id, 7, confirmMissingStatus: true));
         await using var verify = f.CreateDbContext(); Assert.False((await verify.LabTestResults.SingleAsync()).IsVerified);
         Assert.Equal(7, (await verify.LabGatewayIncomingResults.SingleAsync()).ReviewedBy);
     }
@@ -270,6 +329,8 @@ public sealed class LabSpecimenWorkflowTests
         }
         await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "0.5", Unit = "ukat/L", SourceStatus = "F" });
         Assert.Equal(new long[] { 5201 }, await gateway.BillsWithMachineResultsAsync([5201, 5278]));
+        var arrival = Assert.Single(await gateway.TubesWithMachineResultsAsync([5201, 5278]));
+        Assert.Equal((5201L, barcode, "BS240", 1), (arrival.MemoID, arrival.Barcode, arrival.Devices, arrival.Results));
         Assert.Empty((await gateway.FillReportDraftAsync(5201, 41, 7)).Runs);
         await gateway.FillReportDraftAsync(5201, 41, 7);
 
@@ -287,7 +348,7 @@ public sealed class LabSpecimenWorkflowTests
     }
 
     [Fact]
-    public async Task Report_opening_requires_run_selection_and_confirmation_for_missing_final_status()
+    public async Task Report_opening_imports_the_latest_machine_run_even_without_final_status()
     {
         var f = await SeedAsync(); var specimens = new LabSpecimenService(f);
         var tube = await specimens.CreateAsync(5201, "Serum", [new(11, 1)], 7);
@@ -297,19 +358,59 @@ public sealed class LabSpecimenWorkflowTests
         var gateway = new LabGatewayService(f);
         await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "20", Unit = "U/L", SourceStatus = "F", CompletedAtRaw = "20261212110000" });
         await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "25", Unit = "U/L", CompletedAtRaw = "20261212120000" });
-        var runs = (await gateway.FillReportDraftAsync(5201, 41, 7)).Runs;
-        Assert.Equal(2, runs.Count);
-        var chosen = Assert.Single(runs.Where(x => x.NeedsFinalStatusConfirmation));
-        Assert.Equal(2, (await gateway.FillReportDraftAsync(5201, 41, 7, chosen.Id)).Runs.Count);
-        await using (var verify = f.CreateDbContext()) Assert.Empty(await verify.LabTestResults.ToListAsync());
-
-        await gateway.FillReportDraftAsync(5201, 41, 7, chosen.Id, confirmMissingStatus: true);
-        await gateway.FillReportDraftAsync(5201, 41, 7);
+        Assert.Empty((await gateway.FillReportDraftAsync(5201, 41, 7)).Runs);
+        Assert.Empty((await gateway.FillReportDraftAsync(5201, 41, 7)).Runs);
         await using var db = f.CreateDbContext();
         var result = await db.LabTestResults.SingleAsync();
         Assert.Equal("25", result.ResultValue);
         Assert.False(result.IsVerified);
         Assert.Equal("Received", (await db.LabGatewayIncomingResults.SingleAsync(x => x.Value == "20")).Status);
+    }
+
+    [Fact]
+    public async Task Report_opening_imports_every_parameter_of_a_chemistry_run_stamped_per_test()
+    {
+        var f = await SeedAsync(); var specimens = new LabSpecimenService(f);
+        await using (var seed = f.CreateDbContext())
+        {
+            seed.LabTestParameters.AddRange(new LabTestParameter { ID = 3, ServiceID = 41, ParameterName = "Triglycerides", Unit = "mg/dL" },
+                new LabTestParameter { ID = 4, ServiceID = 41, ParameterName = "HDL", Unit = "mg/dL" });
+            seed.LabGatewayMappings.AddRange(new LabGatewayMapping { GatewayID = Gateway, DeviceID = "BS240", TestCode = "TG", ParameterID = 3, ServiceID = 41, ExpectedUnit = "mg/dL" },
+                new LabGatewayMapping { GatewayID = Gateway, DeviceID = "BS240", TestCode = "HDL", ParameterID = 4, ServiceID = 41, ExpectedUnit = "mg/dL" });
+            await seed.SaveChangesAsync();
+        }
+        var tube = await specimens.CreateAsync(5201, "Serum", [new(11, 1)], 7);
+        await specimens.TransitionAsync(tube, "Collect", 7);
+        await specimens.TransitionAsync(tube, "Receive", 8);
+        var barcode = await CodeAsync(f, tube);
+        var gateway = new LabGatewayService(f);
+        // BS-240 stamps each test with its own completion time.
+        await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "ALT", Value = "38", Unit = "U/L", SourceStatus = "F", CompletedAtRaw = "20261222160012" });
+        await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "TG", Value = "173", Unit = "mg/dL", SourceStatus = "F", CompletedAtRaw = "20261222160423" });
+        await gateway.ReceiveAsync(Gateway, new() { EventId = Guid.NewGuid(), DeviceId = "BS240", SampleId = barcode, TestCode = "HDL", Value = "60", Unit = "mg/dL", SourceStatus = "F", CompletedAtRaw = "20261222160517" });
+
+        await gateway.FillReportDraftAsync(5201, 41, 7);
+
+        await using var db = f.CreateDbContext();
+        var values = await db.LabTestResults.Where(x => x.MemoID == 5201 && x.ServiceID == 41).ToDictionaryAsync(x => x.ParameterName, x => x.ResultValue);
+        Assert.Equal("38", values["ALT"]);
+        Assert.Equal("173", values["Triglycerides"]);
+        Assert.Equal("60", values["HDL"]);
+        Assert.All(await db.LabGatewayIncomingResults.ToListAsync(), x => Assert.Equal("Imported", x.Status));
+    }
+
+    [Fact]
+    public void Machine_runs_split_on_a_repeated_test_code_or_a_long_gap()
+    {
+        var gw = Guid.NewGuid();
+        LabGatewayIncomingResult Row(long id, string code, string at) => new() { ID = id, GatewayID = gw, DeviceID = "BS240", SampleID = "1000000029", TestCode = code, CompletedAtRaw = at };
+        var tc = Row(1, "TC", "20261222160012"); var tg = Row(2, "TG", "20261222160423"); var hdl = Row(3, "HDL", "20261222160517");
+        var rerun = Row(4, "TG", "20261222161500"); var late = Row(5, "LDL", "20261222190000");
+        var key = LabGatewayService.MachineRunKeys([tc, tg, hdl, rerun, late]);
+        Assert.Equal(key(tc), key(tg));
+        Assert.Equal(key(tc), key(hdl));
+        Assert.NotEqual(key(tc), key(rerun));
+        Assert.NotEqual(key(rerun), key(late));
     }
 
     [Fact]

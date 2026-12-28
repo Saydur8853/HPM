@@ -7,7 +7,7 @@ namespace HPM.Web.Services;
 
 public sealed partial class LabGatewayService
 {
-    public sealed record MachineRunOption(long Id, string Device, string Barcode, string AnalyzerTime, DateTime ReceivedAt, bool NeedsFinalStatusConfirmation);
+    public sealed record MachineRunOption(long Id, string Device, string Barcode, string AnalyzerTime, DateTime ReceivedAt);
     public sealed record ExtraMachineParameterOption(
         long IncomingId,
         string Device,
@@ -21,6 +21,24 @@ public sealed partial class LabGatewayService
         IReadOnlyList<MachineRunOption> Runs,
         string? Notice = null,
         IReadOnlyList<ExtraMachineParameterOption>? ExtraParameters = null);
+
+    /// <summary>A tube whose analyzer results have arrived: the machine(s), how many results and when the last came.</summary>
+    public sealed record MachineTubeArrival(long MemoID, string Barcode, string Devices, int Results, DateTime LastReceivedAtUtc);
+
+    /// <summary>The tubes of these bills that the analyzer has sent results for (same rules as BillsWithMachineResultsAsync).</summary>
+    public async Task<List<MachineTubeArrival>> TubesWithMachineResultsAsync(long[] billIds, CancellationToken ct = default)
+    {
+        if (billIds.Length == 0) return [];
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var results = db.LabGatewayIncomingResults.Where(x => x.Status != "Rejected" && (x.SourceStatus == "F" || x.SourceStatus == ""));
+        var rows = await (from tube in db.LabSpecimens
+                          join row in results on tube.Barcode equals row.SampleID
+                          where EF.Constant(billIds).Contains(tube.MemoID)
+                          select new { tube.MemoID, tube.Barcode, row.DeviceID, row.ReceivedAt }).ToListAsync(ct);
+        return rows.GroupBy(x => (x.MemoID, x.Barcode))
+            .Select(g => new MachineTubeArrival(g.Key.MemoID, g.Key.Barcode, string.Join(", ", g.Select(x => x.DeviceID).Distinct()), g.Count(), g.Max(x => x.ReceivedAt)))
+            .ToList();
+    }
 
     public async Task<HashSet<long>> BillsWithMachineResultsAsync(long[] billIds, CancellationToken ct = default)
     {
@@ -36,8 +54,13 @@ public sealed partial class LabGatewayService
         return (await tubeBills.Union(legacyBills).ToListAsync(ct)).ToHashSet();
     }
 
+    /// <summary>
+    /// Fills the report draft from the analyzer as soon as the report is opened: the run already used for this report,
+    /// otherwise the latest run. A run without the analyzer's final status (BC-760 often sends none) is used too: the
+    /// values stay an unverified draft until a person checks and publishes the report.
+    /// </summary>
     public Task<MachineDraftOutcome> FillReportDraftAsync(long memo, int service, int reviewer, long? selectedRun = null,
-        bool confirmMissingStatus = false, CancellationToken ct = default) =>
+        CancellationToken ct = default) =>
         ResilientTransaction.ExecuteAsync(factory, async db =>
         {
             var barcodes = await db.LabSpecimenTests.Where(x => x.ServiceID == service && x.Specimen!.MemoID == memo)
@@ -48,6 +71,7 @@ public sealed partial class LabGatewayService
                 : inbox.Where(x => x.SampleID == legacy || EF.Constant(barcodes).Contains(x.SampleID))).ToListAsync(ct);
             var pending = rows.Where(x => x.Status is "Received" or "Needs attention").ToList();
             if (pending.Count == 0) return new MachineDraftOutcome([]);
+            var RunKey = MachineRunKeys(rows);
 
             var orderedQuantity = await db.EmergencyMemoItems.Where(x => x.MemoID == memo && x.TestID == service).SumAsync(x => x.Quantity, ct);
             if (orderedQuantity != 1)
@@ -113,7 +137,8 @@ public sealed partial class LabGatewayService
                     .Take(8)
                     .ToList();
 
-                var notice = unknownCodes.Count > 0
+                // Once a test has mappings, the leftover codes are extra analyzer values that are not on the report.
+                var notice = unknownCodes.Count > 0 && mappings.Count == 0
                     ? "Configure test mapping for the incoming machine codes: " + string.Join(", ", unknownCodes)
                     : null;
                 return new MachineDraftOutcome([], notice, extraOptions);
@@ -126,17 +151,17 @@ public sealed partial class LabGatewayService
                 if (runs.Count == 0) return new MachineDraftOutcome([], "A machine run is already saved for this report. Later runs are held for review.");
             }
             var options = runs.Select(run => new MachineRunOption(run.Min(x => x.ID), run.Key.DeviceID, run.Key.SampleID,
-                run.Key.CompletedAtRaw, run.Max(x => x.ReceivedAt), run.Any(x => x.SourceStatus == ""))).ToList();
-            var option = selectedRun.HasValue ? options.SingleOrDefault(x => x.Id == selectedRun) : options.Count == 1 ? options[0] : null;
-            if (option == null || (option.NeedsFinalStatusConfirmation && !confirmMissingStatus))
-                return new MachineDraftOutcome(options);
+                run.Key.CompletedAtRaw, run.Max(x => x.ReceivedAt))).ToList();
+            // Runs are newest first.
+            var option = selectedRun.HasValue ? options.SingleOrDefault(x => x.Id == selectedRun) : options.FirstOrDefault();
+            if (option == null) return new MachineDraftOutcome(options);
 
             var chosenRun = runs.Single(run => run.Min(x => x.ID) == option.Id);
             var matches = new List<(LabGatewayIncomingResult Row, MachineMatch Match)>();
             var issues = new HashSet<string>(StringComparer.Ordinal);
             foreach (var row in chosenRun)
             {
-                var (match, error) = await ResolveImportAsync(db, row, ct, confirmMissingStatus);
+                var (match, error) = await ResolveImportAsync(db, row, ct, confirmMissingStatus: true);
                 if (match?.Memo == memo && match.Service == service) matches.Add((row, match));
                 else issues.Add(error ?? "A machine result could not be matched to this ordered test.");
             }
@@ -297,6 +322,39 @@ public sealed partial class LabGatewayService
             return true;
         }, IsolationLevel.Serializable, ct);
 
-    private static (Guid GatewayID, string DeviceID, string SampleID, string CompletedAtRaw) RunKey(LabGatewayIncomingResult row) =>
-        (row.GatewayID, row.DeviceID, row.SampleID, row.CompletedAtRaw);
+    /// <summary>The longest gap between two results of one tube on one analyzer that still counts as the same run.</summary>
+    public static readonly TimeSpan MachineRunGap = TimeSpan.FromMinutes(60);
+
+    /// <summary>
+    /// Groups a tube's analyzer results into runs. A haematology analyzer (BC-760) stamps the whole run with one time,
+    /// but chemistry and immunoassay analyzers (BS-240, MAGLUMI) stamp each test with its own completion time, so a
+    /// lipid profile arrives as TC 16:00, TG 16:04, HDL 16:05, LDL 16:05. Results of one tube on one analyzer that finish
+    /// within <see cref="MachineRunGap"/> of the previous one belong to the same run; a test code that comes again
+    /// (a rerun) or a longer gap starts a new run. The key's last part is the time of the run's first result.
+    /// </summary>
+    public static Func<LabGatewayIncomingResult, (Guid GatewayID, string DeviceID, string SampleID, string CompletedAtRaw)> MachineRunKeys(
+        IEnumerable<LabGatewayIncomingResult> rows)
+    {
+        var runOf = new Dictionary<LabGatewayIncomingResult, string>(ReferenceEqualityComparer.Instance);
+        foreach (var tube in rows.GroupBy(x => (x.GatewayID, Device: x.DeviceID.ToUpperInvariant(), x.SampleID)))
+        {
+            string? start = null; DateTime last = default; var codes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in tube.Select(x => (Row: x, At: CompletedAt(x))).OrderBy(x => x.At).ThenBy(x => x.Row.ID))
+            {
+                if (start == null || row.At - last > MachineRunGap || !codes.Add(row.Row.TestCode.Trim()))
+                {
+                    start = row.Row.CompletedAtRaw;
+                    codes = new(StringComparer.OrdinalIgnoreCase) { row.Row.TestCode.Trim() };
+                }
+                last = row.At;
+                runOf[row.Row] = start;
+            }
+        }
+        return row => (row.GatewayID, row.DeviceID, row.SampleID, runOf.TryGetValue(row, out var start) ? start : row.CompletedAtRaw);
+    }
+
+    // The analyzer's completion time (yyyyMMddHHmmss), or when HPM received the result if the analyzer sent none.
+    private static DateTime CompletedAt(LabGatewayIncomingResult row) =>
+        DateTime.TryParseExact(row.CompletedAtRaw.Trim(), ["yyyyMMddHHmmss", "yyyyMMddHHmm"], System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out var at) ? at : row.ReceivedAt;
 }

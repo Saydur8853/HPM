@@ -57,6 +57,41 @@ public sealed class PatientDocumentServiceTests
     }
 
     [Fact]
+    public async Task Patient_list_pages_newest_first_and_filters_by_id_name_or_phone()
+    {
+        var factory = new Factory();
+        await using (var db = factory.CreateDbContext())
+        {
+            for (var i = 1; i <= 25; i++)
+            {
+                var p = Patient(i, $"Patient {i}"); p.TransDate = new DateTime(2026, 1, 1).AddDays(i);
+                if (i == 7) p.Contact = "01999888777";
+                if (i == 3) p.Sex = "Male";
+                db.Registrations.Add(p);
+            }
+            await db.SaveChangesAsync();
+        }
+        var service = new PatientDocumentService(factory);
+        var (first, total) = await service.PageAsync("", 1, 10);
+        Assert.Equal(25, total);
+        Assert.Equal(new[] { "P025", "P024" }, first.Take(2).Select(x => x.PatientID));
+        Assert.All(first, x => Assert.Null(x.PhotoData));
+        var (last, _) = await service.PageAsync(null, 3, 10);
+        Assert.Equal(5, last.Count); Assert.Equal("P001", last[^1].PatientID);
+        var (beyond, _) = await service.PageAsync("", 9, 10);
+        Assert.Equal(last.Select(x => x.ID), beyond.Select(x => x.ID));
+        var (byPhone, phoneTotal) = await service.PageAsync("+8801999888777", 1, 10);
+        Assert.Equal(1, phoneTotal); Assert.Equal("P007", Assert.Single(byPhone).PatientID);
+        var (byName, nameTotal) = await service.PageAsync("Patient 1", 1, 10);
+        Assert.Equal(11, nameTotal); Assert.Equal(10, byName.Count);
+        var (inRange, rangeTotal) = await service.PageAsync("", 1, 10, new DateTime(2026, 1, 5), new DateTime(2026, 1, 7));
+        Assert.Equal(3, rangeTotal); Assert.Equal(new[] { "P006", "P005", "P004" }, inRange.Select(x => x.PatientID));
+        var (males, maleTotal) = await service.PageAsync("", 1, 10, sex: "Male");
+        Assert.Equal(1, maleTotal); Assert.Equal("P003", Assert.Single(males).PatientID);
+        Assert.Equal(0, (await service.PageAsync("", 1, 10, new DateTime(2026, 1, 5), new DateTime(2026, 1, 7), "Male")).Total);
+    }
+
+    [Fact]
     public async Task Documents_use_patient_ids_and_do_not_mix_shared_names_or_phone_numbers()
     {
         var factory = new Factory();
@@ -215,14 +250,15 @@ public sealed class PatientDocumentServiceTests
         services.AddSingleton<HospitalSetupService>(); services.AddSingleton<HospitalMasterCacheService>(); services.AddSingleton<I18nService>();
         services.AddSingleton<IBarcodeQrService, BarcodeQrService>(); services.AddSingleton<PatientDocumentService>();
         services.AddSingleton<AuthenticationStateProvider, StaffAuth>(); services.AddSingleton<IJSRuntime, NoJs>();
-        services.AddSingleton<IComponentActivator, ModalActivator>();
+        services.AddSingleton<IComponentActivator, ModalActivator>(); services.AddSingleton<HospitalLicenseService>();
+        services.AddSingleton<NavigationManager, TestNav>();
         await using var provider = services.BuildServiceProvider();
         await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
             var beforeOpen = factory.ContextCreations;
             var view = await renderer.RenderComponentAsync<PatientDocumentsModal>(ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(PatientDocumentsModal.InitialPatientId)] = "P001" }));
-            Assert.Equal(beforeOpen, factory.ContextCreations);
+            Assert.Equal(beforeOpen + 2, factory.ContextCreations); // the patient list, then the document counts of its rows
             var component = provider.GetRequiredService<IComponentActivator>() as ModalActivator;
             var modal = component!.Modal!;
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -236,31 +272,32 @@ public sealed class PatientDocumentServiceTests
                 File.WriteAllText(Path.Combine(folder, name + ".html"), "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"stylesheet\" href=\"http://localhost:5180/app.css\"><link rel=\"stylesheet\" href=\"http://localhost:5180/HPM.Web.styles.css\"></head><body>" + html + "</body></html>");
                 return html;
             }
-            var empty = Save("empty");
-            Assert.Contains("Patient info", empty); Assert.Contains("Patient bills", empty);
-            Assert.Contains("Sample collection IDs", empty); Assert.Contains("Diagnostic reports", empty);
-            Assert.DoesNotContain("pd-patient-info", empty);
+            var list = Save("list");
+            Assert.Contains("class=\"pd-list\"", list); Assert.Contains("Document Preview Patient", list);
+            Assert.DoesNotContain("Sample collection IDs", list); Assert.DoesNotContain("pd-patient-info", list);
+            Assert.Matches("Bills <b[^>]*>2</b>", list); Assert.Matches("Samples <b[^>]*>1</b>", list); Assert.Matches("Reports <b[^>]*>1</b>", list);
+            Assert.DoesNotContain("pd-chip-rx", list);
             var queryField = typeof(PatientDocumentsModal).GetField("query", flags)!;
             queryField.SetValue(modal, "no-match");
             var previousSearch = InvokeAsync("OnQueryChangedAsync");
             queryField.SetValue(modal, "Preview");
             var currentSearch = InvokeAsync("OnQueryChangedAsync");
             await Task.WhenAll(previousSearch, currentSearch);
-            Assert.Equal(beforeOpen + 1, factory.ContextCreations);
-            var suggestions = Save("suggestions");
-            Assert.Contains("pd-patient-suggestions", suggestions); Assert.Contains("Document Preview Patient", suggestions);
-            Assert.DoesNotContain("pd-patient-info", suggestions);
-            queryField.SetValue(modal, "P");
-            await InvokeAsync("OnQueryChangedAsync");
-            Assert.DoesNotContain("pd-patient-suggestions\" class", view.ToHtmlString());
-            Assert.Equal(beforeOpen + 1, factory.ContextCreations);
-            queryField.SetValue(modal, "P001");
+            Assert.Equal(beforeOpen + 3, factory.ContextCreations); // counts already known for this row are reused
+            Assert.Contains("Document Preview Patient", Save("filtered"));
+            queryField.SetValue(modal, "no-match");
             await InvokeAsync("SearchAsync");
-            var matches = (List<Registration>)typeof(PatientDocumentsModal).GetField("matches", flags)!.GetValue(modal)!;
+            Assert.Contains("No matching patient found.", view.ToHtmlString());
+            queryField.SetValue(modal, "");
+            await InvokeAsync("SearchAsync");
+            var patients = (List<Registration>)typeof(PatientDocumentsModal).GetField("patients", flags)!.GetValue(modal)!;
             var beforeSelect = factory.ContextCreations;
-            await InvokeAsync("SelectPatientAsync", Assert.Single(matches));
-            Assert.Equal(beforeSelect + 1, factory.ContextCreations);
+            await InvokeAsync("SelectPatientAsync", Assert.Single(patients));
+            Assert.Equal(beforeSelect, factory.ContextCreations); // counts come from the list row
             var selected = Save("selected"); Assert.DoesNotContain("pd-patient-info", selected);
+            Assert.Contains("Patient info", selected); Assert.Contains("Patient bills", selected);
+            Assert.Contains("Sample collection IDs", selected); Assert.Contains("Diagnostic reports", selected);
+            Assert.DoesNotContain("class=\"pd-list\"", selected);
             Assert.Null(typeof(PatientDocumentsModal).GetField("bundle", flags)!.GetValue(modal));
             var initialCounts = (Dictionary<string, int>)typeof(PatientDocumentsModal).GetField("documentCounts", flags)!.GetValue(modal)!;
             Assert.Equal(1, initialCounts["info"]); Assert.Equal(2, initialCounts["bills"]);
@@ -305,6 +342,10 @@ public sealed class PatientDocumentServiceTests
     {
         public override Task<AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(new AuthenticationState(
             new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "Preview staff"), new Claim(ClaimTypes.Role, RoleNames.Reception)], "Test"))));
+    }
+    private sealed class TestNav : NavigationManager
+    {
+        public TestNav() => Initialize("http://localhost/", "http://localhost/patients");
     }
     private sealed class NoJs : IJSRuntime
     {

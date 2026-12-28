@@ -12,7 +12,8 @@ public sealed class LabPrintPreferencesTests
         try
         {
             var preferences = new LabPrintPreferences(path);
-            Assert.Equal(6m, await preferences.LoadAsync());
+            // Nothing saved yet: the pad defaults, 3.5 cm header and 3 cm footer.
+            Assert.Equal(new LabPrintPreferences.Settings(3.5m, 3m), await preferences.LoadGapsAsync());
             await preferences.SaveAsync(3.5m);
             Assert.Equal(3.5m, await new LabPrintPreferences(path).LoadAsync());
             await preferences.SaveFooterAsync(2.5m);
@@ -31,9 +32,9 @@ public sealed class LabPrintPreferencesTests
             Assert.Equal(new LabPrintPreferences.Settings(7m, 0m), await preferences.LoadGapsAsync());
             await preferences.SaveFooterAsync(5m);
             Assert.Equal(new LabPrintPreferences.Settings(7m, 5m), await new LabPrintPreferences(path).LoadGapsAsync());
-            // Existing header-only records remain readable without losing the saved header.
+            // Existing header-only records remain readable without losing the saved header; the footer takes its default.
             await File.WriteAllTextAsync(path, "{\"HeaderGapCm\":4.5}");
-            Assert.Equal(new LabPrintPreferences.Settings(4.5m, 0m), await preferences.LoadGapsAsync());
+            Assert.Equal(new LabPrintPreferences.Settings(4.5m, 3m), await preferences.LoadGapsAsync());
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }

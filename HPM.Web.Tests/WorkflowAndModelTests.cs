@@ -38,6 +38,24 @@ public sealed class WorkflowAndModelTests
     }
 
     [Fact]
+    public void Materials_take_no_bill_discount()
+    {
+        var cbc = new Service { ID = 1, Name = "CBC", DiagnosticType = DiagnosticTestRouting.Pathology };
+        var needle = new Service { ID = 2, Name = "Needle", DiagnosticType = DiagnosticTestRouting.Material };
+        var tube = new Service { ID = 3, Name = "Tube Purple (EDTA)", DiagnosticType = DiagnosticTestRouting.Material };
+        Assert.False(DiagnosticTestRouting.IsDiscountExcluded(cbc));
+        Assert.True(DiagnosticTestRouting.IsDiscountExcluded(needle));
+
+        // CBC 400 with an auto needle 20 and tube 20: 50% off the bill is 200, so the patient pays 240.
+        var lines = new[] { (cbc, 400m), (needle, 20m), (tube, 20m) }
+            .Select(x => new DiagnosticBillDiscount.Line(x.Item2, DiagnosticTestRouting.IsDiscountExcluded(x.Item1), null)).ToList();
+        var r = DiagnosticBillDiscount.Calculate(lines, billPercent: 50m, billFixed: 0m);
+        Assert.Equal(200m, r.TotalDiscount);
+        Assert.Equal(new[] { 200m, 0m, 0m }, r.LineDiscounts);
+        Assert.Equal(240m, 440m - r.TotalDiscount);
+    }
+
+    [Fact]
     public void Bill_discount_skips_tests_with_own_discount_or_not_applicable()
     {
         // ABG 1200 with its own 10%, CBC 400 and 600 take the bill's 5%, a Not Applicable test 1000 takes nothing.

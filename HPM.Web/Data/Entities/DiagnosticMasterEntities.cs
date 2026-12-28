@@ -14,6 +14,34 @@ public sealed class PathologyGroupHead
     public string Name { get; set; } = string.Empty;
 }
 
+[Table("Lab_Technologist")]
+public sealed class LabTechnologist
+{
+    [Key]
+    public int ID { get; set; }
+
+    [Required]
+    [MaxLength(100)]
+    public string Name { get; set; } = string.Empty;
+
+    [MaxLength(100)]
+    public string? Designation { get; set; }
+
+    [MaxLength(100)]
+    public string? Department { get; set; }
+
+    [MaxLength(200)]
+    public string? Others { get; set; }
+
+    public byte[]? Signature { get; set; }
+
+    /// <summary>The user account this technologist signs in with: their name is picked for them on the results page.</summary>
+    [Column("User_ID")]
+    public int? UserId { get; set; }
+
+    public bool Is_Active { get; set; } = true;
+}
+
 [Table("Lab_Consultent")]
 public sealed class LabConsultant
 {

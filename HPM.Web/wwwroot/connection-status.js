@@ -12,10 +12,18 @@
     let attempts = 0;
     let retryTimer;
     let hideTimer;
+    let reloadWhenVisible = false;
     const maxAttempts = 8;
+    // After the quick attempts, keep trying slowly: a redeploy takes the server away for a minute or two.
+    const slowRetryMs = 10000;
+    const reloadGuardKey = 'hpm.connection.autoReloadAt';
 
     function show(state, text, action) {
         clearTimeout(hideTimer);
+        if (isStaticPage()) {
+            status.hidden = true;
+            return;
+        }
         status.hidden = false;
         status.dataset.state = state;
         message.textContent = text;
@@ -23,7 +31,13 @@
         retry.textContent = action || 'Retry';
     }
 
+    // Static pages (sign-in) are plain HTML forms that post to the server; they never need the live connection.
+    function isStaticPage() {
+        return content.hasAttribute('data-hpm-static-page');
+    }
+
     function lockActions(locked) {
+        if (isStaticPage()) locked = false;
         disconnected = locked;
         document.body.toggleAttribute('data-hpm-disconnected', locked);
         content.setAttribute('aria-busy', String(locked));
@@ -34,7 +48,7 @@
 
     // Capture native form submits too (including Enter), not just Blazor clicks.
     function guardAction(event) {
-        if (!disconnected || !content.contains(event.target)) return;
+        if (!disconnected || isStaticPage() || !content.contains(event.target)) return;
         if (event.type === 'submit' || event.target.closest('button, a, input[type="submit"], input[type="button"], [role="button"]')) {
             event.preventDefault();
             event.stopImmediatePropagation();
@@ -61,6 +75,28 @@
         show('failed', navigator.onLine ? 'Unable to connect' : 'No internet connection', 'Retry');
     }
 
+    // The server no longer has this page's session (restarted for an update, or the tab was away too long).
+    // Reload the page by itself: the sign-in is kept and the same page opens again. A second loss within
+    // 30 seconds of an automatic reload waits for the user instead, so a broken server never loops.
+    function sessionEnded() {
+        rejected = true;
+        let last = 0;
+        try { last = Number(sessionStorage.getItem(reloadGuardKey) || 0); } catch { }
+        if (Date.now() - last < 30000) {
+            show('failed', 'Session ended. Refresh to reconnect.', 'Refresh');
+            return;
+        }
+        if (document.visibilityState !== 'visible') {
+            reloadWhenVisible = true;
+            show('failed', 'Session ended. Refresh to reconnect.', 'Refresh');
+            return;
+        }
+        reloadWhenVisible = false;
+        show('connecting', 'Session ended. Reloading…');
+        try { sessionStorage.setItem(reloadGuardKey, String(Date.now())); } catch { }
+        setTimeout(() => window.location.reload(), 1500);
+    }
+
     async function reconnect() {
         if (!disconnected || inFlight || rejected || !started) return;
         clearTimeout(retryTimer);
@@ -76,9 +112,7 @@
             if (restored) {
                 connected();
             } else if (disconnected) {
-                // The server no longer has this circuit. Refresh only on user action.
-                rejected = true;
-                show('failed', 'Session ended. Refresh to reconnect.', 'Refresh');
+                sessionEnded();
             }
         } catch {
             if (disconnected) {
@@ -86,6 +120,7 @@
                     retryTimer = setTimeout(reconnect, Math.min(1000 * attempts, 5000));
                 } else {
                     failed();
+                    if (document.visibilityState === 'visible') retryTimer = setTimeout(reconnect, slowRetryMs);
                 }
             }
         } finally {
@@ -94,7 +129,11 @@
     }
 
     function resume() {
-        if (document.visibilityState !== 'visible' || !disconnected || rejected) return;
+        if (document.visibilityState !== 'visible' || !disconnected) return;
+        if (rejected) {
+            if (reloadWhenVisible) sessionEnded();
+            return;
+        }
         attempts = 0;
         void reconnect();
     }

@@ -137,7 +137,7 @@ public sealed class LabGatewaySqlTests
                 var billIds = tubeBills.Values.ToArray();
                 Assert.Equal(tubeBill, await db.EmergencyMemos.Where(x => EF.Constant(billIds).Contains(x.ID)).Select(x => x.ID).SingleAsync());
             }
-            Assert.Empty((await service.FillReportDraftAsync(tubeBill, test.ID, 7, confirmMissingStatus: true)).Runs);
+            Assert.Empty((await service.FillReportDraftAsync(tubeBill, test.ID, 7)).Runs);
             await using (var db = factory.CreateDbContext())
             {
                 var numeric = await db.LabTestResults.Include(x => x.MachineSourceResult).SingleAsync(x => x.MemoID == tubeBill);

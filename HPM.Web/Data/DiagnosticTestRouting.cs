@@ -39,7 +39,13 @@ public static class DiagnosticTestRouting
     public static bool IsPathology(Service service, ServiceCategory? category = null) => Resolve(service, category) == Pathology;
     public static bool IsImaging(Service service, ServiceCategory? category = null) => Resolve(service, category) == Imaging;
     public static bool IsProcedure(Service service, ServiceCategory? category = null) => Resolve(service, category) == Procedure;
-    public static bool RequiresSampleCollection(Service service, ServiceCategory? category = null) => IsPathology(service, category);
+    public static bool RequiresSampleCollection(Service service, ServiceCategory? category = null) => IsPathology(service, category) && !TakesNoSample(service);
+
+    /// <summary>Specimen_Type of a lab test that takes no sample (the Mantoux skin test): no tube, no collection, results are entered directly.</summary>
+    public const string NoSample = "No sample";
+
+    public static bool TakesNoSample(Service? service) =>
+        string.Equals(service?.SpecimenType?.Trim(), NoSample, StringComparison.OrdinalIgnoreCase);
 
     public static bool IsDiagnosticCategory(ServiceCategory category) =>
         !string.IsNullOrWhiteSpace(category.DiagnosticType) ||
@@ -60,8 +66,43 @@ public static class DiagnosticTestRouting
     /// <summary>Discount_Type value that excludes a test from every bill-level discount.</summary>
     public const string DiscountNotApplicable = "NotApplicable";
 
+    /// <summary>No discount on this item: a test set to "Not Applicable", or a material (needle, tube, pot), which is billed at cost.</summary>
+    /// <summary>A bill made at or after this time counts from the next day for tests with a delivery time.</summary>
+    public static readonly TimeSpan DeliveryCutOff = new(14, 0, 0);
+
+    /// <summary>
+    /// When a test's report is due for a bill made at <paramref name="billedAt"/>: the bill's date plus the test's
+    /// delivery days, at its delivery time (4 days, 17:00, billed 20 Dec 10:30 → 24 Dec 17:00). A bill made at or after
+    /// the 2:00 PM cut-off counts from the next day (time only, billed 16:30 → next day 17:00), so the lab always has
+    /// the afternoon to run the test. With days but no time, the same clock time as the bill. A test with neither
+    /// falls back to its old hours. Null: the test sets no delivery time.
+    /// </summary>
+    public static DateTime? PlannedDelivery(Service? service, DateTime billedAt)
+    {
+        if (service is null) return null;
+        var days = service.DeliveryDays is > 0 ? service.DeliveryDays.Value : 0;
+        if (service.DeliveryTime is TimeSpan time)
+        {
+            var from = billedAt.TimeOfDay >= DeliveryCutOff ? billedAt.Date.AddDays(1) : billedAt.Date;
+            var due = from.AddDays(days).Add(time);
+            return due < billedAt ? due.AddDays(1) : due;
+        }
+        if (days > 0) return billedAt.AddDays(days);
+        return service.DeliveryHours is > 0 ? billedAt.AddHours(service.DeliveryHours.Value) : null;
+    }
+
+    /// <summary>Short delivery label for the test list: "4d · 5:00 PM", "4d", "5:00 PM", "96h", or "Std".</summary>
+    public static string DeliveryLabel(Service service)
+    {
+        var days = service.DeliveryDays is > 0 ? $"{service.DeliveryDays}d" : (service.DeliveryTime.HasValue ? "0d" : "");
+        var time = service.DeliveryTime is TimeSpan t ? DateTime.Today.Add(t).ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture) : "";
+        if (days.Length > 0 || time.Length > 0) return string.Join(" · ", new[] { days, time }.Where(x => x.Length > 0));
+        return service.DeliveryHours is > 0 ? $"{service.DeliveryHours}h" : "Std";
+    }
+
     public static bool IsDiscountExcluded(Service? service) =>
-        service is not null && string.Equals(service.DiscountType, DiscountNotApplicable, StringComparison.OrdinalIgnoreCase);
+        service is not null && (string.Equals(service.DiscountType, DiscountNotApplicable, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(service.DiagnosticType, Material, StringComparison.OrdinalIgnoreCase));
 
     public sealed record TestDiscountInfo(decimal OriginalRate, decimal DiscountAmount, decimal EffectiveRate, bool IsActive, bool IsExpired, bool IsScheduled);
 

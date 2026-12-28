@@ -30,7 +30,7 @@ public sealed class LabGatewayTests
 
         var service = new LabGatewayService(factory);
         var outcome = await service.AddBc760CbcMappingsAsync(GatewayId, 32);
-        Assert.Equal(1, outcome.Added);
+        Assert.Equal(2, outcome.Added);
         Assert.Equal(1, outcome.AlreadyMapped);
         Assert.Contains("Haematocrit/PCV", outcome.NeedsReview);
         Assert.Contains("MCV", outcome.NeedsReview);
@@ -38,13 +38,111 @@ public sealed class LabGatewayTests
 
         await using var verify = factory.CreateDbContext();
         var mappings = await verify.LabGatewayMappings.ToListAsync();
-        Assert.Equal(2, mappings.Count);
+        Assert.Equal(3, mappings.Count);
         Assert.Contains(mappings, x => x.TestCode == "HGB" && x.ParameterID == 7);
+        var nrbc = Assert.Single(mappings, x => x.TestCode == "26461-4");
+        Assert.Equal("/100WBC", nrbc.ExpectedUnit);
+        Assert.Equal("%", nrbc.ReportUnit);
         var wbc = Assert.Single(mappings, x => x.TestCode == "6690-2");
         Assert.Equal("10^3/uL", wbc.ExpectedUnit);
         Assert.Equal("10^9/L", wbc.ReportUnit);
         Assert.Equal(1m, wbc.ValueFactor);
         Assert.Empty(verify.LabTestResults);
+    }
+
+    [Theory]
+    [InlineData("CBC", true)]
+    [InlineData("CBC, ESR", true)]
+    [InlineData("CBC, ESR with Blood Film (A)", true)]
+    [InlineData("Complete Blood Count (CBC) with ESR", true)]
+    [InlineData("Blood Film", false)]
+    [InlineData("ABCBCD", false)]
+    [InlineData(null, false)]
+    public void Every_cbc_family_report_can_use_the_bc760_preset(string? name, bool expected) =>
+        Assert.Equal(expected, LabGatewayService.IsBc760CbcReport(name));
+
+    [Fact]
+    public async Task Plain_cbc_gets_copied_parameters_and_shares_analyzer_codes_with_cbc_esr()
+    {
+        var factory = await SeedAsync(); // service 32 "CBC" with Haemoglobin (manually mapped to HGB) and bill 1250
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Services.Add(new() { ID = 33, Name = "CBC, ESR" });
+            db.LabTestParameters.AddRange(
+                new LabTestParameter { ServiceID = 33, ParameterName = "Haemoglobin", Unit = "g/dL", ReferenceRange = "13-17", SortOrder = 1 },
+                new LabTestParameter { ServiceID = 33, ParameterName = "ESR (Westergren Method)", Unit = "mm in 1st hour", SortOrder = 2, IsOptional = true },
+                new LabTestParameter { ServiceID = 33, ParameterName = "Differential Leucocyte Count", SortOrder = 3, IsHeading = true },
+                new LabTestParameter { ServiceID = 33, ParameterName = "Total Leucocyte Count", Unit = "10^9/L", ReferenceRange = "4 - 10", SortOrder = 4 });
+            await db.SaveChangesAsync();
+        }
+        var service = new LabGatewayService(factory);
+        Assert.Equal(2, (await service.AddBc760CbcMappingsAsync(GatewayId, 33)).Added); // Haemoglobin + TLC on CBC, ESR
+
+        var copy = await service.CopyCbcParametersAsync(33, 32);
+        Assert.Equal(2, copy.Added); // heading + TLC
+        Assert.Equal(1, copy.AlreadyPresent); // Haemoglobin kept as it was
+        Assert.Equal(1, copy.SkippedEsr); // plain CBC has no ESR
+        Assert.Equal(0, (await service.CopyCbcParametersAsync(33, 32)).Added);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.CopyCbcParametersAsync(32, 32));
+
+        // The same analyzer code may now serve both reports; the existing manual HGB mapping is kept.
+        var outcome = await service.AddBc760CbcMappingsAsync(GatewayId, 32);
+        Assert.Equal(1, outcome.Added); Assert.Equal(1, outcome.AlreadyMapped);
+        await using (var db = factory.CreateDbContext())
+        {
+            Assert.Equal(new[] { 32, 33 }, await db.LabGatewayMappings.Where(x => x.TestCode == "6690-2").OrderBy(x => x.ServiceID).Select(x => x.ServiceID).ToArrayAsync());
+            var copied = await db.LabTestParameters.Where(x => x.ServiceID == 32).OrderBy(x => x.SortOrder).ToListAsync();
+            Assert.Equal(["Haemoglobin", "Differential Leucocyte Count", "Total Leucocyte Count"], copied.Select(x => x.ParameterName));
+            Assert.True(copied[1].IsHeading); Assert.Equal("4 - 10", copied[2].ReferenceRange);
+            Assert.Equal("11-16", copied[0].ReferenceRange);
+        }
+
+        // A WBC result for the plain CBC bill now lands on that bill's own report.
+        var payload = Payload(); payload.TestCode = "6690-2"; payload.Unit = "10^3/uL"; payload.Value = "7.5";
+        await service.ReceiveAsync(GatewayId, payload);
+        long id;
+        await using (var db = factory.CreateDbContext()) id = (await db.LabGatewayIncomingResults.SingleAsync()).ID;
+        Assert.Contains("Imported as unverified", await service.ImportAsync(id, 7));
+        await using var verify = factory.CreateDbContext();
+        var result = await verify.LabTestResults.SingleAsync();
+        Assert.Equal(32, result.ServiceID); Assert.Equal("Total Leucocyte Count", result.ParameterName); Assert.Equal("7.5", result.ResultValue);
+    }
+
+    [Fact]
+    public async Task Unused_gateway_is_deleted_with_its_mappings_and_other_gateways_are_kept()
+    {
+        var factory = await SeedAsync();
+        var unused = Guid.NewGuid();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.LabGatewayClients.Add(new() { ID = unused, Name = "Lab PC", TokenHash = new string('B', 64) });
+            db.LabGatewayMappings.Add(new() { GatewayID = unused, DeviceID = "BC760", TestCode = "HGB", ParameterID = 7, ServiceID = 32, ExpectedUnit = "g/dL" });
+            await db.SaveChangesAsync();
+        }
+
+        var outcome = await new LabGatewayService(factory).DeleteUnusedGatewayAsync(unused);
+
+        Assert.Equal(1, outcome.MappingsRemoved);
+        await using var verify = factory.CreateDbContext();
+        Assert.Equal(GatewayId, (await verify.LabGatewayClients.SingleAsync()).ID);
+        Assert.Equal(GatewayId, (await verify.LabGatewayMappings.SingleAsync()).GatewayID);
+    }
+
+    [Fact]
+    public async Task Gateway_that_sent_results_cannot_be_deleted()
+    {
+        var factory = await SeedAsync();
+        var service = new LabGatewayService(factory);
+        await service.ReceiveAsync(GatewayId, Payload());
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.DeleteUnusedGatewayAsync(GatewayId));
+
+        Assert.Contains("Disable it instead", error.Message);
+        await using var verify = factory.CreateDbContext();
+        Assert.Single(verify.LabGatewayClients);
+        Assert.Single(verify.LabGatewayIncomingResults);
+        Assert.False(LabGatewayService.CanDeleteGateway(DateTime.UtcNow, hasReceivedResults: false));
+        Assert.True(LabGatewayService.CanDeleteGateway(null, hasReceivedResults: false));
     }
 
     [Fact]

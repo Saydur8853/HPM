@@ -13,6 +13,8 @@ public static class RoleNames
     public const string Nurse = "Nurse";
     public const string Doctor = "Doctor";
     public const string LabTechnician = "Lab Technician";
+    /// <summary>Same access as Lab Technician everywhere (separate title for biochemists).</summary>
+    public const string Biochemist = "Biochemist";
     public const string PharmacyOperator = "Pharmacy Operator";
     public const string BloodBankOperator = "Blood Bank Operator";
     public const string Patient = "Patient";
@@ -21,6 +23,10 @@ public static class RoleNames
     public const string Accountant = "Accountant";
     public const string CanteenOperator = "Canteen Operator";
     public const string HROfficer = "HR Officer";
+    /// <summary>Takes samples: only the Sample Collection page (tubes, labels, collected).</summary>
+    public const string SampleCollector = "Sample Collector";
+    /// <summary>Campaigner (advertising): only the Discount Cards page (makes and hands out cards).</summary>
+    public const string Campaigner = "Campaigner";
 
     public static readonly string[] All =
     [
@@ -35,6 +41,7 @@ public static class RoleNames
         Nurse,
         Doctor,
         LabTechnician,
+        Biochemist,
         PharmacyOperator,
         BloodBankOperator,
         Patient,
@@ -42,6 +49,8 @@ public static class RoleNames
         StoreKeeper,
         Accountant,
         CanteenOperator,
-        HROfficer
+        HROfficer,
+        SampleCollector,
+        Campaigner
     ];
 }

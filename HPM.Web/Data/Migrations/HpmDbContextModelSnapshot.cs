@@ -1327,6 +1327,10 @@ namespace HPM.Web.Data.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<decimal?>("BillDiscountPercent")
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("Bill_Discount_Percent");
+
                     b.Property<decimal>("Discount")
                         .HasColumnType("numeric(18,2)");
 
@@ -1370,6 +1374,11 @@ namespace HPM.Web.Data.Migrations
                         .HasMaxLength(1)
                         .HasColumnType("nvarchar(1)")
                         .HasColumnName("Patient_Type");
+
+                    b.Property<string>("ReferredByName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Referred_By_Name");
 
                     b.Property<string>("RegNo")
                         .HasMaxLength(50)
@@ -1795,6 +1804,32 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Central_Cash_Collection", (string)null);
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.DoctorCategory", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit")
+                        .HasColumnName("Is_Active");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int")
+                        .HasColumnName("Sort_Order");
+
+                    b.HasKey("ID");
+
+                    b.ToTable("Doctor_Category");
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.Department", b =>
                 {
                     b.Property<int>("ID")
@@ -2154,8 +2189,8 @@ namespace HPM.Web.Data.Migrations
 
                     b.Property<string>("Attachment")
                         .ValueGeneratedOnAdd()
-                        .HasMaxLength(10)
-                        .HasColumnType("nvarchar(10)")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)")
                         .HasDefaultValue("Temporary");
 
                     b.Property<decimal?>("Balance")
@@ -3945,6 +3980,46 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Lab_Consultent");
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.LabTechnologist", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<string>("Department")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Designation")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<bool>("Is_Active")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Others")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<byte[]>("Signature")
+                        .HasColumnType("varbinary(max)");
+
+                    b.Property<int?>("UserId")
+                        .HasColumnType("int")
+                        .HasColumnName("User_ID");
+
+                    b.HasKey("ID");
+
+                    b.ToTable("Lab_Technologist");
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.LabSampleCollection", b =>
                 {
                     b.Property<long>("ID")
@@ -3968,6 +4043,22 @@ namespace HPM.Web.Data.Migrations
                     b.Property<int?>("CompletedBy")
                         .HasColumnType("int")
                         .HasColumnName("Completed_By");
+
+                    b.Property<bool>("HandSignCheck")
+                        .HasColumnType("bit")
+                        .HasColumnName("Hand_Sign_Check");
+
+                    b.Property<bool>("HandSignFinal")
+                        .HasColumnType("bit")
+                        .HasColumnName("Hand_Sign_Final");
+
+                    b.Property<int?>("CheckByProxyUserId")
+                        .HasColumnType("int")
+                        .HasColumnName("Check_By_Proxy_User_ID");
+
+                    b.Property<int?>("FinalizeByProxyUserId")
+                        .HasColumnType("int")
+                        .HasColumnName("Finalize_By_Proxy_User_ID");
 
                     b.Property<long>("MemoID")
                         .HasColumnType("bigint")
@@ -4767,6 +4858,21 @@ namespace HPM.Web.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.NumberCounter", b =>
+                {
+                    b.Property<string>("Name")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<long>("LastValue")
+                        .HasColumnType("bigint")
+                        .HasColumnName("Last_Value");
+
+                    b.HasKey("Name");
+
+                    b.ToTable("Number_Counter", (string)null);
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.OPDTicket", b =>
                 {
                     b.Property<long>("ID")
@@ -4802,6 +4908,16 @@ namespace HPM.Web.Data.Migrations
 
                     b.Property<int>("OPD")
                         .HasColumnType("int");
+
+                    b.Property<string>("PaymentMethod")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)")
+                        .HasColumnName("Payment_Method");
+
+                    b.Property<string>("PaymentRef")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Payment_Ref");
 
                     b.Property<bool>("Posted")
                         .HasColumnType("bit");
@@ -6237,6 +6353,20 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("datetime")
                         .HasColumnName("Date_Of_Birth");
 
+                    b.Property<string>("DeleteReason")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)")
+                        .HasColumnName("Delete_Reason");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("datetime")
+                        .HasColumnName("Deleted_At");
+
+                    b.Property<string>("DeletedBy")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Deleted_By");
+
                     b.Property<string>("Email")
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
@@ -6249,6 +6379,10 @@ namespace HPM.Web.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)")
                         .HasColumnName("Father_Name");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit")
+                        .HasColumnName("Is_Deleted");
 
                     b.Property<string>("MotherName")
                         .HasMaxLength(100)
@@ -6384,13 +6518,44 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("Buy_Rate");
 
+                    b.Property<int?>("AutoMaterialID")
+                        .HasColumnType("int")
+                        .HasColumnName("Auto_Material_ID");
+
+                    b.Property<bool>("OwnAutoMaterial")
+                        .HasColumnType("bit")
+                        .HasColumnName("Own_Auto_Material");
+
+                    b.Property<string>("TubeGroup")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)")
+                        .HasColumnName("Tube_Group");
+
+                    b.Property<string>("LabelName")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)")
+                        .HasColumnName("Label_Name");
+
+                    b.Property<string>("SpecimenType")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Specimen_Type");
+
                     b.Property<int?>("CategoryID")
                         .HasColumnType("int")
                         .HasColumnName("Category_ID");
 
+                    b.Property<int?>("DeliveryDays")
+                        .HasColumnType("int")
+                        .HasColumnName("Delivery_Days");
+
                     b.Property<int?>("DeliveryHours")
                         .HasColumnType("int")
                         .HasColumnName("Delivery_Hours");
+
+                    b.Property<TimeSpan?>("DeliveryTime")
+                        .HasColumnType("time(0)")
+                        .HasColumnName("Delivery_Time");
 
                     b.Property<string>("DiagnosticType")
                         .HasMaxLength(20)
@@ -6422,6 +6587,10 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("int")
                         .HasColumnName("Investigation_Module_ID");
 
+                    b.Property<bool>("IsAutoNeedle")
+                        .HasColumnType("bit")
+                        .HasColumnName("Is_Auto_Needle");
+
                     b.Property<bool?>("IsVATApp")
                         .HasColumnType("bit")
                         .HasColumnName("Is_VAT_App");
@@ -6429,6 +6598,10 @@ namespace HPM.Web.Data.Migrations
                     b.Property<string>("Name")
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
+
+                    b.Property<bool>("NeedsBlood")
+                        .HasColumnType("bit")
+                        .HasColumnName("Needs_Blood");
 
                     b.Property<int?>("ReOrderLevel")
                         .HasColumnType("int")
@@ -6457,28 +6630,36 @@ namespace HPM.Web.Data.Migrations
                         {
                             ID = 1,
                             CategoryID = 6,
+                            IsAutoNeedle = false,
                             Name = "Emergency consultation",
+                            NeedsBlood = false,
                             SaleRate = 500m
                         },
                         new
                         {
                             ID = 2,
                             CategoryID = 6,
+                            IsAutoNeedle = false,
                             Name = "Nebulization",
+                            NeedsBlood = false,
                             SaleRate = 300m
                         },
                         new
                         {
                             ID = 3,
                             CategoryID = 1,
+                            IsAutoNeedle = false,
                             Name = "Surgeon charge",
+                            NeedsBlood = false,
                             SaleRate = 10000m
                         },
                         new
                         {
                             ID = 4,
                             CategoryID = 1,
+                            IsAutoNeedle = false,
                             Name = "Anaesthesia charge",
+                            NeedsBlood = false,
                             SaleRate = 2000m
                         });
                 });
@@ -6997,6 +7178,10 @@ namespace HPM.Web.Data.Migrations
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
+
+                    b.Property<int?>("LabConsultantID")
+                        .HasColumnType("int")
+                        .HasColumnName("Lab_Consultant_ID");
 
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("bit");
@@ -8186,6 +8371,391 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Lab_Gateway_Client", (string)null);
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCampaign", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("Created_At");
+
+                    b.Property<int>("CreatedBy")
+                        .HasColumnType("int")
+                        .HasColumnName("Created_By");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.Property<int?>("UseLimit")
+                        .HasColumnType("int")
+                        .HasColumnName("Use_Limit");
+
+                    b.Property<DateTime>("ValidFrom")
+                        .HasColumnType("date")
+                        .HasColumnName("Valid_From");
+
+                    b.Property<DateTime>("ValidTo")
+                        .HasColumnType("date")
+                        .HasColumnName("Valid_To");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("Name");
+
+                    b.ToTable("Discount_Campaign", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCampaignRate", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<int>("CampaignID")
+                        .HasColumnType("int")
+                        .HasColumnName("Campaign_ID");
+
+                    b.Property<string>("CategoryIDs")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)")
+                        .HasColumnName("Category_IDs");
+
+                    b.Property<string>("DiscountType")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)")
+                        .HasColumnName("Discount_Type");
+
+                    b.Property<decimal>("DiscountValue")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("Discount_Value");
+
+                    b.Property<string>("Label")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int")
+                        .HasColumnName("Sort_Order");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("CampaignID");
+
+                    b.ToTable("Discount_Campaign_Rate", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCard", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<int?>("CampaignID")
+                        .HasColumnType("int")
+                        .HasColumnName("Campaign_ID");
+
+                    b.Property<string>("CampaignName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)")
+                        .HasColumnName("Campaign_Name");
+
+                    b.Property<string>("CardNo")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("nvarchar(12)")
+                        .HasColumnName("Card_No");
+
+                    b.Property<int?>("CopiedFromID")
+                        .HasColumnType("int")
+                        .HasColumnName("Copied_From_ID");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("Created_At");
+
+                    b.Property<int>("CreatedBy")
+                        .HasColumnType("int")
+                        .HasColumnName("Created_By");
+
+                    b.Property<string>("HolderName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Holder_Name");
+
+                    b.Property<string>("HolderPhone")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasColumnName("Holder_Phone");
+
+                    b.Property<string>("HolderSex")
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)")
+                        .HasColumnName("Holder_Sex");
+
+                    b.Property<DateTime?>("LinkedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("Linked_At");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true)
+                        .HasColumnName("Is_Active");
+
+                    b.Property<int?>("LinkedBy")
+                        .HasColumnType("int")
+                        .HasColumnName("Linked_By");
+
+                    b.Property<string>("PatientID")
+                        .HasMaxLength(11)
+                        .HasColumnType("nvarchar(11)")
+                        .HasColumnName("Patient_ID");
+
+                    b.Property<int?>("UseLimit")
+                        .HasColumnType("int")
+                        .HasColumnName("Use_Limit");
+
+                    b.Property<DateTime>("ValidFrom")
+                        .HasColumnType("date")
+                        .HasColumnName("Valid_From");
+
+                    b.Property<DateTime>("ValidTo")
+                        .HasColumnType("date")
+                        .HasColumnName("Valid_To");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("CampaignID");
+
+                    b.HasIndex("CardNo")
+                        .IsUnique();
+
+                    b.HasIndex("PatientID");
+
+                    b.ToTable("Discount_Card", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.ReportDelivery", b =>
+                {
+                    b.Property<long>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("ID"));
+
+                    b.Property<DateTime?>("AtCounterAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("At_Counter_At");
+
+                    b.Property<int?>("AtCounterBy")
+                        .HasColumnType("int")
+                        .HasColumnName("At_Counter_By");
+
+                    b.Property<DateTime?>("DeliveredAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("Delivered_At");
+
+                    b.Property<int?>("DeliveredBy")
+                        .HasColumnType("int")
+                        .HasColumnName("Delivered_By");
+
+                    b.Property<long>("MemoID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("Memo_ID");
+
+                    b.Property<DateTime?>("SentAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("Sent_At");
+
+                    b.Property<int?>("SentBy")
+                        .HasColumnType("int")
+                        .HasColumnName("Sent_By");
+
+                    b.Property<int>("ServiceID")
+                        .HasColumnType("int")
+                        .HasColumnName("Service_ID");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("AtCounterAt");
+
+                    b.HasIndex("SentAt");
+
+                    b.HasIndex("DeliveredAt");
+
+                    b.HasIndex("MemoID", "ServiceID")
+                        .IsUnique();
+
+                    b.ToTable("Report_Delivery", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardRate", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<int>("CardID")
+                        .HasColumnType("int")
+                        .HasColumnName("Card_ID");
+
+                    b.Property<string>("CategoryIDs")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)")
+                        .HasColumnName("Category_IDs");
+
+                    b.Property<string>("DiscountType")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)")
+                        .HasColumnName("Discount_Type");
+
+                    b.Property<decimal>("DiscountValue")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("Discount_Value");
+
+                    b.Property<string>("Label")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int")
+                        .HasColumnName("Sort_Order");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("CardID");
+
+                    b.ToTable("Discount_Card_Rate", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardHolder", b =>
+                {
+                    b.Property<long>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("ID"));
+
+                    b.Property<int>("CardID")
+                        .HasColumnType("int")
+                        .HasColumnName("Card_ID");
+
+                    b.Property<DateTime>("LinkedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("Linked_At");
+
+                    b.Property<int>("LinkedBy")
+                        .HasColumnType("int")
+                        .HasColumnName("Linked_By");
+
+                    b.Property<string>("PatientID")
+                        .IsRequired()
+                        .HasMaxLength(11)
+                        .HasColumnType("nvarchar(11)")
+                        .HasColumnName("Patient_ID");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("PatientID");
+
+                    b.HasIndex("CardID", "PatientID")
+                        .IsUnique();
+
+                    b.ToTable("Discount_Card_Holder", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardUse", b =>
+                {
+                    b.Property<long>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("ID"));
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<int>("CardID")
+                        .HasColumnType("int")
+                        .HasColumnName("Card_ID");
+
+                    b.Property<string>("PatientID")
+                        .HasMaxLength(11)
+                        .HasColumnType("nvarchar(11)")
+                        .HasColumnName("Patient_ID");
+
+                    b.Property<int>("UserID")
+                        .HasColumnType("int")
+                        .HasColumnName("User_ID");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("CardID", "At");
+
+                    b.ToTable("Discount_Card_Use", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.LabGatewayHealth", b =>
+                {
+                    b.Property<Guid>("GatewayID")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("MachineName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Overall")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<string>("RemoteAddress")
+                        .HasMaxLength(45)
+                        .HasColumnType("nvarchar(45)");
+
+                    b.Property<string>("ReportJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("ReportedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.HasKey("GatewayID");
+
+                    b.ToTable("Lab_Gateway_Health", (string)null);
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.LabGatewayIncomingResult", b =>
                 {
                     b.Property<long>("ID")
@@ -8357,6 +8927,59 @@ namespace HPM.Web.Data.Migrations
                     b.Navigation("MachineSourceResult");
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCampaignRate", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.DiscountCampaign", null)
+                        .WithMany("Rates")
+                        .HasForeignKey("CampaignID")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCard", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.DiscountCampaign", null)
+                        .WithMany()
+                        .HasForeignKey("CampaignID")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardRate", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.DiscountCard", null)
+                        .WithMany("Rates")
+                        .HasForeignKey("CardID")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardHolder", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.DiscountCard", null)
+                        .WithMany()
+                        .HasForeignKey("CardID")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCardUse", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.DiscountCard", null)
+                        .WithMany()
+                        .HasForeignKey("CardID")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.LabGatewayHealth", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.LabGatewayClient", null)
+                        .WithOne()
+                        .HasForeignKey("HPM.Web.Data.Entities.LabGatewayHealth", "GatewayID")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.LabGatewayIncomingResult", b =>
                 {
                     b.HasOne("HPM.Web.Data.Entities.LabGatewayClient", null)
@@ -8495,6 +9118,63 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Lab_Specimen_Event", (string)null);
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.LabTestSample", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<string>("Label")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<int?>("MaterialID")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("NewDraw")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("ServiceID")
+                        .HasColumnType("int");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("ServiceID", "SortOrder");
+
+                    b.ToTable("Lab_Test_Sample", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.LabSpecimenType", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int")
+                        .HasColumnName("Sort_Order");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("Lab_Specimen_Type", (string)null);
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.LabSpecimenTest", b =>
                 {
                     b.Property<long>("ID")
@@ -8508,6 +9188,11 @@ namespace HPM.Web.Data.Migrations
 
                     b.Property<int>("Occurrence")
                         .HasColumnType("int");
+
+                    b.Property<int>("SampleNo")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(1);
 
                     b.Property<int>("ServiceID")
                         .HasColumnType("int");
@@ -8597,6 +9282,16 @@ namespace HPM.Web.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade);
 
                     b.Navigation("Room");
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCampaign", b =>
+                {
+                    b.Navigation("Rates");
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiscountCard", b =>
+                {
+                    b.Navigation("Rates");
                 });
 
 #pragma warning restore 612, 618

@@ -46,7 +46,7 @@ public static class AstmParser
             results.Add(new(sample, code, f[3], Field(f, 4), Field(f, 5), Field(f, 6), Field(f, 12), index)
                 { SourceStatus = Field(f, 8).Trim() });
         }
-        if (query) return new([], "Query", "Order download is not implemented. Disable Automatic Downloading on MAGLUMI.");
+        if (query) return new([], "Query", "Order query: the analyzer read a tube and asked which tests to run.");
         return results.Count > 0 ? new(results, "Received", "Pending sample matching and verification; not published.")
             : new([], "Rejected", "Message contains no result records.");
     }
@@ -76,6 +76,8 @@ public sealed class AstmSession
     private byte[]? lastFrame;
     private byte lastTerminator;
     public bool InTransmission => active && !(allowDirectStart && legacyComplete);
+    /// <summary>No transmission open at all: the sender ended with EOT (or never started).</summary>
+    public bool Idle => !active;
 
     public AstmSession(bool standardChecksum, Func<string, CancellationToken, Task> persistMessage, Func<byte, CancellationToken, Task> sendReply,
         Func<byte[], CancellationToken, Task>? persistFrame = null, bool mindrayChecksum = false, bool allowDirectStart = false, Action<string>? reportFault = null)
@@ -132,6 +134,7 @@ public sealed class AstmSession
                 Reset();
                 if (!standard) await reply(ACK, ct);
             }
+            else if (b == ACK && !standard) { } // A late ACK to the gateway's own order reply.
             else if (b is not CR and not LF) await RejectAsync("Unexpected control/data byte outside an ASTM frame. Check protocol and framing.", ct);
         }
     }

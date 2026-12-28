@@ -1,8 +1,9 @@
+using HPM.Web.Data;
 using HPM.Web.Data.Entities;
 
 namespace HPM.Web.Services;
 
-public sealed record SampleCollectionQueueTest(long ItemID, int ServiceID, int Occurrence, string Name);
+public sealed record SampleCollectionQueueTest(long ItemID, int ServiceID, int Occurrence, string Name, int SampleNo = 1);
 
 public sealed class SampleCollectionQueueItem
 {
@@ -52,20 +53,37 @@ public static class SampleCollectionQueue
     // Physical tubes own collection status. Legacy per-test tracking is used only for orders without tubes.
     public static List<SampleCollectionQueueItem> Build(IEnumerable<CashMemoDInvestigation> bills,
         IReadOnlyDictionary<int, Service> pathologyServices, IEnumerable<LabSpecimen> specimens,
-        IEnumerable<LabSampleCollection> legacyTracking)
+        IEnumerable<LabSampleCollection> legacyTracking, IReadOnlyDictionary<int, IReadOnlyList<LabTestSample>>? samples = null,
+        Func<int, string?>? materialSpecimen = null)
     {
+        // A sample still without a tube: the specimen of its tube (Gray → Plasma), else the test's own sample type.
+        string? ExpectedType(SampleCollectionQueueTest test)
+        {
+            var list = samples?.GetValueOrDefault(test.ServiceID);
+            var sample = list is { Count: > 0 } && test.SampleNo >= 1 && test.SampleNo <= list.Count ? list[test.SampleNo - 1] : null;
+            var type = sample?.MaterialID is int material ? materialSpecimen?.Invoke(material) : null;
+            if (string.IsNullOrWhiteSpace(type)) type = pathologyServices.GetValueOrDefault(test.ServiceID)?.SpecimenType;
+            return string.IsNullOrWhiteSpace(type) ? null : type.Trim();
+        }
+        string? CommonType(List<SampleCollectionQueueTest> tests)
+        {
+            var types = tests.Select(ExpectedType).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            return types is [{ } only] ? only : null;
+        }
         var tubesByBill = specimens.ToLookup(x => x.MemoID);
         var tracking = legacyTracking.ToDictionary(x => (x.MemoID, x.ServiceID));
         var rows = new List<SampleCollectionQueueItem>();
         foreach (var bill in bills)
         {
             var tubes = tubesByBill[bill.ID].OrderByDescending(x => x.ID).ToList();
-            var orders = bill.Items.Where(x => pathologyServices.ContainsKey(x.TestID)).ToList();
+            // A test that takes no sample (Mantoux) never waits for a tube.
+            var orders = bill.Items.Where(x => pathologyServices.TryGetValue(x.TestID, out var s) && !DiagnosticTestRouting.TakesNoSample(s)).ToList();
             var grossTotal = bill.Items.Count > 0 ? bill.Items.Sum(x => x.Rate * x.Quantity) : bill.Total;
             var netPayable = Math.Max(0, grossTotal - bill.Discount);
             var dueAmount = Math.Max(0, netPayable - bill.Paid);
-            SampleCollectionQueueTest Test(long item, int service, int occurrence) =>
-                new(item, service, occurrence, pathologyServices[service].Name ?? $"Test #{service}");
+            SampleCollectionQueueTest Test(long item, int service, int occurrence, int sampleNo) =>
+                new(item, service, occurrence, LabTestSampleText.With(pathologyServices[service].Name ?? $"Test #{service}",
+                    samples?.GetValueOrDefault(service), sampleNo), sampleNo);
             SampleCollectionQueueItem Row(List<SampleCollectionQueueTest> tests, LabSpecimen? tube, LabSampleCollection? old = null)
             {
                 // A previous collection's completion must not make a new/rejected tube look completed.
@@ -77,7 +95,7 @@ public static class SampleCollectionQueue
                 {
                     MemoID = bill.ID, TubeID = tube?.ID, TubeCodes = tube?.Barcode ?? "", PatientID = bill.PatientID, PatientName = bill.PatientName,
                     Age = bill.Age ?? "—", Sex = bill.Sex ?? "—", Contact = bill.Contact, TransDate = bill.TransDate,
-                    Tests = tests, SpecimenType = tube?.SpecimenType ?? old?.SpecimenType ?? "Not assigned",
+                    Tests = tests, SpecimenType = tube?.SpecimenType ?? old?.SpecimenType ?? CommonType(tests) ?? "Not assigned",
                     Status = tube?.Status ?? old?.Status ?? "Pending", CollectedAt = tube?.CollectedAt ?? old?.CollectedAt,
                     ReceivedAt = tube?.ReceivedAt ?? old?.ReceivedAt, CompletedAt = tube == null ? old?.CompletedAt : completion,
                     DueAmount = dueAmount, IsIpdBill = bill.PatientType == "2"
@@ -86,14 +104,17 @@ public static class SampleCollectionQueue
             foreach (var tube in tubes)
             {
                 var tests = tube.Tests.Where(x => pathologyServices.ContainsKey(x.ServiceID))
-                    .Select(x => Test(x.MemoItemID, x.ServiceID, x.Occurrence)).ToList();
+                    .Select(x => Test(x.MemoItemID, x.ServiceID, x.Occurrence, x.SampleNo)).ToList();
                 if (tests.Count > 0) rows.Add(Row(tests, tube));
             }
             foreach (var order in orders)
             {
+                // A test taken in several samples (OGTT) waits for each sample's tube.
+                var sampleCount = LabTestSampleText.Count(samples?.GetValueOrDefault(order.TestID));
                 var missing = Enumerable.Range(1, Math.Max(0, (int)order.Quantity))
-                    .Where(n => !tubes.Any(t => t.Tests.Any(x => x.MemoItemID == order.ID && x.Occurrence == n)))
-                    .Select(n => Test(order.ID, order.TestID, n)).ToList();
+                    .SelectMany(n => Enumerable.Range(1, sampleCount).Select(s => (n, s)))
+                    .Where(k => !tubes.Any(t => t.Tests.Any(x => x.MemoItemID == order.ID && x.Occurrence == k.n && x.SampleNo == k.s)))
+                    .Select(k => Test(order.ID, order.TestID, k.n, k.s)).ToList();
                 if (missing.Count == 0) continue;
                 // Tracking has no occurrence identity; do not apply it to unallocated repeats once a tube exists.
                 var old = tubes.Any(t => t.Tests.Any(x => x.ServiceID == order.TestID))

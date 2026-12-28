@@ -18,6 +18,8 @@ public sealed class GatewayLog(string directory, long maxFileBytes = 4 * 1024 * 
 {
     private readonly object gate = new();
     private readonly Dictionary<string, DateTimeOffset> recent = [];
+    private readonly Queue<GatewayLogEntry> problems = new();
+    public const int ProblemsKept = 30;
     private readonly SetupLog sanitizer = new(new NullProgress());
     private string? currentFile;
     private DateTime currentDate;
@@ -55,6 +57,11 @@ public sealed class GatewayLog(string directory, long maxFileBytes = 4 * 1024 * 
                 using (var writer = new StreamWriter(stream, new UTF8Encoding(false))) writer.WriteLine(JsonSerializer.Serialize(entry));
                 recent[key] = now;
                 if (recent.Count > 2048) recent.Clear();
+                if (entry.Level is "Warning" or "Error")
+                {
+                    problems.Enqueue(entry);
+                    while (problems.Count > ProblemsKept) problems.Dequeue();
+                }
                 if (rotated || now - lastCleanup > TimeSpan.FromMinutes(1)) { Cleanup(now); lastCleanup = now; }
                 LastFailure = null;
                 return true;
@@ -62,6 +69,12 @@ public sealed class GatewayLog(string directory, long maxFileBytes = 4 * 1024 * 
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
             { LastFailure = "Check free disk space and write access to the Logs folder. " + SafeError.Describe(error); return false; } // A log failure must not break analyzer reception.
         }
+    }
+
+    /// <summary>The latest warnings and errors this process wrote, newest last; sent to HPM with the health report.</summary>
+    public IReadOnlyList<GatewayLogEntry> RecentProblems()
+    {
+        lock (gate) return problems.ToArray();
     }
 
     private void Cleanup(DateTimeOffset now)

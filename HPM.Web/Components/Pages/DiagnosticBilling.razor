@@ -8,7 +8,10 @@
 @inject NavigationManager NavigationManager
 @inject PatientSelectionState PatientSelection
 @inject ILogger<DiagnosticBilling> Logger
+@inject BillScanService BillScan
+@inject ReportPrintRequests ReportPrints
 @implements IDisposable
+@implements IAsyncDisposable
 @using System.Data.Common
 @using System.Security.Claims
 @using HPM.Web.Components.Common
@@ -86,12 +89,27 @@
         </div>
     </div>
 
-    @if (editor.ID > 0)
+    @{ var training = editor.ID > 0 && LabTrainingGuard.IsTraining(editor); var report = billReport?.BillID == editor.ID && editor.ID > 0 ? billReport : null; }
+    @if (training || report is { Ready.Count: > 0 })
     {
-        <div class="d-flex gap-2 flex-wrap mb-2">
-            <a class="btn btn-secondary" href="@($"/diagnostic/specimens?bill={editor.ID}")">Specimen tubes / labels</a>
-            <a class="btn btn-primary" href="@($"/diagnostic/pathology-results?memoId={editor.ID}")">Results / report</a>
-            @if (LabTrainingGuard.IsTraining(editor)) { <strong class="lab-training-warning">@LabTrainingGuard.Warning</strong> }
+        <div class="d-flex gap-2 flex-wrap align-items-center mb-2">
+            @if (report is { Ready.Count: > 0 })
+            {
+                <button type="button" class="btn btn-primary" disabled="@(!ReportReleasable(report))" @onclick="PrintResultsAsync"
+                        title="@(ReportReleasable(report)
+                            ? I18n.T($"Print the published reports: {string.Join(", ", report.Ready.Select(x => x.Name))}", $"পাবলিশ হওয়া রিপোর্ট প্রিন্ট: {string.Join(", ", report.Ready.Select(x => x.Name))}")
+                            : I18n.T($"Due Tk {report.Due:N0}: the report is given after payment.", $"বকেয়া {report.Due:N0} টাকা: টাকা পরিশোধের পর রিপোর্ট দেওয়া হবে।"))">
+                    🖨 @I18n.T("Result print", "রেজাল্ট প্রিন্ট") (@report.Ready.Count@(report.Pending.Count > 0 ? $"/{report.Ready.Count + report.Pending.Count}" : ""))
+                </button>
+            }
+            @if (training) { <strong class="lab-training-warning">@LabTrainingGuard.Warning</strong> }
+        </div>
+    }
+    @if (BillLocked)
+    {
+        <div class="diag-bill-lock-note" role="status">
+            <span aria-hidden="true">🔒</span>
+            <span>@DiagnosticBillLock.Message(billLock, editor.TransDate, I18n.IsBangla)</span>
         </div>
     }
     <!-- Main Full-Width Workspace (Non-scrollable Viewpoint) -->
@@ -104,6 +122,7 @@
                 <div class="diagnostic-form-body diag-billing-two-col">
                     <!-- Left Part: Data Entry & Test Selection (Matches Hand Sketch) -->
                     <div class="diag-entry-col">
+                        <fieldset class="diag-lock-fieldset" disabled="@BillLocked">
                         <!-- Demographics Card -->
                         <div class="diag-section-card">
                             <div class="diag-section-header">
@@ -266,12 +285,12 @@
                                         }
                                     </span>
                                     <div class="diag-agesex-row">
-                                        <input id="diag-age-input"
+                                        <LiveNumberInput TValue="string" id="diag-age-input"
                                                class="classic-input diag-age-input"
                                                type="text" inputmode="numeric" maxlength="3" autocomplete="off"
-                                               value="@AgeValueText"
+                                               Value="@AgeValueText"
                                                disabled="@OpdPatientMissing"
-                                               @oninput="OnAgeValueInput"
+                                               ValueChanged="OnAgeValueInput"
                                                data-enter-next="@SexButtonId(SelectedSexKey ?? "Male")"
                                                placeholder="@I18n.T("Age", "বয়স")"
                                                aria-label="@I18n.T("Age", "বয়স")" />
@@ -307,15 +326,20 @@
                                 <label class="diag-field-ref diag-field-wide">
                                     <span>@I18n.T("Referred by")</span>
                                     <div class="diag-doctor-combo" role="combobox" aria-expanded="@showDoctorSuggestions" aria-haspopup="listbox">
-                                        <input id="diag-doctor-input" class="classic-input @(editor.DoctorID.HasValue ? "doctor-selected-input" : "")"
+                                        <input id="diag-doctor-input" class="classic-input @(editor.DoctorID.HasValue ? "doctor-selected-input" : IsOutsideDoctorSet ? "doctor-outside-input" : "")"
                                                value="@doctorSearchQuery"
                                                @oninput="HandleDoctorSearchInput"
                                                @onkeydown="HandleDoctorScanKeyDown"
                                                @onfocus="ShowDoctorSuggestions"
                                                @onblur="HideDoctorSuggestionsAsync"
-                                               placeholder="@I18n.T("Search doctor or scan DOC barcode...")"
+                                               maxlength="100"
+                                               placeholder="@I18n.T("Search doctor, scan DOC barcode, or type an outside doctor", "ডাক্তার খুঁজুন, DOC বারকোড স্ক্যান করুন, বা বাইরের ডাক্তারের নাম লিখুন")"
                                                autocomplete="off"
                                                aria-autocomplete="list" />
+                                        @if (IsOutsideDoctorSet)
+                                        {
+                                            <span class="diag-doctor-outside-tag" title="@I18n.T("Not in the doctors list: the name prints as typed and earns no commission.", "ডাক্তার তালিকায় নেই: নাম যেমন লেখা তেমন প্রিন্ট হবে, কোনো কমিশন হবে না।")">@I18n.T("Outside", "বাইরের")</span>
+                                        }
                                         @if (editor.DoctorID.HasValue || !string.IsNullOrWhiteSpace(doctorSearchQuery))
                                         {
                                             <button type="button" class="diag-doctor-clear" tabindex="-1" @onmousedown:preventDefault @onclick="ClearSelectedDoctor" title="@I18n.T("Clear referred doctor")">✕</button>
@@ -331,6 +355,25 @@
                                             <button type="button" class="diag-doctor-option walk-in" @onmousedown:preventDefault @onclick="ClearSelectedDoctor">
                                                 <span class="doctor-option-main">@I18n.T("Walk-in / None")</span>
                                             </button>
+                                            @if (ShowUseTypedOption)
+                                            {
+                                                @* A doctor from another hospital, not in our list: keep the typed name on the bill. *@
+                                                <button type="button" class="diag-doctor-option diag-doctor-outside-option @(IsOutsideDoctorSet ? "selected" : "")"
+                                                        @onmousedown:preventDefault @onclick="UseTypedAsOutsideDoctor">
+                                                    <span class="doctor-option-main">✎ @(I18n.IsBangla ? $"বাইরের ডাক্তার হিসেবে রাখুন: “{doctorSearchQuery.Trim()}”" : $"Use as outside doctor: “{doctorSearchQuery.Trim()}”")</span>
+                                                    <span class="doctor-option-meta">@I18n.T("Not in our doctors list · prints as typed · no commission", "আমাদের তালিকায় নেই · যেমন লেখা তেমন প্রিন্ট হবে · কমিশন নেই")</span>
+                                                </button>
+                                            }
+                                            @foreach (var outsideName in SavedOutsideMatches)
+                                            {
+                                                var savedName = outsideName;
+                                                var isOn = IsOutsideDoctorSet && string.Equals(editor.ReferredByName, savedName, StringComparison.OrdinalIgnoreCase);
+                                                <button type="button" class="diag-doctor-option diag-doctor-saved-outside @(isOn ? "selected" : "")"
+                                                        @onmousedown:preventDefault @onclick="() => SelectOutsideDoctor(savedName)">
+                                                    <span class="doctor-option-main">@savedName <span class="diag-doctor-outside-chip">@I18n.T("Outside", "বাইরের")</span></span>
+                                                    <span class="doctor-option-meta">@I18n.T("Used before · not in our doctors list", "আগে ব্যবহার হয়েছে · আমাদের ডাক্তার তালিকায় নেই")</span>
+                                                </button>
+                                            }
                                             @foreach (var doctor in FilteredDoctors)
                                             {
                                                 <button type="button" class="diag-doctor-option @(editor.DoctorID == doctor.ID ? "selected" : "")"
@@ -351,9 +394,9 @@
                                                     <span>@I18n.T("Showing") @FilteredDoctors.Count &bull; @I18n.T("Scroll for more...")</span>
                                                 </div>
                                             }
-                                            @if (!FilteredDoctors.Any())
+                                            @if (!FilteredDoctors.Any() && !SavedOutsideMatches.Any())
                                             {
-                                                <div class="diag-doctor-empty">@I18n.T("No matching doctor found")</div>
+                                                <div class="diag-doctor-empty">@I18n.T("Not in our doctors list — press Enter to keep it as an outside doctor", "আমাদের তালিকায় নেই — Enter চাপলে বাইরের ডাক্তার হিসেবে থাকবে")</div>
                                             }
                                         </div>
                                     }
@@ -484,6 +527,7 @@
                                 <div class="alert success" style="margin:4px 0 0; padding:6px 10px; font-size:11px;">@I18n.T("This amount will be posted to the patient's IPD bill.")</div>
                             }
                         </div>
+                        </fieldset>
                     </div>
 
                     <!-- Right Part: Added Test And Investigations List & Billing Calculations (Matches Hand Sketch) -->
@@ -497,19 +541,21 @@
                                 </div>
                                 @if (editor.Items.Count > 0)
                                 {
-                                    <button type="button" class="btn-clear-tests" @onclick="ClearAllItems" title="@I18n.T("Clear All Tests")">
+                                    <button type="button" class="btn-clear-tests" @onclick="ClearAllItems" disabled="@BillLocked" title="@I18n.T("Clear All Tests")">
                                         @I18n.T("Clear tests")
                                     </button>
                                 }
                             </div>
 
                             <!-- Table matching sketch columns: SL | Test | Rate | Qty | Amount | Disc % | Date/Time | ✕ -->
+                            <fieldset class="diag-lock-fieldset" disabled="@BillLocked">
                             <div class="diag-bill-preview-table-wrap">
                                 <div class="diag-preview-table-head">
                                     <span class="pcol-sl">SL</span>
                                     <span class="pcol-name">@I18n.T("Test")</span>
                                     <span class="pcol-rate">@I18n.T("Rate")</span>
                                     <span class="pcol-qty">@I18n.T("Qty")</span>
+                                    <span class="pcol-disc">@I18n.T("Disc %", "ছাড় %")</span>
                                     <span class="pcol-amount">@I18n.T("Amount")</span>
                                     <span class="pcol-del" aria-hidden="true"></span>
                                 </div>
@@ -549,6 +595,15 @@
                                                 <span class="pcol-sl">@(idx + 1)</span>
                                                 <div class="pcol-name">
                                                     <span class="pcol-test-title">@ServiceName(item.TestID)</span>
+                                                    @if (SamplesOf(item.TestID) is { Count: > 0 } samples)
+                                                    {
+                                                        <div class="diag-test-samples">
+                                                            @foreach (var line in SampleLines(samples))
+                                                            {
+                                                                <span>· @line</span>
+                                                            }
+                                                        </div>
+                                                    }
                                                     <div style="display:flex; flex-wrap:wrap; align-items:center; gap:4px;">
                                                         @if (service?.CategoryID is int catId && serviceCategoryNames.TryGetValue(catId, out var catName) && !string.IsNullOrWhiteSpace(catName))
                                                         {
@@ -557,6 +612,12 @@
                                                         @if (billingMaterials.ContainsKey(item.TestID))
                                                         {
                                                             <span class="diag-test-cat-pill">@I18n.T("Material", "মেটেরিয়াল")</span>
+                                                            @if (autoNeedle.IsAutoRow(item))
+                                                            {
+                                                                <span class="diag-auto-needle-pill" title="@(item.TestID == autoNeedle.Needle?.ID
+                                                                    ? (I18n.IsBangla ? "রক্তের টেস্টের জন্য যোগ হয়েছে। দরকার না হলে ✕ দিয়ে মুছুন।" : "Added for the blood test. Remove it with ✕ if not needed.")
+                                                                    : (I18n.IsBangla ? "বিলের টেস্টের জন্য যোগ হয়েছে। দরকার না হলে ✕ দিয়ে মুছুন।" : "Added for a test on this bill. Remove it with ✕ if not needed."))">@(I18n.IsBangla ? "অটো" : "Auto")</span>
+                                                            }
                                                         }
                                                         else if (!item.PackageId.HasValue && DiagnosticTestRouting.IsDiscountExcluded(service))
                                                         {
@@ -586,6 +647,18 @@
                                                     }
                                                 </span>
                                                 <span class="pcol-qty">@item.Quantity</span>
+                                                <span class="pcol-disc">
+                                                    @if (CanEditRowDiscount(item))
+                                                    {
+                                                        <input type="number" min="0" max="100" step="any" inputmode="decimal" class="diag-row-disc-input"
+                                                               aria-label="@I18n.T($"Discount % on {ServiceName(item.TestID)}", $"{ServiceName(item.TestID)}-এ ছাড় %")"
+                                                               title="@I18n.T("Discount on this test only (0–100%)", "শুধু এই টেস্টের ছাড় (০–১০০%)")"
+                                                               placeholder="0" disabled="@saving"
+                                                               value="@(item.DiscountPercent is > 0m ? item.DiscountPercent.Value.ToString("0.##") : "")"
+                                                               @oninput="e => PreviewRowDiscount(item, e.Value?.ToString())"
+                                                               @onchange="e => SetRowDiscount(item, e.Value?.ToString())" />
+                                                    }
+                                                </span>
                                                 @{ var ownDisc = OwnItemDiscount(item); }
                                                 <strong class="pcol-amount">
                                                     @if (ownDisc > 0)
@@ -609,6 +682,7 @@
                                     }
                                 </div>
                             </div>
+                            </fieldset>
 
                             <!-- Calculations Block matching sketch: Total amount, Disc, Payable, Received, Due -->
                             <div class="diag-totals-summary-box">
@@ -631,7 +705,7 @@
                                         <div class="totals-dual-input-wrap">
                                             <div class="percent-input-wrap">
                                                 <input type="number" step="0.5" min="0" max="100" class="classic-input diag-tot-input"
-                                                       disabled="@NoDiscountableTests"
+                                                       disabled="@(NoDiscountableTests || BillLocked)"
                                                        value="@discountPercent"
                                                        @onchange="HandleDiscountPercentChange"
                                                        aria-label="@I18n.T("Percentage discount")"
@@ -639,7 +713,7 @@
                                                 <span class="unit-symbol">%</span>
                                             </div>
                                             <InputNumber id="diag-bill-discount-amount" class="classic-input diag-tot-input"
-                                                         disabled="@NoDiscountableTests"
+                                                         disabled="@(NoDiscountableTests || BillLocked)"
                                                          @bind-Value="fixedDiscountAmount"
                                                          @bind-Value:after="OnFixedDiscountAmountChanged"
                                                          aria-label="@I18n.T("Additional fixed discount amount")"
@@ -675,7 +749,7 @@
                                         <div class="diag-totals-row input-row">
                                             <span class="totals-label">@I18n.T("Authorized By"):</span>
                                             <div class="totals-input-wrap authorizer-input-wrap">
-                                                <InputSelect id="diag-discount-by" class="classic-input diag-tot-input tickets-select diag-authorizer-select" @bind-Value="editor.DiscountBy">
+                                                <InputSelect id="diag-discount-by" class="classic-input diag-tot-input tickets-select diag-authorizer-select" @bind-Value="editor.DiscountBy" disabled="@BillLocked">
                                                     <option value="">@I18n.T("Select authorizer")</option>
                                                     @if (authorizers.Count == 0)
                                                     {
@@ -730,7 +804,9 @@
                                     <div class="diag-totals-row input-row">
                                         <span class="totals-label">@I18n.T("Received"):</span>
                                         <div class="totals-input-wrap">
-                                            <InputNumber id="diag-paid-input" class="classic-input diag-tot-input" @bind-Value="editor.Paid" @bind-Value:after="PaidChanged" />
+                                            <input id="diag-paid-input" type="text" inputmode="decimal" autocomplete="off" class="classic-input diag-tot-input"
+                                                   value="@editor.Paid.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)"
+                                                   @oninput="e => PaidTyped(e.Value?.ToString())" @onchange="e => PaidTyped(e.Value?.ToString())" />
                                         </div>
                                     </div>
 
@@ -794,7 +870,7 @@
                                 </button>
 
                                 <div class="diag-sub-actions">
-                                    @if (editor.ID > 0)
+                                    @if (editor.ID > 0 && !BillLocked)
                                     {
                                         <button class="btn btn-ghost tickets-btn" type="button" @onclick="DeleteAsync" style="color: #dc2626;" title="@I18n.T("Delete Bill")">
                                             @I18n.T("Delete")
@@ -816,16 +892,22 @@
 <!-- ==========================================================================
      Alert & Error Popup Message Box Dialog
      ========================================================================== -->
+<DiscountCardScanDialog CardNo="@scanCardNo" OpenedAt="scanCardAt" OnClose="() => scanCardNo = null"
+                        OnOpenPatient="OpenCardPatientAsync" OnNewPatient="RegisterCardHolder" />
+
 @if (showNewPatientModal)
 {
     <NewPatientModal InitialContact="@newPatientInitialContact"
+                     InitialName="@cardPrefill?.Name"
+                     InitialSex="@cardPrefill?.Sex"
+                     InitialVoucher="@cardPrefill?.CardNo"
                      OnSaved="OnNewPatientSavedAsync"
                      OnClose="() => showNewPatientModal = false" />
 }
 
 @if (showAlertModal)
 {
-    <div class="diag-modal-backdrop" @onclick="CloseAlertModal" style="z-index: 2000;">
+    <div class="diag-modal-backdrop" @onclick="CloseAlertModal" style="z-index: 10050;">
         <div class="diag-alert-modal-dialog" @onclick:stopPropagation="true">
             <div class="diag-alert-modal-header @(alertModalType == "danger" ? "header-danger" : alertModalType == "warning" ? "header-warning" : "header-success")">
                 <div class="diag-alert-title-wrap">
@@ -861,10 +943,9 @@
 @if (showRecentBillsModal)
 {
     <div class="diag-modal-backdrop" @onclick="CloseRecentBillsModal">
-        <div class="diag-modal-dialog" @onclick:stopPropagation="true">
+        <div class="diag-modal-dialog diag-bills-modal" @onclick:stopPropagation="true">
             <div class="diag-modal-header">
                 <div class="diag-modal-title-group">
-                    <span class="diag-modal-icon">📋</span>
                     <div>
                         <h3 class="diag-modal-title">@I18n.T("Diagnostic Bills & Doctor Orders")</h3>
                         <span class="diag-modal-subtitle">@I18n.T("Search, filter previous and recent bills by Bill ID, Patient ID, Date range, or Status")</span>
@@ -891,18 +972,18 @@
 
                 <div class="diag-modal-tabs">
                     <button type="button" class="diag-modal-tab @(modalTab == "all" ? "active" : "")" @onclick='() => OnModalTabChanged("all")'>
-                        🔬 @I18n.T("All Bills")
+                        @I18n.T("All Bills")
                     </button>
                     <button type="button" class="diag-modal-tab @(modalTab == "due" ? "active" : "")" @onclick='() => OnModalTabChanged("due")'>
-                        ⚠️ @I18n.T("With Due")
+                        @I18n.T("With Due")
                     </button>
                     <button type="button" class="diag-modal-tab @(modalTab == "paid" ? "active" : "")" @onclick='() => OnModalTabChanged("paid")'>
-                        ✓ @I18n.T("Paid")
+                        @I18n.T("Paid")
                     </button>
                     @if (pendingOrders.Count > 0)
                     {
                         <button type="button" class="diag-modal-tab doctor-orders-tab @(modalTab == "orders" ? "active" : "")" @onclick='() => OnModalTabChanged("orders")'>
-                            ⚡ @I18n.T("Doctor Orders") (@pendingOrders.Count)
+                            @I18n.T("Doctor Orders") <span class="diag-tab-count">@pendingOrders.Count</span>
                         </button>
                     }
                 </div>
@@ -910,9 +991,9 @@
 
             <div class="diag-modal-filter-bar">
                 <div class="diag-modal-date-group">
-                    <span>📅 @I18n.T("From"):</span>
+                    <label>@I18n.T("From")</label>
                     <input type="date" class="classic-input diag-modal-date-input" value="@modalDateFrom?.ToString("yyyy-MM-dd")" @onchange="OnModalDateFromChanged" />
-                    <span>@I18n.T("To"):</span>
+                    <label>@I18n.T("To")</label>
                     <input type="date" class="classic-input diag-modal-date-input" value="@modalDateTo?.ToString("yyyy-MM-dd")" @onchange="OnModalDateToChanged" />
                 </div>
 
@@ -932,7 +1013,7 @@
                 </div>
 
                 <button type="button" class="btn btn-secondary tickets-btn diag-modal-reset-btn" @onclick="ResetModalFiltersAsync" title="@I18n.T("Reset filters")">
-                    🔄 @I18n.T("Reset")
+                    @I18n.T("Reset")
                 </button>
             </div>
 
@@ -943,7 +1024,6 @@
                     @if (orders.Count == 0)
                     {
                         <div class="diag-modal-empty">
-                            <span class="empty-icon">⚡</span>
                             <h4>@I18n.T("No pending doctor orders.")</h4>
                         </div>
                     }
@@ -962,9 +1042,9 @@
                                         }
                                     </div>
                                     <div class="order-card-meta">
-                                        <span>👨‍⚕️ @DoctorName(order.DoctorID)</span>
-                                        <span>🧪 @order.Items.Count @I18n.T("test(s)")</span>
-                                        <span>🕒 @order.OrderedAt.ToString("dd MMM hh:mm tt")</span>
+                                        <span>@DoctorName(order.DoctorID)</span>
+                                        <span>@order.Items.Count @I18n.T("test(s)")</span>
+                                        <span>@order.OrderedAt.ToString("dd MMM yyyy, hh:mm tt")</span>
                                     </div>
                                     @if (!string.IsNullOrWhiteSpace(order.ClinicalNotes))
                                     {
@@ -972,7 +1052,7 @@
                                     }
                                     <div class="order-card-footer">
                                         <button type="button" class="btn btn-primary tickets-btn" style="width:100%; font-size:11.5px; padding:4px 10px;">
-                                            ⚡ @I18n.T("Create Bill from Order")
+                                            @I18n.T("Create Bill from Order")
                                         </button>
                                     </div>
                                 </div>
@@ -985,14 +1065,13 @@
                     @if (isModalLoading && modalMemos.Count == 0)
                     {
                         <div class="diag-modal-loading">
-                            <span>⏳</span>
+                            
                             <span>@I18n.T("Loading diagnostic bills...")</span>
                         </div>
                     }
                     else if (modalMemos.Count == 0)
                     {
                         <div class="diag-modal-empty">
-                            <span class="empty-icon">🔬</span>
                             <h4>@I18n.T("No matching diagnostic bills found.")</h4>
                             <p>@I18n.T("Try a different search term, date range or clear the filters.")</p>
                         </div>
@@ -1009,8 +1088,8 @@
                                         <th>@I18n.T("Date & Time")</th>
                                         <th>@I18n.T("Doctor")</th>
                                         <th class="text-right">@I18n.T("Total Bill")</th>
-                                        <th class="text-center">@I18n.T("Payment Status")</th>
-                                        <th class="text-center" style="width:130px;">@I18n.T("Actions")</th>
+                                        <th class="text-center">@I18n.T("Status")</th>
+                                        <th class="text-center" style="width:190px;">@I18n.T("Actions")</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -1040,38 +1119,38 @@
                                                 <span class="modal-date-text">@m.TransDate.ToString("dd MMM yyyy")</span>
                                                 <span class="modal-time-text">@m.TransDate.ToString("hh:mm tt")</span>
                                             </td>
-                                            <td>@DoctorName(m.DoctorID)</td>
+                                            <td>@(DiagnosticReferral.OutsideDoctor(m) ?? DoctorName(m.DoctorID))</td>
                                             <td class="text-right font-bold">
                                                 @I18n.FormatCurrency(net)
                                                 @if (m.Discount > 0)
                                                 {
-                                                    <div class="disc-sub-badge">Disc: @I18n.FormatCurrency(m.Discount)</div>
+                                                    <div class="disc-sub-badge">@I18n.T("Discount") @I18n.FormatCurrency(m.Discount)</div>
                                                 }
                                             </td>
                                             <td class="text-center">
                                                 @if (m.PatientType == "2")
                                                 {
-                                                    <span class="badge" style="background:#e0e7ff; color:#3730a3;">IPD: @m.RegNo</span>
+                                                    <span class="diag-status ipd">IPD · @m.RegNo</span>
                                                 }
                                                 else if (due <= 0)
                                                 {
-                                                    <span class="badge" style="background:#dcfce7; color:#15803d; font-weight:800;">✓ @I18n.T("Paid")</span>
+                                                    <span class="badge" style="background:#dcfce7; color:#15803d; font-weight:800;">@I18n.T("Paid")</span>
                                                 }
                                                 else
                                                 {
-                                                    <span class="badge" style="background:#fee2e2; color:#b91c1c; font-weight:800;">Due: @I18n.FormatCurrency(due)</span>
+                                                    <span class="diag-status due">@I18n.T("Due") @I18n.FormatCurrency(due)</span>
                                                 }
                                             </td>
                                             <td>
                                                 <div class="diag-modal-row-actions">
                                                     <button type="button" class="btn-action-sm select" title="@I18n.T("Load Bill")" @onclick="() => SelectFromModalAsync(m)">
-                                                        ✏️ @I18n.T("Load")
+                                                        @I18n.T("Load")
                                                     </button>
                                                     <button type="button" class="btn-action-sm print" title="@I18n.T("Print Invoice")" @onclick="() => PrintSelectedMemo(m)">
-                                                        🖨️
+                                                        @I18n.T("Print")
                                                     </button>
                                                     <button type="button" class="btn-action-sm delete" title="@I18n.T("Delete Bill")" @onclick="() => DeleteMemoFromModalAsync(m)">
-                                                        ✕
+                                                        @I18n.T("Delete")
                                                     </button>
                                                 </div>
                                             </td>
@@ -1099,18 +1178,18 @@
                 <div style="display:flex; align-items:center; gap:10px;">
                     @if (modalTab != "orders" && totalModalMemosCount > modalMemos.Count)
                     {
-                        <button type="button" class="btn btn-primary tickets-btn" style="height:32px; font-size:12px; padding:3px 14px;" @onclick="LoadMoreModalMemosAsync" disabled="@isModalLoading">
+                        <button type="button" class="diag-foot-btn primary" @onclick="LoadMoreModalMemosAsync" disabled="@isModalLoading">
                             @if (isModalLoading)
                             {
-                                <span>⏳ @I18n.T("Loading...")</span>
+                                <span>@I18n.T("Loading...")</span>
                             }
                             else
                             {
-                                <span>⏬ @I18n.T("Load More Previous Bills") (@Math.Min(30, totalModalMemosCount - modalMemos.Count))</span>
+                                <span>@I18n.T("Load More Previous Bills") (@Math.Min(30, totalModalMemosCount - modalMemos.Count))</span>
                             }
                         </button>
                     }
-                    <button type="button" class="btn btn-secondary tickets-btn" @onclick="CloseRecentBillsModal">
+                    <button type="button" class="diag-foot-btn" @onclick="CloseRecentBillsModal">
                         @I18n.T("Close")
                     </button>
                 </div>
@@ -1149,7 +1228,7 @@
                 <div class="a5-brand-block">
                     @if (!string.IsNullOrWhiteSpace(Branding.LogoData))
                     {
-                        <img src="@Branding.LogoData" alt="Logo" class="a5-brand-logo" />
+                        <img src="@Branding.LogoUrl" alt="Logo" class="a5-brand-logo" />
                     }
                     else
                     {
@@ -1161,7 +1240,7 @@
                             @Branding.Address@(string.IsNullOrWhiteSpace(Branding.CityDistrict) ? "" : $", {Branding.CityDistrict}")
                             @if (!string.IsNullOrWhiteSpace(Branding.Hotline) || !string.IsNullOrWhiteSpace(Branding.Phone))
                             {
-                                <span> Hotline: @(string.IsNullOrWhiteSpace(Branding.Hotline) ? Branding.Phone : Branding.Hotline)</span>
+                                <br /><span class="a5-hotline">Hotline: @(string.IsNullOrWhiteSpace(Branding.Hotline) ? Branding.Phone : Branding.Hotline)</span>
                             }
                         </div>
                     </div>
@@ -1176,10 +1255,10 @@
                     <strong class="a5-meta-val">B@(editor.ID.ToString("D8"))</strong>
                     <span class="a5-meta-sep">&nbsp;&bull;&nbsp;</span>
                     <span class="a5-meta-label">Date :</span>
-                    <span class="a5-meta-val">@editor.TransDate.ToString("dd/MM/yy hh:mm tt")</span>
+                    <span class="a5-meta-val">@editor.TransDate.ToString("dd-MMM-yy hh:mm tt", System.Globalization.CultureInfo.InvariantCulture)</span>
                 </div>
                 <div class="a5-bill-barcode">
-                    <BarcodeQrView Code="@(!string.IsNullOrWhiteSpace(editor.PatientID) ? editor.PatientID : $"P{editor.ID}")" ShowBarcode="true" ShowQr="false" Layout="barcode-only" BarHeight="26" IncludeBarcodeText="false" />
+                    <BarcodeQrView Code="@($"B{editor.ID:D8}")" ShowBarcode="true" ShowQr="false" Layout="barcode-only" BarHeight="26" IncludeBarcodeText="false" />
                 </div>
             </div>
 
@@ -1214,14 +1293,14 @@
                         <div class="a5-pinfo-col a5-col-full">
                             <span class="a5-lbl">Ref By</span>
                             <span class="a5-colon">:</span>
-                            <span class="a5-val">@DoctorFormatted(editor.DoctorID)</span>
+                            <span class="a5-val a5-ref-by">@(DiagnosticReferral.OutsideDoctor(editor) ?? DoctorFormatted(editor.DoctorID))</span>
                         </div>
                     </div>
                     <div class="a5-pinfo-row">
                         <div class="a5-pinfo-col a5-col-full">
                             <span class="a5-lbl">Hos/Clinic</span>
                             <span class="a5-colon">:</span>
-                            <span class="a5-val">@(editor.PatientType == "2" ? $"In-Patient (IPD) • Reg: {editor.RegNo} • Bed: {editor.Bed}" : "Out-Patient (OPD) / Self")</span>
+                            <span class="a5-val">@(editor.PatientType == "2" ? $"In-Patient (IPD) • Reg: {editor.RegNo} • Bed: {editor.Bed}" : "Self")</span>
                         </div>
                     </div>
                     <div class="a5-pinfo-row">
@@ -1232,18 +1311,6 @@
                         </div>
                     </div>
                 </div>
-                <div class="a5-patient-info-right-qr">
-                    @{
-                        var portalLoginUrl = BarcodeQr.GeneratePatientPortalLoginUrl(editor.PatientID, editor.Contact, NavigationManager.BaseUri);
-                    }
-                    <BarcodeQrView Code="@($"LAB-{editor.ID}")"
-                                   QrPayload="@portalLoginUrl"
-                                   ShowBarcode="false"
-                                   ShowQr="true"
-                                   Layout="qr-only"
-                                   QrPixelsPerModule="3" />
-                    <div class="a5-qr-caption">Scan for Report</div>
-                </div>
             </div>
 
             <!-- Investigation Items Table -->
@@ -1251,11 +1318,11 @@
                 <thead>
                     <tr>
                         <th style="width: 12%;">Code</th>
-                        <th style="width: 36%;">Test Name</th>
-                        <th style="width: 10%; text-align: center;">Discount</th>
-                        <th style="width: 24%;">Expected Delivery Date</th>
+                        <th style="width: 33%;">Test Name</th>
+                        <th style="width: 9%; text-align: center;">Discount</th>
+                        <th style="width: 21%;">Expected Delivery Date</th>
                         <th style="width: 6%; text-align: center;">Qty</th>
-                        <th style="width: 12%; text-align: right;">Price (Tk.)</th>
+                        <th style="width: 19%; text-align: right;">Price (Tk.)</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -1269,16 +1336,26 @@
                                 <td colspan="5"><strong>@item.PackageName</strong></td>
                             </tr>
                         }
-                        <tr class="@(item.PackageId.HasValue ? "diag-receipt-package-item" : "")">
-                            <td class="a5-cell-code">H@(item.TestID.ToString("D4"))</td>
-                            <td class="a5-cell-name diag-receipt-test-name">@ServiceName(item.TestID)</td>
-                            <td class="a5-cell-disc" style="text-align: center;">@(item.DiscountPercent is > 0m && OwnItemDiscount(item) > 0 ? $"{item.DiscountPercent.Value:0.##}%" : "—")</td>
+                        <tr class="@(item.PackageId.HasValue ? "diag-receipt-package-item" : "") @(LongDelivery(item.TestID) ? "is-long-tat" : "")">
+                            <td class="a5-cell-code">@TestCode(item.TestID)</td>
+                            <td class="a5-cell-name diag-receipt-test-name">@ServiceName(item.TestID)@foreach (var line in SampleLines(SamplesOf(item.TestID))) { <div class="diag-receipt-sample">· @line</div> }</td>
+                            <td class="a5-cell-disc" style="text-align: center;">@ReceiptRowDiscount(item)</td>
                             <td class="a5-cell-delivery">@GetExpectedDelivery(editor.TransDate, item.TestID)</td>
                             <td class="a5-cell-qty" style="text-align: center;">@item.Quantity</td>
-                            <td class="a5-cell-price" style="text-align: right;">@((item.Rate * item.Quantity).ToString("N2"))</td>
+                            <td class="a5-cell-price" style="text-align: right; white-space: nowrap;">@if (OwnItemDiscount(item) is > 0 and var a5Disc) { <del class="diag-receipt-gross">@((item.Rate * item.Quantity).ToString("N2"))</del> @((item.Rate * item.Quantity - a5Disc).ToString("N2")) } else { @((item.Rate * item.Quantity).ToString("N2")) }</td>
                         </tr>
                     }
                 </tbody>
+                @if (editor.Items.Count > 0)
+                {
+                    <tfoot>
+                        <tr class="diag-receipt-qty-total">
+                            <td colspan="4" style="text-align: right;">Total Count <span class="diag-receipt-qty-kinds">(@QtyBreakdown())</span></td>
+                            <td style="text-align: center;"><strong>@QtyTotal</strong></td>
+                            <td></td>
+                        </tr>
+                    </tfoot>
+                }
             </table>
 
             <!-- Remarks & Test ID Row -->
@@ -1287,17 +1364,10 @@
                     <span class="a5-lbl">Remarks :</span>
                     <span class="a5-val">@(string.IsNullOrWhiteSpace(editor.Remarks) ? "N/A" : editor.Remarks)</span>
                 </div>
-                <div class="a5-testid-line">
-                    <span class="a5-lbl">Test ID :</span>
-                    <span class="a5-val a5-test-codes">
-                        @string.Join(" ", editor.Items.Select(x => $"{editor.TransDate:yy}-{editor.ID:D4}-{x.SLNo}"))
-                    </span>
-                </div>
             </div>
 
-            <!-- Financial Summary & Payment Breakdown Split -->
+            <!-- Financial Summary: stamp and amount in words beside the totals -->
             <div class="a5-financial-split">
-                <!-- Left: Stamp, In Words, Mini Payment Table -->
                 <div class="a5-fin-left">
                     <div class="a5-stamp-box">
                         @if (netPayable - editor.Paid <= 0)
@@ -1313,41 +1383,6 @@
                     <div class="a5-in-word">
                         In Word: @CurrencyWordsHelper.ToTakaWords(editor.Paid > 0 ? editor.Paid : netPayable)
                     </div>
-
-                    <table class="a5-mini-pay-table">
-                        <thead>
-                            <tr>
-                                <th>Payment Type</th>
-                                <th>Coll. By</th>
-                                <th>Auth. By</th>
-                                <th>Date</th>
-                                <th>Mode</th>
-                                <th style="text-align: right;">Amount</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @if (editor.Discount > 0)
-                            {
-                                <tr>
-                                    <td>Initial Discount</td>
-                                    <td>@GetCashierName()</td>
-                                    <td>@(string.IsNullOrWhiteSpace(editor.DiscountBy) ? "—" : editor.DiscountBy)</td>
-                                    <td>@editor.TransDate.ToString("dd/MM/yy")</td>
-                                    <td>Discount</td>
-                                    <td style="text-align: right;">@editor.Discount.ToString("N2")</td>
-                                </tr>
-                            }
-                            <tr>
-                                <td>Initial Collection</td>
-                                <td>@GetCashierName()</td>
-                                <td>—</td>
-                                <td>@editor.TransDate.ToString("dd/MM/yy")</td>
-                                <td>@CurrentPaymentMethod@(string.IsNullOrWhiteSpace(editor.PaymentRef) ? "" : $" ({editor.PaymentRef})")</td>
-                                <td style="text-align: right;">@editor.Paid.ToString("N2")</td>
-                            </tr>
-                        </tbody>
-                    </table>
-
                 </div>
 
                 <!-- Right: Financial Totals Box -->
@@ -1358,6 +1393,14 @@
                             <span class="a5-colon">:</span>
                             <span class="a5-fin-val">@grossTotal.ToString("N2")</span>
                         </div>
+                        @if (TestOwnDiscount > 0)
+                        {
+                            <div class="a5-fin-row">
+                                <span>(-)Test Discount Tk.</span>
+                                <span class="a5-colon">:</span>
+                                <span class="a5-fin-val">@TestOwnDiscount.ToString("N2")</span>
+                            </div>
+                        }
                         @if (HasPackage)
                         {
                             <div class="a5-fin-row">
@@ -1366,12 +1409,12 @@
                                 <span class="a5-fin-val">@PackageOfferDiscount.ToString("N2")</span>
                             </div>
                         }
-                        @if (OrdinaryDiscount > 0)
+                        @if (billLevelDiscount > 0)
                         {
                             <div class="a5-fin-row">
-                                <span>(-)Discount Tk.</span>
+                                <span>@BillDiscountReceiptLabel</span>
                                 <span class="a5-colon">:</span>
-                                <span class="a5-fin-val">@OrdinaryDiscount.ToString("N2")</span>
+                                <span class="a5-fin-val">@billLevelDiscount.ToString("N2")</span>
                             </div>
                         }
                         <div class="a5-fin-row a5-fin-net">
@@ -1395,6 +1438,40 @@
                 </div>
             </div>
 
+            <!-- Payments: one line each, across the full width -->
+            <table class="a5-mini-pay-table a5-pay-table-wide">
+                <thead>
+                    <tr>
+                        <th>Payment</th>
+                        <th>Collected By</th>
+                        <th>Date</th>
+                        <th>Mode</th>
+                        <th class="a5-th-amount">Amount (Tk.)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td>Initial Collection</td>
+                        <td>@GetCashierName()</td>
+                        <td>@editor.TransDate.ToString("dd/MM/yy")</td>
+                        <td>@CurrentPaymentMethod@(string.IsNullOrWhiteSpace(editor.PaymentRef) ? "" : $" ({editor.PaymentRef})")</td>
+                        <td style="text-align: right;">@((editor.Paid - dueReceipts.Sum(x => x.Amount)).ToString("N2"))</td>
+                    </tr>
+                    @foreach (var due in dueReceipts)
+                    {
+                        <tr>
+                            <td>Due Collection</td>
+                            <td>@UserName(due.CollectedBy)</td>
+                            <td>@due.CollectedAt.ToString("dd/MM/yy")</td>
+                            <td>@due.Mode</td>
+                            <td style="text-align: right;">@due.Amount.ToString("N2")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+
+            <div class="a5-bottom-row">
+            <div class="a5-bottom-left">
             <DiagnosticBillRooms Rooms="billRooms" />
             <div class="a5-prepared-by">
                 Prepared By : <strong>@GetCashierName()</strong>
@@ -1421,6 +1498,17 @@
                 }
                 Get your online Report by <a href="@portalReportUrl">@portalDisplayUrl</a> <strong>OR Scan QR</strong>
             </div>
+            </div>
+            <div class="a5-patient-info-right-qr a5-bottom-qr">
+                <BarcodeQrView Code="@($"LAB-{editor.ID}")"
+                               QrPayload="@portalReportUrl"
+                               ShowBarcode="false"
+                               ShowQr="true"
+                               Layout="qr-only"
+                               QrPixelsPerModule="3" />
+                <div class="a5-qr-caption">Scan for Report</div>
+            </div>
+            </div>
             <PrintDeveloperFooter />
         </div>
     }
@@ -1435,7 +1523,7 @@
                                  Subtitle="@Branding.LabHeaderDept"
                                  DocNo="@($"B{editor.ID:D8}")"
                                  DocNoLabel="Bill No"
-                                 BarcodeCode="@(!string.IsNullOrWhiteSpace(editor.PatientID) ? editor.PatientID : $"P{editor.ID}")"
+                                 BarcodeCode="@($"B{editor.ID:D8}")"
                                  QrPayload="@a4PortalUrl" />
 
             <div class="print-grid">
@@ -1443,7 +1531,7 @@
                 <div><span>@I18n.T("Patient ID (PID)")</span>@(string.IsNullOrWhiteSpace(editor.PatientID) ? I18n.T("Walk-in") : editor.PatientID)</div>
                 <div><span>@I18n.T("Age / Sex")</span>@editor.Age / @editor.Sex</div>
                 <div><span>@I18n.T("Contact No")</span>@(editor.Contact ?? "—")</div>
-                <div><span>@I18n.T("Referred by")</span>@DoctorFormatted(editor.DoctorID)</div>
+                <div><span>@I18n.T("Referred by")</span>@(DiagnosticReferral.OutsideDoctor(editor) ?? DoctorFormatted(editor.DoctorID))</div>
                 <div><span>@I18n.T("Invoice Date")</span>@editor.TransDate.ToString("dd MMM yyyy hh:mm tt")</div>
                 <div><span>Sample order reference</span><b>Bill B@(editor.ID.ToString("D8")) — see tube labels</b></div>
                 <div><span>@I18n.T("Patient Type")</span>@(editor.PatientType == "2" ? I18n.T("In-Patient (IPD)") : I18n.T("Out-Patient (OPD)"))</div>
@@ -1477,24 +1565,38 @@
                         }
                         <tr class="@(item.PackageId.HasValue ? "diag-receipt-package-item" : "")">
                             <td>@item.SLNo</td>
-                            <td class="diag-receipt-test-name"><b>@ServiceName(item.TestID)</b></td>
+                            <td class="diag-receipt-test-name"><b>@ServiceName(item.TestID)</b>@foreach (var line in SampleLines(SamplesOf(item.TestID))) { <div class="diag-receipt-sample">· @line</div> }</td>
                             <td class="num">@I18n.FormatCurrency(item.Rate)</td>
                             <td class="num">@item.Quantity</td>
-                            <td class="num">@I18n.FormatCurrency(item.Rate * item.Quantity)</td>
+                            <td class="num">@if (OwnItemDiscount(item) is > 0 and var a4Disc) { <del class="diag-receipt-gross">@I18n.FormatCurrency(item.Rate * item.Quantity)</del> @I18n.FormatCurrency(item.Rate * item.Quantity - a4Disc) } else { @I18n.FormatCurrency(item.Rate * item.Quantity) }</td>
                         </tr>
                     }
                 </tbody>
+                @if (editor.Items.Count > 0)
+                {
+                    <tfoot>
+                        <tr class="diag-receipt-qty-total">
+                            <td colspan="3" style="text-align: right;">@I18n.T("Total Count", "মোট সংখ্যা") <span class="diag-receipt-qty-kinds">(@QtyBreakdown())</span></td>
+                            <td class="num"><strong>@QtyTotal</strong></td>
+                            <td></td>
+                        </tr>
+                    </tfoot>
+                }
             </table>
 
             <div class="print-total">
                 <div><span>@I18n.T("Gross Subtotal"):</span> <strong>@I18n.FormatCurrency(grossTotal)</strong></div>
+                @if (TestOwnDiscount > 0)
+                {
+                    <div><span>@I18n.T("Test Discount", "টেস্ট ছাড়"):</span> <b>- @I18n.FormatCurrency(TestOwnDiscount)</b></div>
+                }
                 @if (HasPackage)
                 {
                     <div><span>@I18n.T("Offer Discount", "অফার ছাড়"):</span> <b>- @I18n.FormatCurrency(PackageOfferDiscount)</b></div>
                 }
-                @if (OrdinaryDiscount > 0)
+                @if (billLevelDiscount > 0)
                 {
-                    <div><span>@I18n.T("Discount"):</span> <b>- @I18n.FormatCurrency(OrdinaryDiscount)</b></div>
+                    <div><span>@I18n.T("Discount"):</span> <b>- @I18n.FormatCurrency(billLevelDiscount)</b></div>
                 }
                 @if (editor.PatientType == "2")
                 {
@@ -1553,11 +1655,63 @@
     private string currentPatientType = "1";
     private bool isIpdMode => currentPatientType == "2";
     private CashMemoDInvestigation editor = new() { TransDate = DateTime.Now, ModuleID = 2, PatientType = "1" };
+    // Published lab reports of the bill being edited: "Result print" shows only when at least one is published.
+    private BillScanInfo? billReport;
+
+    // Paid (or IPD), or the saved bill carries Authorized Release, as in the patient portal.
+    private bool ReportReleasable(BillScanInfo report) => report.Paid || (editor.Remarks?.Contains("[AUTH_RELEASE]") ?? false);
+
+    private Task PrintResultsAsync() => editor.ID > 0 ? ReportPrints.RequestAsync(editor.ID) : Task.CompletedTask;
     private List<CashMemoDInvestigation> recentMemos = [];
     private List<Service> availableServices = [];
     private List<DiagnosticRoomAssignment> roomAssignments = [];
     private Dictionary<int, Service> historicalBillServices = [];
     private Dictionary<int, Service> billingMaterials = [];
+
+    // A test removed from a saved bill: a sample already taken in a tube blocks it (reject the tube first);
+    // otherwise the tube no longer carries the test, and the tube's history says so.
+    private async Task ReleaseRemovedLineTubesAsync(HpmDbContext db, long[] removedLineIds, int user)
+    {
+        if (removedLineIds.Length == 0) return;
+        var links = await db.LabSpecimenTests.Include(x => x.Specimen)
+            .Where(x => removedLineIds.Contains(x.MemoItemID)).ToListAsync();
+        var taken = links.Where(x => x.Specimen!.Status is "Collected" or "Received").ToList();
+        if (taken.Count > 0)
+        {
+            var list = string.Join(", ", taken.Select(x => $"{ServiceName(x.ServiceID)} ({x.Specimen!.Barcode})").Distinct());
+            throw new InvalidOperationException(I18n.IsBangla
+                ? $"এই টেস্টের স্যাম্পল টিউবে নেওয়া হয়ে গেছে: {list}। টেস্টটা বাদ দিতে আগে Sample Collection-এ টিউবটা Reject করুন।"
+                : $"A sample was already taken for: {list}. Reject that tube in Sample Collection first, then remove the test.");
+        }
+        foreach (var tube in links.GroupBy(x => x.Specimen!))
+            db.LabSpecimenEvents.Add(new() { SpecimenID = tube.Key.ID, Action = "Test removed", UserID = user,
+                Reason = Clip("Removed from the bill: " + string.Join(", ", tube.Select(x => ServiceName(x.ServiceID)).Distinct()), 300) });
+        db.LabSpecimenTests.RemoveRange(links);
+    }
+
+    private static string Clip(string text, int max) => text.Length <= max ? text : text[..max];
+
+    // A test that takes no sample (Mantoux) is ready for its result at once: nothing waits in Sample Collection.
+    private static LabSampleCollection NewSampleRow(long memoId, int serviceId, string? ownType, int user)
+    {
+        if (!string.Equals(ownType, DiagnosticTestRouting.NoSample, StringComparison.OrdinalIgnoreCase))
+            return new() { MemoID = memoId, ServiceID = serviceId, SpecimenType = ownType ?? "Blood / Specimen", Status = "Pending" };
+        var now = DateTime.Now;
+        return new() { MemoID = memoId, ServiceID = serviceId, SpecimenType = DiagnosticTestRouting.NoSample, Status = "Received",
+            CollectedAt = now, CollectedBy = user, ReceivedAt = now, ReceivedBy = user };
+    }
+
+    // A test's own sample type (Service.Specimen_Type, e.g. "Urine", or "No sample" for the Mantoux test); tests without one stay "Blood / Specimen".
+    private static async Task<Dictionary<int, string>> TestSampleTypesAsync(HpmDbContext db, IEnumerable<int> serviceIds)
+    {
+        var ids = serviceIds.Distinct().ToArray();
+        if (ids.Length == 0) return [];
+        var rows = await db.Services.AsNoTracking()
+            .Where(x => ids.Contains(x.ID) && x.SpecimenType != null && x.SpecimenType != "")
+            .Select(x => new { x.ID, x.SpecimenType })
+            .ToListAsync();
+        return rows.ToDictionary(x => x.ID, x => x.SpecimenType!.Trim());
+    }
     private List<DiagnosticPackage> billPackages = [];
     private bool addingPackage;
     private bool HasPackage => editor.Items.Any(x => x.PackageId.HasValue);
@@ -1567,6 +1721,11 @@
     private bool StartsPackageAt(int index) => index == 0 || editor.Items[index - 1].PackageId != editor.Items[index].PackageId;
     private decimal discountableTotal;
     private bool NoDiscountableTests => editor.Items.Count > 0 && discountableTotal <= 0;
+
+    // A saved bill whose sample is taken or whose day has passed: only its due can be collected.
+    private DiagnosticBillLock.Reason billLock;
+    private long billLockMemoId;
+    private bool BillLocked => editor.ID > 0 && editor.ID == billLockMemoId && billLock != DiagnosticBillLock.Reason.None;
     private Dictionary<int, string> serviceCategoryNames = [];
     private Dictionary<int, ServiceCategory> serviceCategories = [];
     private List<DoctorsProfile> doctors = [];
@@ -1797,11 +1956,22 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        if (QueryBillId is > 0 && editor.ID != QueryBillId.Value)
+        // The requested bill is already open (it may be an IPD bill on a link without patientType).
+        if (QueryBillId is > 0 && editor.ID == QueryBillId.Value) return;
+        if (QueryBillId is > 0)
         {
             await using var billDb = await DbFactory.CreateDbContextAsync();
             var requestedBill = await billDb.EmergencyMemos.AsNoTracking().SingleOrDefaultAsync(x => x.ID == QueryBillId.Value && x.ModuleID == 2);
-            if (requestedBill != null) await SelectAsync(requestedBill);
+            // A scanned bill barcode opens the bill in its own mode (OPD or IPD).
+            var billType = NormalizePatientType(requestedBill?.PatientType);
+            if (requestedBill != null && billType != currentPatientType && (billType == "1" || canAccessIpd))
+            {
+                currentPatientType = billType;
+                Reset();
+                await LoadAsync();
+            }
+            if (requestedBill != null && (billType == "1" || canAccessIpd)) await SelectAsync(requestedBill);
+            else if (requestedBill != null) Fail(I18n.IsBangla ? "আইপিডি বিল খোলার অনুমতি নেই।" : "You do not have access to IPD bills.");
             else Fail(I18n.IsBangla ? "এই বিলটি পাওয়া যায়নি। বিল নম্বর ঠিক আছে কি না দেখুন, অথবা Diagnostic Bills তালিকা থেকে খুলুন।" : "This bill was not found. Check the bill number, or open it from Diagnostic Bills.");
             return;
         }
@@ -1851,6 +2021,7 @@
         catch { }
 
         doctors = await MasterCache.GetDoctorsWithNameAsync();
+        outsideDoctorNames = await DiagnosticReferral.RecentOutsideDoctorsAsync(db);
         var allUsers = await db.Users.AsNoTracking().ToListAsync();
         userNamesById = allUsers.ToDictionary(u => u.Id, u => u.GetEffectiveName());
         var roleAuthorizers = await UserManager.GetUsersInRoleAsync(RoleNames.Authorizer);
@@ -1862,6 +2033,10 @@
         await LoadRoomAssignmentsAsync(db);
         await LoadBillPackagesAsync(db);
         billingMaterials = await db.Services.AsNoTracking().Where(x => x.DiagnosticType == DiagnosticTestRouting.Material).ToDictionaryAsync(x => x.ID);
+        autoNeedle.Needle = billingMaterials.Values.Where(x => x.IsAutoNeedle).OrderBy(x => x.ID).FirstOrDefault();
+        autoNeedle.Materials = billingMaterials;
+        testSamples = (await db.LabTestSamples.AsNoTracking().OrderBy(x => x.ServiceID).ThenBy(x => x.SortOrder).ThenBy(x => x.ID).ToListAsync())
+            .GroupBy(x => x.ServiceID).ToDictionary(g => g.Key, g => (IReadOnlyList<LabTestSample>)g.ToList());
         await LoadPaymentMethodsAsync(db);
 
         recentMemos = await db.EmergencyMemos.AsNoTracking()
@@ -1977,14 +2152,14 @@
     {
         modalSearchQuery = e.Value?.ToString() ?? string.Empty;
         modalPageSize = 30;
-        await LoadModalMemosAsync();
+        await modalSearchDebouncer.RunAsync(LoadModalMemosAsync);
     }
 
     private async Task ClearModalSearchAsync()
     {
         modalSearchQuery = string.Empty;
         modalPageSize = 30;
-        await LoadModalMemosAsync();
+        await modalSearchDebouncer.RunNowAsync(LoadModalMemosAsync);
     }
 
     private async Task OnModalDateFromChanged(ChangeEventArgs e)
@@ -2147,6 +2322,8 @@
                 .SelectWithoutPhoto()
                 .SingleOrDefaultAsync();
         editor = NewMemo();
+        autoNeedle.Reset();
+        dueReceipts = [];
         discountPercent = 0;
         fixedDiscountAmount = 0;
         editor.EncounterID = encounter.ID;
@@ -2165,6 +2342,7 @@
         activeOrderId = order.ID;
         paidManuallyEdited = false;
         RecalculateTotals();
+        SyncAutoNeedle();
         Success(I18n.IsBangla ? $"ডাক্তারি অর্ডার #{order.ID} বিলিংয়ের জন্য লোড হয়েছে।" : $"Doctor order #{order.ID} loaded for billing.");
     }
 
@@ -2177,6 +2355,10 @@
     private bool showContactSuggestions = false;
     private bool hasMoreContactSuggestions = false;
 
+    private readonly SearchDebouncer patientIdSearchDebouncer = new();
+    private readonly SearchDebouncer contactSearchDebouncer = new();
+    private readonly SearchDebouncer modalSearchDebouncer = new();
+
     private DotNetObjectReference<DiagnosticBilling>? dotNetRef;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -2184,6 +2366,7 @@
         if (firstRender)
         {
             dotNetRef ??= DotNetObjectReference.Create(this);
+            try { await JS.InvokeVoidAsync("hpmLabScanner.register", dotNetRef); } catch { }
         }
         if (pendingFocusId is { } focusId)
         {
@@ -2206,7 +2389,7 @@
 
     private async Task ShowPatientIdSuggestionsAsync()
     {
-        await LoadPatientIdSuggestionsAsync();
+        await patientIdSearchDebouncer.RunNowAsync(LoadPatientIdSuggestionsAsync);
     }
 
     private async Task HandlePatientIdInputAsync(ChangeEventArgs e)
@@ -2223,7 +2406,7 @@
             // OPD: the box is only a search term; editor.PatientID is set when a patient is really loaded.
             patientIdSearch = val ?? string.Empty;
         }
-        await LoadPatientIdSuggestionsAsync();
+        await patientIdSearchDebouncer.RunAsync(LoadPatientIdSuggestionsAsync);
     }
 
     private async Task LoadPatientIdSuggestionsAsync()
@@ -2310,14 +2493,14 @@
 
     private async Task ShowContactSuggestionsAsync()
     {
-        await LoadContactSuggestionsAsync();
+        await contactSearchDebouncer.RunNowAsync(LoadContactSuggestionsAsync);
     }
 
     private async Task HandleContactInputAsync(ChangeEventArgs e)
     {
         editor.Contact = e.Value?.ToString();
         notFoundLookup = null;
-        await LoadContactSuggestionsAsync();
+        await contactSearchDebouncer.RunAsync(LoadContactSuggestionsAsync);
     }
 
     private async Task LoadContactSuggestionsAsync()
@@ -2394,8 +2577,51 @@
     {
         doctorSearchQuery = e.Value?.ToString() ?? string.Empty;
         editor.DoctorID = null;
+        editor.ReferredByName = null; // typing again: nothing is chosen until a doctor or "outside doctor" is picked
         visibleDoctorCount = DoctorBatchSize;
         showDoctorSuggestions = true;
+    }
+
+    // Outside doctor (another hospital, not in our list): the typed name is kept on the bill as written.
+    private bool IsOutsideDoctorSet => !editor.DoctorID.HasValue && !string.IsNullOrWhiteSpace(editor.ReferredByName);
+
+    private bool CanUseTypedAsOutsideDoctor =>
+        !editor.DoctorID.HasValue
+        && doctorSearchQuery.Trim() is { Length: >= 3 } typed
+        && !typed.StartsWith("DOC-", StringComparison.OrdinalIgnoreCase);
+
+    private void UseTypedAsOutsideDoctor()
+    {
+        if (!CanUseTypedAsOutsideDoctor) return;
+        // A name typed again keeps the spelling it was first saved with.
+        var name = DiagnosticReferral.SavedSpelling(outsideDoctorNames, doctorSearchQuery) ?? doctorSearchQuery.Trim();
+        if (name.Length > 100) name = name[..100];
+        SelectOutsideDoctor(name);
+    }
+
+    // Outside doctors typed on earlier bills: offered again so the same name is picked, not retyped.
+    private List<string> outsideDoctorNames = [];
+
+    private List<string> SavedOutsideMatches =>
+        editor.DoctorID.HasValue ? [] : DiagnosticReferral.Matching(outsideDoctorNames, doctorSearchQuery);
+
+    // "Use as outside doctor" is for a new name only; a saved one is listed by itself.
+    private bool ShowUseTypedOption =>
+        CanUseTypedAsOutsideDoctor && DiagnosticReferral.SavedSpelling(outsideDoctorNames, doctorSearchQuery) is null;
+
+    private void SelectOutsideDoctor(string name)
+    {
+        editor.DoctorID = null;
+        editor.ReferredByName = name;
+        doctorSearchQuery = name;
+        showDoctorSuggestions = false;
+    }
+
+    private void RememberOutsideDoctor(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return;
+        outsideDoctorNames.RemoveAll(x => string.Equals(x, name.Trim(), StringComparison.OrdinalIgnoreCase));
+        outsideDoctorNames.Insert(0, name.Trim());
     }
 
     private void ShowDoctorSuggestions()
@@ -2413,6 +2639,7 @@
     private void SelectDoctor(DoctorsProfile doctor)
     {
         editor.DoctorID = doctor.ID;
+        editor.ReferredByName = null;
         doctorSearchQuery = DoctorDisplayName(doctor);
         showDoctorSuggestions = false;
     }
@@ -2422,7 +2649,20 @@
         if (!string.Equals(e.Key, "Enter", StringComparison.OrdinalIgnoreCase)) return;
 
         var raw = doctorSearchQuery.Trim();
-        if (!raw.StartsWith("DOC-", StringComparison.OrdinalIgnoreCase)) return;
+        if (!raw.StartsWith("DOC-", StringComparison.OrdinalIgnoreCase))
+        {
+            // Enter keeps a typed name as an outside doctor only when no listed doctor matches it,
+            // so a listed doctor (and their commission) is never skipped by accident.
+            if (CanUseTypedAsOutsideDoctor && DoctorMatches.Count == 0)
+            {
+                var saved = SavedOutsideMatches;
+                if (DiagnosticReferral.SavedSpelling(outsideDoctorNames, raw) is { } exact) SelectOutsideDoctor(exact);
+                else if (saved.Count == 1) SelectOutsideDoctor(saved[0]);
+                else if (saved.Count == 0) UseTypedAsOutsideDoctor();
+                // several saved names match: the list stays open to pick one
+            }
+            return;
+        }
 
         if (!int.TryParse(raw[4..], out var doctorId) || doctorId <= 0)
         {
@@ -2452,6 +2692,7 @@
     private void ClearSelectedDoctor()
     {
         editor.DoctorID = null;
+        editor.ReferredByName = null;
         doctorSearchQuery = string.Empty;
         visibleDoctorCount = DoctorBatchSize;
         showDoctorSuggestions = false;
@@ -2460,7 +2701,7 @@
     private void SyncDoctorSearchFromSelection()
     {
         var doctor = doctors.FirstOrDefault(d => d.ID == editor.DoctorID);
-        doctorSearchQuery = doctor is null ? string.Empty : DoctorDisplayName(doctor);
+        doctorSearchQuery = doctor is not null ? DoctorDisplayName(doctor) : DiagnosticReferral.OutsideDoctor(editor) ?? string.Empty;
         showDoctorSuggestions = false;
     }
 
@@ -2477,6 +2718,7 @@
     {
         if (e.Key == "Enter")
         {
+            patientIdSearchDebouncer.Cancel();
             showPatientIdSuggestions = false;
             await LoadPatientAsync();
         }
@@ -2488,6 +2730,8 @@
 
     private async Task SelectPatientFromSuggestionAsync(Registration patient)
     {
+        patientIdSearchDebouncer.Cancel();
+        contactSearchDebouncer.Cancel();
         showPatientIdSuggestions = false;
         await SmartSearchPatientAsync(patient.PatientID);
     }
@@ -2508,6 +2752,7 @@
     {
         if (e.Key == "Enter")
         {
+            contactSearchDebouncer.Cancel();
             await LoadPatientByContactAsync();
         }
     }
@@ -2533,6 +2778,19 @@
         if (string.IsNullOrWhiteSpace(lookup)) return;
         lookup = lookup.Trim();
         notFoundLookup = null;
+        if (DiscountCardService.LooksLikeCardNo(lookup))
+        {
+            showPatientIdSuggestions = false;
+            showContactSuggestions = false;
+            patientIdSearchDebouncer.Cancel();
+            contactSearchDebouncer.Cancel();
+            // The card number is not a patient: clear it from the box it was scanned into.
+            if (string.Equals(patientIdSearch?.Trim(), lookup, StringComparison.OrdinalIgnoreCase)) patientIdSearch = string.Empty;
+            if (string.Equals(editor.Contact?.Trim(), lookup, StringComparison.OrdinalIgnoreCase)) editor.Contact = null;
+            scanCardNo = DiscountCardService.NormalizeCardNo(lookup);
+            scanCardAt = DateTime.UtcNow.Ticks;
+            return;
+        }
 
         // A saved bill is loaded: look the patient up on a new memo instead of rewriting that bill's patient.
         if (editor.ID > 0) Reset();
@@ -2723,9 +2981,10 @@
     private string AgeUnitText =>
         PatientBirthDate.TryParseAge(editor.Age, out _, out var unit) ? unit.ToString() : ageUnit;
 
-    private void OnAgeValueInput(ChangeEventArgs e)
+    // Takes the box text as typed; LiveNumberInput keeps it, so fast typing is not overwritten.
+    private void OnAgeValueInput(string? text)
     {
-        var digits = new string((e.Value?.ToString() ?? string.Empty).Where(char.IsDigit).Take(3).ToArray());
+        var digits = new string((text ?? string.Empty).Where(char.IsDigit).Take(3).ToArray());
         ageUnit = AgeUnitText;
         editor.Age = digits.Length == 0 ? string.Empty : $"{int.Parse(digits)}{ageUnit}";
     }
@@ -2865,13 +3124,31 @@
         OpenNewPatientModal(mobile);
     }
 
-    private void OpenNewPatientModal(string? contact)
+    private void OpenNewPatientModal(string? contact, DiscountCardScanDialog.Prefill? card = null)
     {
         newPatientInitialContact = contact
             ?? (string.IsNullOrWhiteSpace(editor.PatientID) ? NormalizeBangladeshMobile(editor.Contact) ?? editor.Contact : null);
+        cardPrefill = card;
         showPatientIdSuggestions = false;
         showContactSuggestions = false;
         showNewPatientModal = true;
+    }
+
+    // A discount card (DC…) scanned into the patient search: the popup offers its holders, or registration.
+    private string? scanCardNo;
+    private long scanCardAt;
+    private DiscountCardScanDialog.Prefill? cardPrefill;
+
+    private async Task OpenCardPatientAsync(string patientId)
+    {
+        scanCardNo = null;
+        await SmartSearchPatientAsync(patientId);
+    }
+
+    private void RegisterCardHolder(DiscountCardScanDialog.Prefill card)
+    {
+        scanCardNo = null;
+        OpenNewPatientModal(NormalizeBangladeshMobile(card.Phone) ?? card.Phone?.Trim() ?? "", card);
     }
 
     // The registered patient goes straight onto this bill.
@@ -2920,11 +3197,11 @@
         }
 
         return tests.Concat(packages)
-            .Where(option => option.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || option.Code.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || option.Test?.ID.ToString().Contains(query) == true)
-            .OrderByDescending(option => string.Equals(option.Code, query, StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(option => string.Equals(option.Name, query, StringComparison.OrdinalIgnoreCase))
+            .Select(option => (Option: option, Rank: BillingSearchRanking.Rank(option.Name, option.Code, option.Test?.ID.ToString(), query)))
+            .Where(x => x.Rank != BillingSearchRanking.NoMatch)
+            .OrderBy(x => x.Rank)
+            .ThenBy(x => x.Option.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(x => x.Option)
             .Take(40).ToList();
     }
 
@@ -3031,7 +3308,7 @@
 
     private async Task AddItemAsync()
     {
-        if (addingPackage || saving) return;
+        if (addingPackage || saving || BillLocked) return;
         if (selectedTestId <= 0)
         {
             // Only an exact name / ID / code counts as a choice; a partial match could bill the wrong test.
@@ -3137,6 +3414,7 @@
 
         ResetItemEntry();
         RecalculateTotals();
+        SyncAutoNeedle();
     }
 
     private async Task LoadBillPackagesAsync(HpmDbContext db) =>
@@ -3144,7 +3422,7 @@
 
     private async Task AddPackageAsync(DiagnosticPackage choice)
     {
-        if (addingPackage || saving || activeOrderId.HasValue) return;
+        if (addingPackage || saving || activeOrderId.HasValue || BillLocked) return;
         var targetBill = editor;
         addingPackage = true;
         try
@@ -3167,6 +3445,7 @@
 
             if (editor.Items.Any(x => x.PackageId == package.Id))
                 throw new InvalidOperationException($"{package.Name} is already on this bill.");
+            autoNeedle.YieldTo(editor.Items, lines.Select(line => line.TestID));
             var duplicate = lines.FirstOrDefault(line => editor.Items.Any(x => x.TestID == line.TestID));
             if (duplicate is not null)
                 throw new InvalidOperationException($"{services[duplicate.TestID].Name} is already on this bill. Remove the existing item or package first.");
@@ -3183,6 +3462,7 @@
             }
             ResetItemEntry();
             RecalculateTotals();
+            SyncAutoNeedle();
         }
         catch (InvalidOperationException ex) { Fail(ex.Message); }
         catch (DbException ex)
@@ -3195,7 +3475,7 @@
 
     private async Task RemoveItemAsync(int index)
     {
-        if (index < 0 || index >= editor.Items.Count) return;
+        if (BillLocked || index < 0 || index >= editor.Items.Count) return;
         var targetBill = editor;
         var item = editor.Items[index];
         if (item.PackageId is int packageId)
@@ -3206,15 +3486,20 @@
             editor.Items.RemoveAll(x => x.PackageId == packageId);
         }
         else
+        {
+            // A needle the counter removes by hand stays off this bill.
+            autoNeedle.NoteRemoved(item);
             editor.Items.Remove(item);
+        }
 
         for (var i = 0; i < editor.Items.Count; i++) editor.Items[i].SLNo = i + 1;
         RecalculateTotals();
+        SyncAutoNeedle();
     }
 
     private async Task ClearAllItems()
     {
-        if (editor.Items.Count == 0) return;
+        if (editor.Items.Count == 0 || BillLocked) return;
         var ok = await JS.InvokeAsync<bool>("hpm.confirm",
             I18n.IsBangla ? $"বিলের {editor.Items.Count}টি টেস্টই মুছে যাবে।" : $"All {editor.Items.Count} test(s) will be removed from this bill.",
             new
@@ -3226,7 +3511,51 @@
             });
         if (!ok) return;
         editor.Items.Clear();
+        autoNeedle.Reset();
         RecalculateTotals();
+    }
+
+    // The needle and the tests' auto materials (tubes, urine pots) from Investigations Setup, added once to a new OPD bill.
+    private readonly DiagnosticAutoNeedle autoNeedle = new();
+
+    private void SyncAutoNeedle()
+    {
+        var bloodTests = availableServices.Where(x => x.NeedsBlood).Select(x => x.ID).ToHashSet();
+        var materials = availableServices.Where(x => x.AutoMaterialID.HasValue).ToDictionary(x => x.ID, x => x.AutoMaterialID);
+        var ownMaterial = availableServices.Where(x => x.OwnAutoMaterial).Select(x => x.ID).ToHashSet();
+        var tubeGroups = availableServices.Where(x => !string.IsNullOrWhiteSpace(x.TubeGroup)).ToDictionary(x => x.ID, x => x.TubeGroup);
+        if (autoNeedle.Sync(editor.Items, isNewBill: editor.ID == 0, isOpd: !isIpdMode, bloodTests.Contains, materials.GetValueOrDefault, SamplesOf, ownMaterial.Contains,
+                tubeGroups.GetValueOrDefault))
+            RecalculateTotals();
+        KeepMaterialsLast(editor.Items);
+    }
+
+    /// <summary>
+    /// Materials (needle, tubes, pots) outside a package go below the tests, in the order they were added, however
+    /// the bill was entered; the serial numbers follow. A material inside a package stays with its package.
+    /// </summary>
+    private void KeepMaterialsLast(List<CashMemoSubDInvestigation> items)
+    {
+        bool Loose(CashMemoSubDInvestigation x) => !x.PackageId.HasValue && billingMaterials.ContainsKey(x.TestID);
+        var ordered = items.Where(x => !Loose(x)).Concat(items.Where(Loose)).ToList();
+        if (ordered.SequenceEqual(items)) return;
+        items.Clear();
+        items.AddRange(ordered);
+        for (var i = 0; i < items.Count; i++) items[i].SLNo = i + 1;
+    }
+
+    // Tests taken in several samples (OGTT: Fasting, 1 h, 2 h), from Investigations Setup.
+    private Dictionary<int, IReadOnlyList<LabTestSample>> testSamples = [];
+
+    private IReadOnlyList<LabTestSample> SamplesOf(int serviceId) => testSamples.GetValueOrDefault(serviceId) ?? [];
+
+    /// <summary>One line per sample under the test on the bill; the tube is named when the samples go in different tubes.</summary>
+    private IEnumerable<string> SampleLines(IReadOnlyList<LabTestSample> samples)
+    {
+        var mixed = samples.Select(x => x.MaterialID).Distinct().Count() > 1;
+        return samples.Select(x => mixed && x.MaterialID is int id && billingMaterials.TryGetValue(id, out var tube)
+            ? $"{x.Label} ({tube.Name})"
+            : x.Label);
     }
 
     private void RecalculateTotals()
@@ -3270,17 +3599,44 @@
     }
 
     private List<DiagnosticBillDiscount.Line> BuildDiscountLines() => editor.Items
-        .Select(x => new DiagnosticBillDiscount.Line(
-            x.Rate * x.Quantity,
-            x.PackageId.HasValue || DiagnosticTestRouting.IsDiscountExcluded(availableServices.FirstOrDefault(s => s.ID == x.TestID)),
-            x.DiscountPercent))
+        .Select(x => new DiagnosticBillDiscount.Line(x.Rate * x.Quantity, TakesNoDiscount(x), x.DiscountPercent))
         .ToList();
+
+    // Package rows have their own price; "Not Applicable" tests and materials (needle, tube, pot) take no discount.
+    private bool TakesNoDiscount(CashMemoSubDInvestigation item) =>
+        item.PackageId.HasValue || billingMaterials.ContainsKey(item.TestID)
+        || DiagnosticTestRouting.IsDiscountExcluded(availableServices.FirstOrDefault(s => s.ID == item.TestID));
 
     /// <summary>Discount the test's own % gives (shown on the test row and the receipt).</summary>
     private decimal OwnItemDiscount(CashMemoSubDInvestigation item) =>
-        item.PackageId.HasValue || DiagnosticTestRouting.IsDiscountExcluded(availableServices.FirstOrDefault(s => s.ID == item.TestID))
-            ? 0m
-            : DiagnosticBillDiscount.ItemDiscount(item.Rate * item.Quantity, item.DiscountPercent);
+        TakesNoDiscount(item) ? 0m : DiagnosticBillDiscount.ItemDiscount(item.Rate * item.Quantity, item.DiscountPercent);
+
+    // A test's own discount can be set on its row in Selected tests: not on materials, packages,
+    // "Not Applicable" tests or IPD bills (IPD discounts are given on the final bill).
+    private bool CanEditRowDiscount(CashMemoSubDInvestigation item) => !isIpdMode && !BillLocked && !TakesNoDiscount(item);
+
+    // While typing: apply each valid 0–100 value at once so Amount and Payable follow the keys.
+    // Empty or half-typed text waits for the change event, which also reports a wrong value.
+    private void PreviewRowDiscount(CashMemoSubDInvestigation item, string? text)
+    {
+        if (!CanEditRowDiscount(item) || !TryParseRate((text ?? string.Empty).Trim(), out var pct) || pct < 0 || pct > 100) return;
+        item.DiscountPercent = pct > 0 ? pct : null;
+        RecalculateTotals();
+    }
+
+    private void SetRowDiscount(CashMemoSubDInvestigation item, string? text)
+    {
+        if (!CanEditRowDiscount(item)) return;
+        var trimmed = (text ?? string.Empty).Trim();
+        if (trimmed.Length == 0) item.DiscountPercent = null;
+        else if (TryParseRate(trimmed, out var pct) && pct >= 0 && pct <= 100) item.DiscountPercent = pct > 0 ? pct : null;
+        else
+        {
+            Fail(I18n.IsBangla ? "টেস্টের ছাড় ০ থেকে ১০০%-এর মধ্যে লিখুন।" : "Enter the test discount as 0 to 100%.",
+                null, I18n.IsBangla ? "ছাড় % ঠিক করুন" : "Check the discount %");
+        }
+        RecalculateTotals();
+    }
 
     private void HandleDiscountPercentChange(ChangeEventArgs e)
     {
@@ -3301,7 +3657,16 @@
         RecalculateTotals();
     }
 
-    private void PaidChanged() => paidManuallyEdited = true;
+    // Received follows the keys: an emptied box means nothing received (0), so the whole payable becomes due.
+    // Half-typed text such as "12." keeps the last number until it parses.
+    private void PaidTyped(string? text)
+    {
+        var t = (text ?? string.Empty).Trim();
+        if (t.Length == 0) editor.Paid = 0;
+        else if (TryParseRate(t, out var paid) && paid >= 0) editor.Paid = paid;
+        else return;
+        paidManuallyEdited = true;
+    }
 
     private async Task<bool> SaveBillAsync(bool printAfterSave)
     {
@@ -3385,15 +3750,20 @@
         }
         if (!ValidatePatientDemographics()) return false;
         // A typed but not picked doctor used to be saved silently as "Self", losing the referral (and its commission).
-        if (!editor.DoctorID.HasValue && !string.IsNullOrWhiteSpace(doctorSearchQuery))
+        // An outside doctor counts as chosen only when "Use as outside doctor" (or Enter) kept the name as shown.
+        if (!editor.DoctorID.HasValue && !string.IsNullOrWhiteSpace(doctorSearchQuery)
+            && !string.Equals(editor.ReferredByName?.Trim(), doctorSearchQuery.Trim(), StringComparison.Ordinal))
         {
             Fail(I18n.IsBangla
-                    ? $"রেফার করা ডাক্তার \"{doctorSearchQuery.Trim()}\" তালিকা থেকে বেছে নেওয়া হয়নি। তালিকা থেকে ডাক্তার বেছে নিন, অথবা \"Walk-in / None\" বেছে নিন (Self)।"
-                    : $"Referred doctor \"{doctorSearchQuery.Trim()}\" was typed but not picked. Pick the doctor from the list, or choose \"Walk-in / None\" to save as Self.",
+                    ? $"রেফার করা ডাক্তার \"{doctorSearchQuery.Trim()}\" বেছে নেওয়া হয়নি। তালিকা থেকে ডাক্তার বেছে নিন; আমাদের তালিকায় না থাকলে \"বাইরের ডাক্তার হিসেবে রাখুন\" চাপুন; অথবা \"Walk-in / None\" বেছে নিন (Self)।"
+                    : $"Referred doctor \"{doctorSearchQuery.Trim()}\" was typed but not picked. Pick the doctor from the list; if they are not in our list, choose \"Use as outside doctor\"; or choose \"Walk-in / None\" to save as Self.",
                 null, I18n.IsBangla ? "ডাক্তার বেছে নিন" : "Pick the referring doctor");
+            focusAfterAlertId = "diag-doctor-input";
             showDoctorSuggestions = true;
             return false;
         }
+        // A listed doctor always wins; the hand-typed name is kept only without one.
+        editor.ReferredByName = DiagnosticReferral.OutsideDoctor(editor);
         RecalculateTotals();
         var calculatedTotal = grossTotal;
         editor.PatientType = currentPatientType;
@@ -3434,6 +3804,8 @@
             grossTotal = calculatedTotal;
             netPayable = revenueAmount;
             editor.DiscountBy = string.IsNullOrWhiteSpace(editor.DiscountBy) ? null : editor.DiscountBy.Trim();
+            // Keep the bill % so the bill reopens showing "50 %" rather than only the Taka it came to.
+            editor.BillDiscountPercent = !isIpdMode && discountPercent > 0 ? discountPercent : null;
             editor.ModuleID = 2; // Diagnostic Module
 
             await using var strategyDb = await DbFactory.CreateDbContextAsync();
@@ -3492,15 +3864,10 @@
                     db.EmergencyMemos.Add(editor);
                     await db.SaveChangesAsync();
 
+                    var newSampleTypes = await TestSampleTypesAsync(db, editor.Items.Select(x => x.TestID));
                     foreach (var item in editor.Items.Where(x => !billingMaterials.ContainsKey(x.TestID)).DistinctBy(x => x.TestID))
                     {
-                        db.LabSampleCollections.Add(new LabSampleCollection
-                        {
-                            MemoID = editor.ID,
-                            ServiceID = item.TestID,
-                            SpecimenType = "Blood / Specimen",
-                            Status = "Pending"
-                        });
+                        db.LabSampleCollections.Add(NewSampleRow(editor.ID, item.TestID, newSampleTypes.GetValueOrDefault(item.TestID), userId));
                     }
                     await db.SaveChangesAsync();
                 }
@@ -3522,6 +3889,12 @@
                     var oldBillPaid = oldPaid - dueCollected;
                     dueCashBefore = dueCash;
 
+                    // Sample taken or day passed: the bill stays as billed; only a due can be collected on it.
+                    var lockReason = await DiagnosticBillLock.ReasonAsync(db, existing.ID, existing.TransDate, DateTime.Now);
+                    var locked = lockReason != DiagnosticBillLock.Reason.None;
+                    if (locked && (!oldLines.SequenceEqual(newLines) || oldRevenue != revenueAmount || editor.Paid < oldPaid))
+                        throw new InvalidOperationException(DiagnosticBillLock.Message(lockReason, existing.TransDate, I18n.IsBangla));
+
                     if (!isIpdMode && editor.Paid > oldPaid)
                     {
                         // Due collection: only the increase is new money, taken today by the selected method.
@@ -3539,6 +3912,7 @@
                                 : $"{dueCollected:N2} of this bill was collected later as due receipts; Paid cannot be set below that.");
                     }
 
+                    if (locked && dueIncrement == 0) { billMethod = oldMethod; billRef = oldRef; }
                     var oldBillAccount = await AccountingSetup.PaymentAccountIdAsync(db, oldMethod);
                     var newBillAccount = await AccountingSetup.PaymentAccountIdAsync(db, billMethod);
                     var billReference = $"DIAGNOSTIC:{existing.ID}";
@@ -3550,7 +3924,15 @@
                                   || billPaid != oldBillPaid
                                   || (billPaid > 0 && oldBillAccount != newBillAccount);
 
+                    var asBilled = db.Entry(existing).CurrentValues.Clone();
                     db.Entry(existing).CurrentValues.SetValues(editor);
+                    if (locked)
+                    {
+                        // Keep every field as billed except what was received.
+                        var received = existing.Paid;
+                        db.Entry(existing).CurrentValues.SetValues(asBilled);
+                        existing.Paid = received;
+                    }
                     if (dueIncrement > 0)
                     {
                         // The memo keeps how the bill itself was paid (returns refund through it); the
@@ -3558,8 +3940,11 @@
                         existing.PaymentMethod = oldMethodRaw;
                         existing.PaymentRef = oldRef;
                     }
+                    if (!locked)
+                    {
                     var savedItems = existing.Items.ToDictionary(x => x.ID);
                     var retainedIds = editor.Items.Where(x => x.ID != 0).Select(x => x.ID).ToHashSet();
+                    await ReleaseRemovedLineTubesAsync(db, savedItems.Values.Where(x => !retainedIds.Contains(x.ID)).Select(x => x.ID).ToArray(), userId);
                     db.EmergencyMemoItems.RemoveRange(savedItems.Values.Where(x => !retainedIds.Contains(x.ID)));
                     var movedItems = editor.Items.Where(x => x.ID != 0 && savedItems[x.ID].SLNo != x.SLNo).ToList();
                     if (movedItems.Count > 0 || savedItems.Count != retainedIds.Count)
@@ -3582,12 +3967,14 @@
                         db.EmergencyMemoItems.Add(line);
                         persistedItems[item.SLNo] = line;
                     }
+                    }
 
                     var orderedServiceIds = editor.Items.Where(x => !billingMaterials.ContainsKey(x.TestID)).Select(x => x.TestID).Distinct().ToArray();
                     var samples = await db.LabSampleCollections.Where(x => x.MemoID == existing.ID).ToListAsync();
                     db.LabSampleCollections.RemoveRange(samples.Where(x => !orderedServiceIds.Contains(x.ServiceID)));
+                    var addedSampleTypes = await TestSampleTypesAsync(db, orderedServiceIds);
                     foreach (var serviceId in orderedServiceIds.Where(serviceId => samples.All(x => x.ServiceID != serviceId)))
-                        db.LabSampleCollections.Add(new LabSampleCollection { MemoID = existing.ID, ServiceID = serviceId, SpecimenType = "Blood / Specimen", Status = "Pending" });
+                        db.LabSampleCollections.Add(NewSampleRow(existing.ID, serviceId, addedSampleTypes.GetValueOrDefault(serviceId), userId));
 
                     var resultsToRemove = db.LabTestResults.Where(x => x.MemoID == existing.ID);
                     if (orderedServiceIds.Length > 0)
@@ -3683,6 +4070,7 @@
                 await tx.CommitAsync();
                 savedMemoId = editor.ID;
             });
+            RememberOutsideDoctor(editor.ReferredByName);
         }
         catch (Exception ex)
         {
@@ -3772,6 +4160,7 @@
         if (full != null)
         {
             full.Items = full.Items.OrderBy(x => x.SLNo).ToList();
+            KeepMaterialsLast(full.Items);
             var catalogIds = availableServices.Select(service => service.ID).ToHashSet();
             var historicalIds = full.Items.Select(item => item.TestID).Distinct().Where(id => !catalogIds.Contains(id)).ToArray();
             var historical = historicalIds.Length == 0
@@ -3779,6 +4168,10 @@
                 : await db.Services.AsNoTracking().Where(service => EF.Constant(historicalIds).Contains(service.ID)).ToDictionaryAsync(service => service.ID);
             await LoadRoomAssignmentsAsync(db);
             editor = full;
+            autoNeedle.Reset();
+            dueReceipts = await DiagnosticDueReceipts.LoadAsync(db, full.ID);
+            try { billReport = await BillScan.LoadAsync(full.ID); }
+            catch (Exception ex) { billReport = null; Logger.LogWarning(ex, "Could not read the report status of bill {BillId}.", full.ID); }
             historicalBillServices = historical;
             if (full.Items.Any(x => x.PackageId.HasValue))
             {
@@ -3787,6 +4180,8 @@
                 foreach (var material in materials) billingMaterials[material.ID] = material;
             }
             activeOrderId = await db.DiagnosticOrders.AsNoTracking().Where(x => x.BilledMemoID == full.ID).Select(x => (long?)x.ID).SingleOrDefaultAsync();
+            billLock = await DiagnosticBillLock.ReasonAsync(db, full.ID, full.TransDate, DateTime.Now);
+            billLockMemoId = full.ID;
             paidManuallyEdited = true;
             authorizeReleaseWithDue = !string.IsNullOrWhiteSpace(editor.Remarks) && editor.Remarks.Contains("[AUTH_RELEASE]");
             SyncDoctorSearchFromSelection();
@@ -3794,10 +4189,15 @@
             testSearchQuery = string.Empty;
             showTestSuggestions = false;
             highlightedTestIndex = 0;
-            discountPercent = 0;
-            // The saved discount = the tests' own % + the bill discount; reopen the bill part as an amount.
+            // The saved discount = the tests' own % + the bill discount (% + amount). Reopen the bill % as it was
+            // entered and the rest as an amount; if the % no longer fits the saved discount, show it all as an amount.
             var ownTestDiscount = full.Items.Sum(OwnItemDiscount);
-            fixedDiscountAmount = Math.Max(0, full.Discount - ownTestDiscount - PackageOfferDiscount);
+            var savedBillPart = Math.Max(0, full.Discount - ownTestDiscount - PackageOfferDiscount);
+            var savedPercent = full.BillDiscountPercent is > 0m and <= 100m ? full.BillDiscountPercent.Value : 0m;
+            var percentPart = savedPercent > 0 ? DiagnosticBillDiscount.Calculate(BuildDiscountLines(), savedPercent, 0).BillDiscount : 0m;
+            if (percentPart > savedBillPart + 0.01m) { savedPercent = 0; percentPart = 0; }
+            discountPercent = savedPercent;
+            fixedDiscountAmount = Math.Max(0, savedBillPart - percentPart);
             RecalculateTotals();
             loadedBillSignature = BillSignature();
             message = "";
@@ -3806,6 +4206,7 @@
 
     private async Task DeleteAsync()
     {
+        if (BillLocked) { Fail(DiagnosticBillLock.Message(billLock, editor.TransDate, I18n.IsBangla)); return; }
         var confirmMsg = I18n.IsBangla ? $"ডায়াগনস্টিক মেমো #{editor.ID} মুছে ফেলতে চান?" : $"Delete diagnostic memo #{editor.ID}?";
         if (!await JS.InvokeAsync<bool>("hpm.confirm", confirmMsg)) return;
         var reason = await JS.InvokeAsync<string?>("hpm.prompt", I18n.IsBangla ? "এই মেমোটি বাতিলের কারণ:" : "Reason for reversing this diagnostic memo:");
@@ -3829,6 +4230,9 @@
                 {
                     if (await db.DiagnosticCashMemoReturns.AnyAsync(x => x.MemoID == entity.ID))
                         throw new InvalidOperationException("A memo with posted returns cannot be deleted.");
+                    var lockReason = await DiagnosticBillLock.ReasonAsync(db, entity.ID, entity.TransDate, DateTime.Now);
+                    if (lockReason != DiagnosticBillLock.Reason.None)
+                        throw new InvalidOperationException(DiagnosticBillLock.Message(lockReason, entity.TransDate, I18n.IsBangla));
                     var userId = await CurrentUserIdAsync();
                     await OperationalAccounting.ReverseRevenueAsync(db, "Diagnostic Memo", $"DIAGNOSTIC:{entity.ID}", entity.ID,
                         Math.Max(0, entity.Total - entity.Discount), entity.TransDate, userId, reason,
@@ -3853,9 +4257,20 @@
                         db.IpdPatientServiceItems.RemoveRange(ipdLines);
                     }
                     var samples = await db.LabSampleCollections.Where(x => x.MemoID == entity.ID).ToListAsync();
-                    var results = await db.LabTestResults.Where(x => x.MemoID == entity.ID).ToListAsync();
+                    var results = await db.LabTestResults.IgnoreQueryFilters().Where(x => x.MemoID == entity.ID).ToListAsync();
                     var diagnosticOrder = await db.DiagnosticOrders.SingleOrDefaultAsync(x => x.BilledMemoID == entity.ID);
                     if (diagnosticOrder is not null) { diagnosticOrder.BilledMemoID = null; diagnosticOrder.Status = "Pending"; }
+                    // Specimen tubes (and their test links and history) point at the bill and its tests;
+                    // they must go first or the database refuses to delete the bill.
+                    var tubes = await db.LabSpecimens.Where(x => x.MemoID == entity.ID).ToListAsync();
+                    var tubeIds = tubes.Select(x => x.ID).ToArray();
+                    var itemIds = entity.Items.Select(x => x.ID).ToArray();
+                    var tubeTests = await db.LabSpecimenTests
+                        .Where(x => EF.Constant(tubeIds).Contains(x.SpecimenID) || EF.Constant(itemIds).Contains(x.MemoItemID)).ToListAsync();
+                    var tubeEvents = tubeIds.Length == 0 ? [] : await db.LabSpecimenEvents.Where(x => EF.Constant(tubeIds).Contains(x.SpecimenID)).ToListAsync();
+                    db.LabSpecimenEvents.RemoveRange(tubeEvents);
+                    db.LabSpecimenTests.RemoveRange(tubeTests);
+                    db.LabSpecimens.RemoveRange(tubes);
                     db.LabSampleCollections.RemoveRange(samples);
                     db.LabTestResults.RemoveRange(results);
                     db.EmergencyMemos.Remove(entity);
@@ -3900,6 +4315,17 @@
         return DiagnosticRoomRouting.Resolve(tests, serviceCategories, roomAssignments);
     }
 
+    [JSInvokable]
+    public async Task HandleBarcodeScanAsync(string rawCode)
+    {
+        if (string.IsNullOrWhiteSpace(rawCode) || showAlertModal) return;
+        diagScanQuery = rawCode.Trim();
+        await ProcessDiagScanAsync();
+        var tone = messageClass.Contains("danger", StringComparison.OrdinalIgnoreCase) ? "error" : "received";
+        try { await JS.InvokeVoidAsync("hpmLabScanner.playBeep", tone); } catch { }
+        await InvokeAsync(StateHasChanged);
+    }
+
     private async Task ProcessDiagScanAsync()
     {
         if (string.IsNullOrWhiteSpace(diagScanQuery)) return;
@@ -3912,6 +4338,7 @@
             {
                 if (p.StartsWith("REG:", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (editor.ID != 0) Reset();
                     editor.PatientID = p.Substring(4).Trim();
                     await LoadPatientAsync();
                     diagScanQuery = "";
@@ -3925,7 +4352,16 @@
         }
 
         long parsedId = 0;
-        if (raw.StartsWith("HPM:LAB|", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("HPM:TUBE|", StringComparison.OrdinalIgnoreCase))
+        if (LabTubeCode.IsTubeCode(raw))
+        {
+            await using var tubeDb = await DbFactory.CreateDbContextAsync();
+            var tubeMemoId = await tubeDb.LabSpecimens.AsNoTracking()
+                .Where(x => x.Barcode == raw)
+                .Select(x => (long?)x.MemoID)
+                .FirstOrDefaultAsync();
+            if (tubeMemoId.HasValue) parsedId = tubeMemoId.Value;
+        }
+        else if (raw.StartsWith("HPM:LAB|", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("HPM:TUBE|", StringComparison.OrdinalIgnoreCase))
         {
             var parts = raw.Split('|');
             foreach (var p in parts)
@@ -3964,9 +4400,14 @@
             {
                 await SelectAsync(found);
                 diagScanQuery = "";
-                Success(I18n.IsBangla ? $"ডায়াগনস্টিক মেমো #{parsedId} লোড করা হয়েছে।" : $"Diagnostic memo #{parsedId} loaded.");
+                Success(I18n.IsBangla ? $"ডায়াগনস্টিক বিল B{parsedId:D8} লোড করা হয়েছে।" : $"Diagnostic bill B{parsedId:D8} loaded.");
                 return;
             }
+        }
+
+        if (editor.ID != 0 && (raw.StartsWith("P", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("REG", StringComparison.OrdinalIgnoreCase)))
+        {
+            Reset();
         }
 
         if (editor.ID == 0)
@@ -3981,6 +4422,7 @@
                 editor.PatientID = raw;
                 await LoadPatientAsync();
             }
+            diagScanQuery = "";
         }
     }
 
@@ -3996,6 +4438,8 @@
         showPatientIdSuggestions = false;
         PatientSelection.Clear();
         editor = NewMemo();
+        autoNeedle.Reset();
+        dueReceipts = [];
         ageUnit = "Y";
         sameContactCount = 0;
         patientIdSearch = string.Empty;
@@ -4040,7 +4484,38 @@
         currentPatientType = type;
         editor.PatientType = type;
         RecalculateTotals();
+        SyncAutoNeedle();
         StateHasChanged();
+    }
+
+    // A test taken as several samples (OGTT: fasting, 2 hours after) counts once per sample.
+    private int ItemCount(CashMemoSubDInvestigation item) => item.Quantity * Math.Max(1, SamplesOf(item.TestID).Count);
+
+    private int QtyTotal => editor.Items.Sum(ItemCount);
+
+    // The count by kind, for the bill: "Pat: 6 + Img: 2 + Mat: 3" (Spl for ECG, Echo and other special tests).
+    private string QtyBreakdown() => string.Join(" + ", editor.Items
+        .GroupBy(x => TestKind(x.TestID))
+        .Select(g => (Kind: g.Key, Qty: g.Sum(ItemCount)))
+        .OrderBy(x => Array.IndexOf(TestKinds, x.Kind) is var i and >= 0 ? i : TestKinds.Length)
+        .Select(x => $"{x.Kind}: {x.Qty}"));
+
+    private static readonly string[] TestKinds = ["Pat", "Img", "Spl", "Mat"];
+
+    private string TestKind(int id)
+    {
+        var s = billingMaterials.GetValueOrDefault(id) ?? historicalBillServices.GetValueOrDefault(id) ?? availableServices.FirstOrDefault(x => x.ID == id);
+        return s == null ? "Other" : DiagnosticTestRouting.CodePrefix(s, CategoryById(s.CategoryID)) switch
+        {
+            "PAT" => "Pat", "SPL" => "Spl", "MAT" => "Mat", _ => "Img"
+        };
+    }
+
+    // The same code as Investigations Setup: PAT-1551, IMG-1300, SPL-…, MAT-….
+    private string TestCode(int id)
+    {
+        var s = billingMaterials.GetValueOrDefault(id) ?? historicalBillServices.GetValueOrDefault(id) ?? availableServices.FirstOrDefault(x => x.ID == id);
+        return s == null ? $"#{id}" : DiagnosticTestRouting.FormatCode(s, CategoryById(s.CategoryID));
     }
 
     private string ServiceName(int id)
@@ -4054,10 +4529,10 @@
     {
         var d = doctors.FirstOrDefault(x => x.ID == id);
         if (d == null) return I18n.IsBangla ? "সেলফ / সাধারণ ডাক্তার" : "Self / OPD Doctor";
-        var code = $"(D{d.ID:D4})";
+        // The receipt shows the doctor's name and degree, not the internal doctor code.
         var degree = !string.IsNullOrWhiteSpace(d.Degree) ? $", {d.Degree}" : "";
         var titleName = string.Join(" ", new[] { d.Title, d.Name }.Where(s => !string.IsNullOrWhiteSpace(s)));
-        return $"{code} {titleName}{degree}";
+        return $"{titleName}{degree}";
     }
 
     private string currentUserDisplayName = "";
@@ -4074,15 +4549,18 @@
         return !string.IsNullOrWhiteSpace(currentUserDisplayName) ? currentUserDisplayName : "System User";
     }
 
+    /// <summary>Report due more than 3 days after the bill's day: the receipt prints the test name in bold.</summary>
+    private bool LongDelivery(int testId) =>
+        !billingMaterials.ContainsKey(testId)
+        && DiagnosticTestRouting.PlannedDelivery(availableServices.FirstOrDefault(x => x.ID == testId), editor.TransDate) is DateTime due
+        && (due.Date - editor.TransDate.Date).Days > 3;
+
     private string GetExpectedDelivery(DateTime transDate, int testId = 0)
     {
         if (billingMaterials.ContainsKey(testId)) return "—";
         var s = availableServices.FirstOrDefault(x => x.ID == testId);
-        if (s?.DeliveryHours is > 0)
-        {
-            var target = transDate.AddHours(s.DeliveryHours.Value);
+        if (DiagnosticTestRouting.PlannedDelivery(s, transDate) is DateTime target)
             return target.ToString("dd/MM/yy hh:mm tt");
-        }
 
         var defaultDelivery = transDate.Hour < 14
             ? transDate.Date.AddHours(19)
@@ -4113,6 +4591,7 @@
         alertModalMessage = text;
         alertModalType = "success";
         alertModalTitle = I18n.IsBangla ? "সফল হয়েছে" : "Done";
+        StartMessageTimer(closeModal: false);
     }
 
     private bool showAlertModal;
@@ -4155,6 +4634,31 @@
         alertModalDetails = details;
         alertModalType = "danger";
         showAlertModal = true;
+        // A form check (no technical details) closes itself after 5 s; a real failure stays until dismissed.
+        StartMessageTimer(closeModal: details is null);
+    }
+
+    // Messages fade after 5 seconds so an old warning never sits beside the next action.
+    private CancellationTokenSource? messageTimer;
+    private void StartMessageTimer(bool closeModal)
+    {
+        messageTimer?.Cancel();
+        messageTimer?.Dispose();
+        messageTimer = new CancellationTokenSource();
+        _ = ClearMessageLaterAsync(message, closeModal, messageTimer.Token);
+    }
+
+    private async Task ClearMessageLaterAsync(string shown, bool closeModal, CancellationToken ct)
+    {
+        try { await Task.Delay(TimeSpan.FromSeconds(5), ct); }
+        catch (OperationCanceledException) { return; }
+        await InvokeAsync(() =>
+        {
+            if (ct.IsCancellationRequested || message != shown) return;
+            message = "";
+            if (closeModal && showAlertModal && alertModalMessage == shown) CloseAlertModal();
+            StateHasChanged();
+        });
     }
 
     // Field to return to once the alert is dismissed (e.g. the age box after "Age required").
@@ -4171,8 +4675,16 @@
 
     public void Dispose()
     {
+        messageTimer?.Cancel();
         dotNetRef?.Dispose();
+        dotNetRef = null;
         I18n.OnLanguageChanged -= HandleLanguageChanged;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try { await JS.InvokeVoidAsync("hpmLabScanner.unregister"); } catch { }
+        Dispose();
     }
 
     /// <summary>Set by a save that posted a due-collection receipt, for the success message.</summary>
@@ -4182,7 +4694,52 @@
     private bool showCounterSummary;
 
     /// <summary>Reference prefix of the due receipts of a memo: "DIAG-DUE:{memoId}:" + yyyyMMddHHmmss. The trailing ':' keeps memo 12 apart from 123.</summary>
-    private static string DueReferencePrefix(long memoId) => $"DIAG-DUE:{memoId}:";
+    private static string DueReferencePrefix(long memoId) => DiagnosticDueReceipts.ReferencePrefix(memoId);
+
+    /// <summary>Dues paid on the open bill after it was saved, each with the user who took it, for the receipt.</summary>
+    private List<DiagnosticDueReceipt> dueReceipts = [];
+
+    // The discount % given: the bill discount as entered, else the share of the ordinary tests' total.
+    // On the receipt a test's own discount is already in its line (price struck out, price after the discount), so
+    // the item total is the lines after those discounts, and the discount row is only the bill discount given below.
+    private decimal TestOwnDiscount => Math.Max(0m, OrdinaryDiscount - billLevelDiscount);
+
+    private string DiscountPercentLabel =>
+        editor.BillDiscountPercent is > 0m and <= 100m ? $"({editor.BillDiscountPercent.Value:0.##}%)" : "";
+
+    // Receipt: the bill-discount % entered, and the part of the bill discount it gave (the rest is the fixed amount).
+    private decimal? ReceiptBillPercent => editor.BillDiscountPercent is > 0m and <= 100m ? editor.BillDiscountPercent
+        : !isIpdMode && discountPercent is > 0m and <= 100m ? discountPercent : null;
+    private decimal ReceiptPercentPart => ReceiptBillPercent is decimal p
+        ? Math.Min(billLevelDiscount, Math.Round(discountableTotal * p / 100m, 2, MidpointRounding.AwayFromZero)) : 0m;
+    private decimal ReceiptFixedPart => Math.Max(0m, billLevelDiscount - ReceiptPercentPart);
+
+    /// <summary>
+    /// Discount row of the receipt. The % applies only to the tests that take the bill discount (not materials,
+    /// "No discount" tests, tests with their own % or package items), so when those are on the bill the row names
+    /// the amount it was taken from: "(-)Discount (50% of Tk 200.00)" beside Item Total 220.
+    /// </summary>
+    private string BillDiscountReceiptLabel
+    {
+        get
+        {
+            if (ReceiptBillPercent is not decimal p) return "(-)Discount Tk.";
+            var whole = discountableTotal >= grossTotal;
+            var fixedPart = ReceiptFixedPart > 0m ? $" + Tk {ReceiptFixedPart:N2}" : "";
+            return whole && fixedPart.Length == 0 ? $"(-)Discount ({p:0.##}%)" : $"(-)Discount ({p:0.##}% of Tk {discountableTotal:N2}{fixedPart})";
+        }
+    }
+
+    /// <summary>Discount column of a receipt row: the test's own %, or its share of the bill discount; "—" for rows that take none.</summary>
+    private string ReceiptRowDiscount(CashMemoSubDInvestigation item)
+    {
+        if (OwnItemDiscount(item) > 0 && item.DiscountPercent is decimal own) return $"{own:0.##}%";
+        if (item.PackageId.HasValue || TakesNoDiscount(item) || billLevelDiscount <= 0 || item.DiscountAmount <= 0) return "—";
+        return ReceiptBillPercent is decimal p && ReceiptFixedPart == 0m ? $"{p:0.##}%" : item.DiscountAmount.ToString("N2");
+    }
+
+    private string UserName(int userId) =>
+        userNamesById.TryGetValue(userId, out var name) && !string.IsNullOrWhiteSpace(name) ? name : $"User #{userId}";
 
     /// <summary>Active (not cancelled) due receipts of a memo: total received, and the part taken in cash.</summary>
     private static async Task<(decimal Total, decimal Cash)> DueCollectionsAsync(HpmDbContext db, long memoId, int cashAccountId)

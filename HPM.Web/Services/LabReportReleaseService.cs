@@ -8,8 +8,14 @@ namespace HPM.Web.Services;
 
 public static class LabReportRules
 {
-    public static readonly string[] Departments = ["Hematology", "Biochemistry", "Immunoassay", "Clinical Pathology", "Microbiology", "Serology", "Histopathology"];
+    public static readonly string[] Departments = ["Hematology", "Biochemistry", "Immunoassay", "Clinical Pathology", "Microbiology", "Serology", "Histopathology", "Molecular"];
     public const string ClinicalCommentName = "Clinical Comment";
+    // A result the lab keeps but leaves out of this patient's report (eye closed in result entry):
+    // its value stays saved; reports, the patient portal and the completeness check skip it.
+    public const string HiddenStatus = "Hidden";
+    public static bool IsHidden(LabTestResult row) => string.Equals(row.Status, HiddenStatus, StringComparison.OrdinalIgnoreCase);
+    public static bool SameParameter(LabTestParameter parameter, LabTestResult row) =>
+        row.ParameterID == parameter.ID || (row.ParameterID == null && row.ParameterName.Trim() == parameter.ParameterName.Trim());
 
     public static bool IsClinicalComment(string name, string? unit, string? range) =>
         string.IsNullOrWhiteSpace(unit) && string.IsNullOrWhiteSpace(range)
@@ -28,8 +34,11 @@ public static class LabReportRules
     /// so a later change of the parameter setup must not block reprinting it.</param>
     public static string? CheckComplete(IEnumerable<LabTestParameter> parameters, IEnumerable<LabTestResult> results, bool checkUnits = true)
     {
-        var rows = results.Where(x => !string.Equals(x.Flag, "Header", StringComparison.OrdinalIgnoreCase)).ToList();
-        var expected = parameters.Where(x => !x.IsHeading).ToList();
+        var all = results.ToList();
+        var rows = all.Where(x => !string.Equals(x.Flag, "Header", StringComparison.OrdinalIgnoreCase) && !IsHidden(x)).ToList();
+        // A parameter left out of the report is not required.
+        var expected = parameters.Where(x => !x.IsHeading && !all.Any(r => IsHidden(r) && SameParameter(x, r))).ToList();
+        if (expected.Count == 0 && parameters.Any(x => !x.IsHeading)) return "Every result is hidden from the report. Show at least one (eye button).";
         if (expected.Count == 0) return "No report parameters are set up for this test. Add them in Test setup / Edit report layout.";
         foreach (var parameter in expected)
         {
@@ -167,18 +176,25 @@ public static class LabReportRules
 public sealed class LabReportReleaseService(IDbContextFactory<HpmDbContext> factory)
 {
     // The UI authorizes the caller; this service also validates the selected verifier against current records.
-    public Task<bool> VerifyAsync(long memo, int[] serviceIds, int doctor, int user, bool administrator, CancellationToken ct = default) =>
+    // anySigner: the caller may finalize in another doctor's or consultant's name (pathology sign-off for others).
+    public Task<bool> VerifyAsync(long memo, int[] serviceIds, int doctor, int user, bool administrator, CancellationToken ct = default, bool anySigner = false) =>
         ResilientTransaction.ExecuteAsync(factory, async db =>
         {
             if (serviceIds.Length == 0) throw new InvalidOperationException("Select report tests.");
             if (doctor > 0)
             {
                 if (!await db.Doctors.AnyAsync(x => x.ID == doctor, ct)) throw new InvalidOperationException("Select a valid verifying doctor.");
-                if (!administrator && !await db.Users.AnyAsync(x => x.Id == user && x.DoctorProfileID == doctor, ct))
+                if (!administrator && !anySigner && !await db.Users.AnyAsync(x => x.Id == user && x.DoctorProfileID == doctor, ct))
                     throw new InvalidOperationException("Only your linked doctor profile can verify this report.");
             }
-            else if (!administrator || !await db.LabConsultants.AnyAsync(x => x.ID == -doctor && x.Is_Active, ct))
-                throw new InvalidOperationException("Select an authorized verifying doctor or active lab consultant.");
+            else
+            {
+                if (!await db.LabConsultants.AnyAsync(x => x.ID == -doctor && x.Is_Active, ct))
+                    throw new InvalidOperationException("Select an authorized verifying doctor or active lab consultant.");
+                // A Lab Technician / Biochemist signs only as the Lab Consultant linked to their own account.
+                if (!administrator && !anySigner && !await db.Users.AnyAsync(x => x.Id == user && x.LabConsultantID == -doctor, ct))
+                    throw new InvalidOperationException("Only your linked signatory profile can verify this report.");
+            }
             await ValidateAsync(db, memo, serviceIds, requireVerified: false, ct);
             var now = DateTime.Now;
             var rows = await db.LabTestResults.Where(x => x.MemoID == memo && serviceIds.Contains(x.ServiceID)).ToListAsync(ct);

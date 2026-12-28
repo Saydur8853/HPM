@@ -52,7 +52,9 @@ public static class SampleCollectionHistoryQuery
                 || ((status == "all" || status == "Pending") && m.TransDate >= start && m.TransDate < end
                     && db.LabSpecimens.Any(t => t.MemoID == m.ID && t.Tests.Any(test => test.ServiceID == i.TestID))
                     && db.LabSpecimenTests.Where(test => test.Specimen!.MemoID == m.ID && test.MemoItemID == i.ID)
-                        .Select(test => test.Occurrence).Distinct().Count() < i.Quantity)))));
+                        .Select(test => new { test.Occurrence, test.SampleNo }).Distinct().Count()
+                        // A test taken in several samples (OGTT) needs a tube per sample.
+                        < i.Quantity * (db.LabTestSamples.Any(s => s.ServiceID == i.TestID) ? db.LabTestSamples.Count(s => s.ServiceID == i.TestID) : 1))))));
         var term = search.Trim();
         if (term.Length == 0) return query;
         var upper = term.ToUpper();

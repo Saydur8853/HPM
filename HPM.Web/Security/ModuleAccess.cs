@@ -7,6 +7,7 @@ public static class ModuleAccess
     public static readonly string[] AdministratorOnly = [RoleNames.Administrator];
     public static readonly string[] PatientRegistration = [RoleNames.Administrator, RoleNames.Reception];
     public static readonly string[] Appointments = [RoleNames.Administrator, RoleNames.Reception];
+    public static readonly string[] DiscountCards = [RoleNames.Administrator, RoleNames.Reception, RoleNames.Accountant, RoleNames.Campaigner];
     public static readonly string[] OpdTickets = [RoleNames.Administrator, RoleNames.Reception, RoleNames.Cashier];
     public static readonly string[] EmergencyServices = [RoleNames.Administrator, RoleNames.Cashier, RoleNames.EmergencyOperator];
     public static readonly string[] OtCashMemos = [RoleNames.Administrator, RoleNames.Cashier, RoleNames.OTOperator];
@@ -17,8 +18,14 @@ public static class ModuleAccess
     public static readonly string[] IpdBilling = [RoleNames.Administrator, RoleNames.Cashier, RoleNames.IPDOperator];
     public static readonly string[] IpdMedicalDischarge = [RoleNames.Administrator, RoleNames.Doctor];
     public static readonly string[] DiagnosticBilling = [RoleNames.Administrator, RoleNames.Cashier, RoleNames.Reception];
-    public static readonly string[] DiagnosticWorklist = [RoleNames.Administrator, RoleNames.LabTechnician];
-    public static readonly string[] DiagnosticResults = [RoleNames.Administrator, RoleNames.LabTechnician, RoleNames.Doctor];
+    /// <summary>Report Delivery counter: printed copies from the lab, handed to patients.</summary>
+    public static readonly string[] ReportDelivery = [RoleNames.Administrator, RoleNames.Reception, RoleNames.Cashier];
+    public static readonly string[] DiagnosticWorklist = [RoleNames.Administrator, RoleNames.LabTechnician, RoleNames.Biochemist];
+    /// <summary>Sample Collection: the Sample Collector takes the samples, not the lab.</summary>
+    public static readonly string[] SampleCollection = [RoleNames.Administrator, RoleNames.SampleCollector];
+    public static readonly string[] DiagnosticResults = [RoleNames.Administrator, RoleNames.LabTechnician, RoleNames.Biochemist, RoleNames.Doctor];
+    /// <summary>Imaging and special (ECG, Echo…) worklists and results: not Biochemist, who works on pathology only.</summary>
+    public static readonly string[] DiagnosticImagingResults = [RoleNames.Administrator, RoleNames.LabTechnician, RoleNames.Doctor];
     public static readonly string[] DoctorQueue = [RoleNames.Administrator, RoleNames.Doctor, RoleNames.Nurse];
     public static readonly string[] PharmacyPos = [RoleNames.Administrator, RoleNames.PharmacyOperator, RoleNames.Cashier];
     public static readonly string[] PharmacyPurchases = [RoleNames.Administrator, RoleNames.PharmacyOperator];

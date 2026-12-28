@@ -19,9 +19,10 @@ public static class CurrencyWordsHelper
         long integerPart = (long)Math.Truncate(amount);
         int decimalPart = (int)Math.Round((amount - integerPart) * 100);
 
-        if (integerPart == 0 && decimalPart == 0) return "Taka Zero Only";
+        // "One Thousand Six Hundred Forty Five Taka Only", "… Taka and Fifty Paisa Only".
+        if (integerPart == 0 && decimalPart == 0) return "Zero Taka Only";
 
-        string words = integerPart > 0 ? "Taka " + ConvertNumberToWords(integerPart) : "";
+        string words = integerPart > 0 ? ConvertNumberToWords(integerPart) + " Taka" : "";
         if (decimalPart > 0)
         {
             if (string.IsNullOrWhiteSpace(words))

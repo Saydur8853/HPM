@@ -2,6 +2,8 @@
    the Patient ID is generated on Save. Existing patients are edited on /patients. *@
 @inject IDbContextFactory<HpmDbContext> DbFactory
 @inject IJSRuntime JS
+@inject AuthenticationStateProvider Authentication
+@using System.Security.Claims
 
 <div class="patient-new-backdrop">
     <div class="patient-new-modal patient-classic-fit" role="dialog" aria-modal="true" aria-labelledby="patient-new-title">
@@ -31,6 +33,28 @@
                                            value="@editor.Contact"
                                            @oninput="e => editor.Contact = e.Value?.ToString()"
                                            placeholder="@I18n.T("Mobile No.")" />
+                                </div>
+                                <div class="sketch-row">
+                                    <span class="sketch-label">@I18n.T("Voucher card", "ভাউচার কার্ড")</span>
+                                    <div class="patient-voucher-field">
+                                        <input id="new-patient-voucher"
+                                               class="classic-input"
+                                               tabindex="2"
+                                               autocomplete="off"
+                                               value="@voucherText"
+                                               @oninput="OnVoucherInput"
+                                               @onkeydown="OnVoucherKeyDown"
+                                               @onblur="CheckVoucherAsync"
+                                               placeholder="@I18n.T("Scan discount card (optional)", "ডিসকাউন্ট কার্ড স্ক্যান করুন (ঐচ্ছিক)")" />
+                                        @if (voucherProblem != null)
+                                        {
+                                            <small class="patient-voucher-note is-error">@voucherProblem</small>
+                                        }
+                                        else if (voucherCard != null)
+                                        {
+                                            <small class="patient-voucher-note is-ok">✓ @voucherCard.CampaignName · @DiscountCardService.DiscountText(voucherCard) · @I18n.T("valid to", "মেয়াদ") @voucherCard.ValidTo.ToString("dd/MM/yyyy")</small>
+                                        }
+                                    </div>
                                 </div>
                             </IdentityRows>
                         </PatientProfileFields>
@@ -99,6 +123,10 @@
 @code {
     /// <summary>Contact number to start with (e.g. from a search that found nobody).</summary>
     [Parameter] public string? InitialContact { get; set; }
+    /// <summary>A scanned discount card's holder and number: typed in to start with, and can be changed.</summary>
+    [Parameter] public string? InitialName { get; set; }
+    [Parameter] public string? InitialSex { get; set; }
+    [Parameter] public string? InitialVoucher { get; set; }
 
     [Parameter] public EventCallback OnClose { get; set; }
     [Parameter] public EventCallback<Registration> OnSaved { get; set; }
@@ -116,11 +144,27 @@
     private bool saving;
     private Registration? saved;
     private string? focusAfterRenderId;
+    // Discount card scanned at registration: linked to the patient when the patient is saved.
+    private string voucherText = string.Empty;
+    private DiscountCard? voucherCard;
+    private string? voucherProblem;
 
     public bool IsBusy => saving;
     public Registration? SavedPatient => saved;
 
-    protected override void OnInitialized() => StartNewForm(InitialContact);
+    protected override async Task OnInitializedAsync()
+    {
+        StartNewForm(InitialContact);
+        if (!string.IsNullOrWhiteSpace(InitialName)) editor.Name = InitialName.Trim();
+        if (DiscountCardService.Sexes.Contains(InitialSex?.Trim())) editor.Sex = InitialSex!.Trim();
+        if (!string.IsNullOrWhiteSpace(InitialVoucher))
+        {
+            voucherText = InitialVoucher.Trim();
+            await CheckVoucherAsync();
+        }
+        // Card details typed in are the starting point: closing without saving still asks only if something was changed.
+        cleanSnapshot = PatientProfileFields.Snapshot(editor);
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -142,11 +186,41 @@
         cleanContact = editor.Contact;
         message = string.Empty;
         saved = null;
+        voucherText = string.Empty;
+        voucherCard = null;
+        voucherProblem = null;
         focusAfterRenderId = string.IsNullOrWhiteSpace(editor.Contact) ? "new-patient-contact" : "new-patient-name";
     }
 
     public bool HasUnsavedInput() => saved is null
-        && (PatientProfileFields.Snapshot(editor) != cleanSnapshot || (editor.Contact ?? "") != (cleanContact ?? ""));
+        && (PatientProfileFields.Snapshot(editor) != cleanSnapshot || (editor.Contact ?? "") != (cleanContact ?? "") || voucherText.Trim().Length > 0);
+
+    private void OnVoucherInput(ChangeEventArgs e)
+    {
+        voucherText = e.Value?.ToString() ?? string.Empty;
+        voucherCard = null;
+        voucherProblem = null;
+    }
+
+    // A scanner ends the card number with Enter.
+    private async Task OnVoucherKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await CheckVoucherAsync();
+    }
+
+    /// <summary>Shows whether the scanned card can be linked; an empty field is fine.</summary>
+    private async Task<bool> CheckVoucherAsync()
+    {
+        voucherCard = null;
+        voucherProblem = null;
+        if (voucherText.Trim().Length == 0) return true;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var (card, problem) = await DiscountCardService.CheckLinkAsync(db, voucherText, null, DateTime.Today);
+        voucherText = DiscountCardService.NormalizeCardNo(voucherText);
+        voucherCard = problem == null ? card : null;
+        voucherProblem = problem;
+        return problem == null;
+    }
 
     /// <summary>Esc: close the camera first, then the modal (asking before typed details are lost).</summary>
     public async Task HandleEscapeAsync()
@@ -204,6 +278,7 @@
         {
             problems.AddRange(editContext.GetValidationMessages().Distinct());
         }
+        if (!await CheckVoucherAsync()) problems.Add(voucherProblem!);
         if (problems.Count > 0)
         {
             message = "Not saved: " + string.Join(" • ", problems) + ".";
@@ -233,6 +308,8 @@
 
     private async Task<Registration> CreatePatientAsync()
     {
+        var voucher = voucherText.Trim();
+        var user = int.TryParse((await Authentication.GetAuthenticationStateAsync()).User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
         await using var strategyDb = await DbFactory.CreateDbContextAsync();
         var strategy = strategyDb.Database.CreateExecutionStrategy();
         Registration? created = null;
@@ -243,21 +320,7 @@
             await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
 
             await SqlServerConcurrency.AcquireTransactionLockAsync(db, "HPM:PatientID");
-            var todayPrefix = $"P{DateTime.Today:yyMMdd}";
-            var maxExistingToday = await db.Registrations
-                .Where(x => x.PatientID.StartsWith(todayPrefix))
-                .OrderByDescending(x => x.PatientID)
-                .Select(x => x.PatientID)
-                .FirstOrDefaultAsync();
-
-            var nextSeq = 1;
-            if (!string.IsNullOrWhiteSpace(maxExistingToday) && maxExistingToday.Length >= 11
-                && int.TryParse(maxExistingToday.Substring(7), out var parsedSeq))
-            {
-                nextSeq = parsedSeq + 1;
-            }
-
-            var generatedPatientId = $"{todayPrefix}{nextSeq:0000}";
+            var generatedPatientId = await PatientIdGenerator.NextAsync(db);
             if (generatedPatientId.Length > 11)
                 throw new InvalidOperationException("Patient number capacity has been reached for the current format.");
 
@@ -290,6 +353,7 @@
 
             db.Registrations.Add(entity);
             await db.SaveChangesAsync();
+            if (voucher.Length > 0) await DiscountCardService.LinkAsync(db, voucher, entity.PatientID, user);
             await transaction.CommitAsync();
             created = entity;
         });

@@ -15,7 +15,7 @@ public static class Bs240AstmParser
         if (Field(header, 0) != "H" || !records[^1].StartsWith("L|", StringComparison.Ordinal))
             return Reject("A complete BS-240 H...L message is required.");
         if (records.Any(r => r.StartsWith("Q|", StringComparison.Ordinal)))
-            return new([], "Query", "BS-240 order download is not enabled.");
+            return new([], "Query", "BS-240 asked which tests a tube needs (host query); the gateway answers from HPM.");
         if (Field(header, 11) != "PR") return Reject("Unsupported BS-240 ASTM message type; retained for review.");
         var sample = "";
         var results = new List<ParsedResult>();

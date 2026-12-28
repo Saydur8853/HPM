@@ -17,6 +17,8 @@ public sealed class Bs240Session
     }
 
     public bool InTransmission => useAstm == true ? astm.InTransmission : hl7.InTransmission;
+    /// <summary>The analyzer ended its transmission with EOT, so the line is free for the host's answer.</summary>
+    public bool Idle => useAstm == true ? astm.Idle : !hl7.InTransmission;
 
     public async Task FeedAsync(ReadOnlyMemory<byte> chunk, CancellationToken ct = default)
     {

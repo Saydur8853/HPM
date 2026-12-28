@@ -92,7 +92,7 @@ public sealed class HospitalLicenseService(IDbContextFactory<HpmDbContext> dbFac
             allowed = true;
             return true;
         }
-        if (pageType.Name is "AppOwnerDashboard" or "AppOwnerInvoice")
+        if (pageType.Name is "AppOwnerDashboard" or "AppOwnerInvoice" or "AppOwnerLabGateways")
         {
             allowed = false;
             return true;
@@ -142,6 +142,9 @@ public sealed class HospitalLicenseService(IDbContextFactory<HpmDbContext> dbFac
         RoleNames.Doctor => enabled.Overlaps([LicensedModules.Doctor, LicensedModules.Diagnostics, LicensedModules.Ipd, LicensedModules.Ot, LicensedModules.BloodBank]),
         RoleNames.Nurse => enabled.Overlaps([LicensedModules.Nursing, LicensedModules.Doctor, LicensedModules.BloodBank]),
         RoleNames.LabTechnician => enabled.Overlaps([LicensedModules.Diagnostics, LicensedModules.BloodBank]),
+        RoleNames.Biochemist => enabled.Contains(LicensedModules.Diagnostics),
+        RoleNames.SampleCollector => enabled.Contains(LicensedModules.Diagnostics),
+        RoleNames.Campaigner => enabled.Contains(LicensedModules.Registration),
         RoleNames.PharmacyOperator => enabled.Contains(LicensedModules.Pharmacy),
         RoleNames.BloodBankOperator => enabled.Contains(LicensedModules.BloodBank),
         RoleNames.IPDOperator => enabled.Contains(LicensedModules.Ipd),

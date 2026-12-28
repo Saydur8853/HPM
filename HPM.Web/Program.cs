@@ -24,12 +24,30 @@ if (!string.IsNullOrWhiteSpace(dataProtectionKeyPath))
         .SetApplicationName("AsoftProHPM");
 }
 
-builder.Host.UseSerilog((context, services, logger) => logger
-    .ReadFrom.Configuration(context.Configuration)
-    .ReadFrom.Services(services)
-    .Enrich.FromLogContext()
-    .WriteTo.Console()
-    .WriteTo.File("logs/asoftpro-hpm-.log", rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30));
+// Log files live in logs/ (on the server a host folder is mounted there so they survive redeploys).
+// asoftpro-hpm-*.log keeps everything for 30 days; errors-*.log keeps warnings and errors for 180 days.
+const string fileLogTemplate = "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}";
+builder.Host.UseSerilog((context, services, logger) =>
+{
+    var logDirectory = context.Configuration["Logging:FileDirectory"] is { Length: > 0 } configured ? configured : "logs";
+    logger
+        .MinimumLevel.Information()
+        .MinimumLevel.Override("Microsoft.AspNetCore", Serilog.Events.LogEventLevel.Warning)
+        .MinimumLevel.Override("Microsoft.EntityFrameworkCore", Serilog.Events.LogEventLevel.Warning)
+        .MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", Serilog.Events.LogEventLevel.Information)
+        .ReadFrom.Configuration(context.Configuration)
+        .ReadFrom.Services(services)
+        .Enrich.FromLogContext()
+        .WriteTo.Console()
+        .WriteTo.File(Path.Combine(logDirectory, "asoftpro-hpm-.log"), outputTemplate: fileLogTemplate,
+            rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30,
+            fileSizeLimitBytes: 100L * 1024 * 1024, rollOnFileSizeLimit: true)
+        .WriteTo.File(Path.Combine(logDirectory, "errors-.log"), outputTemplate: fileLogTemplate,
+            restrictedToMinimumLevel: Serilog.Events.LogEventLevel.Warning,
+            rollingInterval: RollingInterval.Day, retainedFileCountLimit: 180,
+            fileSizeLimitBytes: 50L * 1024 * 1024, rollOnFileSizeLimit: true);
+});
+builder.Services.AddScoped<Microsoft.AspNetCore.Components.Server.Circuits.CircuitHandler, ConnectionLogCircuitHandler>();
 
 // Add services to the container.
 builder.Services.AddRazorComponents()
@@ -69,21 +87,30 @@ builder.Services.AddScoped<I18nService>();
 builder.Services.AddScoped<PatientSelectionState>();
 builder.Services.AddScoped<PublicAppointmentBooking>();
 builder.Services.AddScoped<PatientDocumentService>();
-builder.Services.AddSingleton(sp => new LabPrintPreferences(Path.Combine(
-    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", "lab-print-preferences.json")));
-builder.Services.AddSingleton(sp => new LabSpecimenPreferences(Path.Combine(
-    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", "lab-specimen-defaults.json")));
-builder.Services.AddSingleton(sp => new LabTubeLabelPreferences(Path.Combine(
-    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", "lab-tube-label-sizes.json")));
+builder.Services.AddScoped<SampleCollectorLog>();
+// Files written while running live in HPM_SETTINGS_DIR (a persistent volume in Docker), see AppSettingsFiles.
+builder.Services.AddSingleton(sp => new LabPrintPreferences(AppSettingsFiles.PathFor(
+    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "lab-print-preferences.json")));
+builder.Services.AddSingleton(sp => new LabSpecimenPreferences(AppSettingsFiles.PathFor(
+    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "lab-specimen-defaults.json")));
+builder.Services.AddSingleton(sp => new LabTubeLabelPreferences(AppSettingsFiles.PathFor(
+    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "lab-tube-label-sizes.json")));
 builder.Services.AddSingleton<UserWorkspacePreferences>();
 builder.Services.AddSingleton<StoreInventoryService>();
 builder.Services.AddSingleton<LedgerReportingService>();
 builder.Services.AddSingleton<IBarcodeQrService, BarcodeQrService>();
 builder.Services.AddSingleton<LabGatewayService>();
+builder.Services.AddSingleton<DiscountCardService>();
 builder.Services.AddSingleton<LabSpecimenService>();
+builder.Services.AddSingleton<LabSpecimenTypeService>();
+builder.Services.AddSingleton<BillScanService>();
+builder.Services.AddSingleton<ReportDeliveryService>();
+builder.Services.AddSingleton<PatientReportHistoryService>();
+builder.Services.AddScoped<ReportDeliveryScans>();
+builder.Services.AddScoped<ReportPrintRequests>();
 builder.Services.AddSingleton<LabReportReleaseService>();
-builder.Services.AddSingleton(sp => new LabCatalogService(Path.Combine(
-    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", LabCatalogService.BackupFileName), sp,
+builder.Services.AddSingleton(sp => new LabCatalogService(AppSettingsFiles.PathFor(
+    sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, LabCatalogService.BackupFileName), sp,
     sp.GetRequiredService<ILogger<LabCatalogService>>()));
 builder.Services.AddSingleton(sp => new DiagnosticStarterCatalogService(Path.Combine(
     sp.GetRequiredService<IWebHostEnvironment>().ContentRootPath, "App_Data", LabCatalogService.FileName),
@@ -196,7 +223,8 @@ if (!app.Environment.IsDevelopment())
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
     // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
     app.UseHsts();
-    app.UseHttpsRedirection();
+    if (!builder.Configuration.GetValue<bool>("Deployment:AllowHttp"))
+        app.UseHttpsRedirection();
 }
 
 app.UseStaticFiles();
@@ -216,6 +244,9 @@ await using (var scope = app.Services.CreateAsyncScope())
         await db.Database.MigrateAsync();
         // Desktop-era tables no migration creates (needed on a brand-new database; no-op on an existing one).
         await LegacySchema.EnsureAsync(db);
+        // Technologist names kept in the old App_Data file move into Lab_Technologist once.
+        try { await LabTechnologistDirectory.ImportLegacyFileAsync(db, app.Environment.ContentRootPath); }
+        catch (Exception ex) { Log.Warning(ex, "Could not copy the old technologist list into the database."); }
         var starter = scope.ServiceProvider.GetRequiredService<DiagnosticStarterCatalogService>();
         await starter.ImportAsync(onlyIfEmpty: true);
         // Restore missing layouts from this hospital's own backup.
@@ -226,7 +257,7 @@ await using (var scope = app.Services.CreateAsyncScope())
             await HrmDemoDataSeeder.SeedAsync(db);
 
         var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<int>>>();
-        foreach (var requiredRole in new[] { RoleNames.Administrator, RoleNames.Authorizer, RoleNames.AppOwner, RoleNames.HospitalOwner, RoleNames.StoreKeeper })
+        foreach (var requiredRole in RoleNames.All) // creates roles added in later versions (e.g. Biochemist) on existing sites
         {
             if (!await roleManager.RoleExistsAsync(requiredRole))
             {
@@ -284,14 +315,31 @@ await using (var scope = app.Services.CreateAsyncScope())
     }
     catch (Exception ex)
     {
-        Log.Warning(ex, "Database migration or branding startup check skipped: {Message}", ex.Message);
+        Log.Fatal(ex, "Database migration or branding startup failed");
+        throw;
     }
 }
 
-app.MapGet("/favicon.ico", (HospitalSetupService branding) =>
+// A versioned URL (?v=...) never changes content, so the browser may keep it for a year.
+static void CacheBrandingImage(HttpContext http) =>
+    http.Response.Headers.CacheControl = http.Request.Query.ContainsKey("v")
+        ? "public, max-age=31536000, immutable"
+        : "no-cache";
+
+app.MapGet("/favicon.ico", (HttpContext http, HospitalSetupService branding) =>
 {
     var (bytes, contentType) = branding.GetFaviconBytes();
+    CacheBrandingImage(http);
     return Results.File(bytes, contentType);
+}).AllowAnonymous();
+
+// Hospital and developer logos as images (see HospitalSetupService.LogoUrl).
+app.MapGet("/branding/{kind}", (string kind, HttpContext http, HospitalSetupService branding) =>
+{
+    if (kind is not ("logo" or "developer-logo")) return Results.NotFound();
+    if (branding.GetLogoImage(developer: kind == "developer-logo") is not { } image) return Results.NotFound();
+    CacheBrandingImage(http);
+    return Results.File(image.Bytes, image.ContentType);
 }).AllowAnonymous();
 
 app.MapGet("/health", async (IDbContextFactory<HpmDbContext> dbFactory) =>
@@ -322,8 +370,9 @@ if (app.Environment.IsDevelopment())
     }).AllowAnonymous();
 }
 
-app.MapPost("/account/login", async (HttpContext http, IAntiforgery antiforgery, SignInManager<AppUser> signInManager, UserManager<AppUser> userManager) =>
+app.MapPost("/account/login", async (HttpContext http, IAntiforgery antiforgery, SignInManager<AppUser> signInManager, UserManager<AppUser> userManager, ILoggerFactory loggerFactory) =>
 {
+    var loginLog = loggerFactory.CreateLogger("HPM.Login");
     await antiforgery.ValidateRequestAsync(http);
     var form = await http.Request.ReadFormAsync();
     var userName = form["UserName"].ToString().Trim();
@@ -334,6 +383,7 @@ app.MapPost("/account/login", async (HttpContext http, IAntiforgery antiforgery,
         return Results.LocalRedirect($"/login?error=1&returnUrl={Uri.EscapeDataString(returnUrl)}");
 
     var user = await userManager.FindByNameAsync(userName);
+    var clientIp = http.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
     if (user is not null && user.IsActive)
     {
@@ -342,8 +392,18 @@ app.MapPost("/account/login", async (HttpContext http, IAntiforgery antiforgery,
 
         var result = await signInManager.PasswordSignInAsync(user, password, rememberMe, lockoutOnFailure: true);
         if (result.Succeeded)
+        {
+            loginLog.LogInformation("Login OK: {UserName} from {ClientIp}", user.UserName, clientIp);
             return Results.LocalRedirect(user.MustChangePassword ? "/account/change-password" :
                 await userManager.IsInRoleAsync(user, RoleNames.AppOwner) ? "/app-owner" : returnUrl);
+        }
+        loginLog.LogWarning("Login failed: {UserName} from {ClientIp} ({Reason})", user.UserName, clientIp,
+            result.IsLockedOut ? "account locked after too many wrong passwords" : result.IsNotAllowed ? "sign-in not allowed" : "wrong password");
+    }
+    else
+    {
+        loginLog.LogWarning("Login failed: {UserName} from {ClientIp} ({Reason})", new string(userName.Where(c => !char.IsControl(c)).Take(64).ToArray()), clientIp,
+            user is null ? "no such user" : "account deactivated");
     }
 
     return Results.LocalRedirect($"/login?error=1&returnUrl={Uri.EscapeDataString(returnUrl)}");
@@ -440,6 +500,8 @@ app.MapPost("/account/change-password-submit", async (HttpContext http, IAntifor
     var result = await userManager.ChangePasswordAsync(user, currentPassword, newPassword);
     if (!result.Succeeded) return Results.LocalRedirect("/account/change-password?error=invalid");
 
+    // A first sign-in (or an administrator's reset) forces this change; once done, go on to the user's own start page.
+    var wasForced = user.MustChangePassword;
     user.MustChangePassword = false;
     var updateResult = await userManager.UpdateAsync(user);
     if (!updateResult.Succeeded) return Results.LocalRedirect("/account/change-password?error=invalid");
@@ -457,7 +519,8 @@ app.MapPost("/account/change-password-submit", async (HttpContext http, IAntifor
         EventTime = DateTime.UtcNow
     });
     await db.SaveChangesAsync();
-    return Results.LocalRedirect(await userManager.IsInRoleAsync(user, RoleNames.AppOwner) ? "/app-owner" : "/account/change-password?success=1");
+    if (await userManager.IsInRoleAsync(user, RoleNames.AppOwner)) return Results.LocalRedirect("/app-owner");
+    return Results.LocalRedirect(wasForced ? "/" : "/account/change-password?success=1");
 }).RequireAuthorization("PasswordChangeAllowed");
 
 app.MapPost("/account/update-profile-submit", async (HttpContext http, IAntiforgery antiforgery, UserManager<AppUser> userManager, SignInManager<AppUser> signInManager, IDbContextFactory<HpmDbContext> dbFactory) =>

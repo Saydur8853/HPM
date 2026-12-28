@@ -24,6 +24,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     }
 
     public DbSet<Registration> Registrations => Set<Registration>();
+    public DbSet<NumberCounter> NumberCounters => Set<NumberCounter>();
     public DbSet<DoctorAppointment> DoctorAppointments => Set<DoctorAppointment>();
     public DbSet<OPDTicket> OPDTickets => Set<OPDTicket>();
     public DbSet<PatientEncounter> PatientEncounters => Set<PatientEncounter>();
@@ -38,6 +39,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<CashMemoSubOT> OTCashMemoItems => Set<CashMemoSubOT>();
     public DbSet<DoctorsProfile> Doctors => Set<DoctorsProfile>();
     public DbSet<Department> Departments => Set<Department>();
+    public DbSet<DoctorCategory> DoctorCategories => Set<DoctorCategory>();
     public DbSet<TicketType> TicketTypes => Set<TicketType>();
     public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
     public DbSet<Service> Services => Set<Service>();
@@ -108,8 +110,18 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<LabSpecimen> LabSpecimens => Set<LabSpecimen>();
     public DbSet<LabSpecimenTest> LabSpecimenTests => Set<LabSpecimenTest>();
     public DbSet<LabSpecimenEvent> LabSpecimenEvents => Set<LabSpecimenEvent>();
+    public DbSet<LabSpecimenType> LabSpecimenTypes => Set<LabSpecimenType>();
+    public DbSet<LabTestSample> LabTestSamples => Set<LabTestSample>();
     public DbSet<LabReportSetting> LabReportSettings => Set<LabReportSetting>();
     public DbSet<LabGatewayClient> LabGatewayClients => Set<LabGatewayClient>();
+    public DbSet<LabGatewayHealth> LabGatewayHealth => Set<LabGatewayHealth>();
+    public DbSet<DiscountCard> DiscountCards => Set<DiscountCard>();
+    public DbSet<DiscountCardUse> DiscountCardUses => Set<DiscountCardUse>();
+    public DbSet<DiscountCardHolder> DiscountCardHolders => Set<DiscountCardHolder>();
+    public DbSet<DiscountCardRate> DiscountCardRates => Set<DiscountCardRate>();
+    public DbSet<DiscountCampaign> DiscountCampaigns => Set<DiscountCampaign>();
+    public DbSet<DiscountCampaignRate> DiscountCampaignRates => Set<DiscountCampaignRate>();
+    public DbSet<ReportDelivery> ReportDeliveries => Set<ReportDelivery>();
     public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
     public DbSet<LabGatewayIncomingResult> LabGatewayIncomingResults => Set<LabGatewayIncomingResult>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
@@ -125,6 +137,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<CanteenDebtorLedger> CanteenDebtorLedgers => Set<CanteenDebtorLedger>();
     public DbSet<PathologyGroupHead> PathologyGroupHeads => Set<PathologyGroupHead>();
     public DbSet<LabConsultant> LabConsultants => Set<LabConsultant>();
+    public DbSet<LabTechnologist> LabTechnologists => Set<LabTechnologist>();
     public DbSet<StoreProductCategory> StoreProductCategories => Set<StoreProductCategory>();
     public DbSet<SupplierStore> StoreSuppliers => Set<SupplierStore>();
     public DbSet<StoreProduct> StoreProducts => Set<StoreProduct>();
@@ -197,6 +210,97 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         ConfigureBloodBank(modelBuilder);
         ConfigurePatientPortal(modelBuilder);
         ConfigureLicensing(modelBuilder);
+        ConfigureDiscountCards(modelBuilder);
+        ConfigureReportDelivery(modelBuilder);
+    }
+
+    private static void ConfigureReportDelivery(ModelBuilder b)
+    {
+        var d = b.Entity<ReportDelivery>();
+        d.ToTable("Report_Delivery"); d.HasKey(x => x.ID);
+        d.Property(x => x.MemoID).HasColumnName("Memo_ID");
+        d.Property(x => x.ServiceID).HasColumnName("Service_ID");
+        d.Property(x => x.SentAt).HasColumnName("Sent_At");
+        d.Property(x => x.SentBy).HasColumnName("Sent_By");
+        d.Property(x => x.AtCounterAt).HasColumnName("At_Counter_At");
+        d.Property(x => x.AtCounterBy).HasColumnName("At_Counter_By");
+        d.Property(x => x.DeliveredAt).HasColumnName("Delivered_At");
+        d.Property(x => x.DeliveredBy).HasColumnName("Delivered_By");
+        d.HasIndex(x => new { x.MemoID, x.ServiceID }).IsUnique();
+        d.HasIndex(x => x.SentAt);
+        d.HasIndex(x => x.AtCounterAt);
+        d.HasIndex(x => x.DeliveredAt);
+    }
+
+    private static void ConfigureDiscountCards(ModelBuilder b)
+    {
+        var campaign = b.Entity<DiscountCampaign>();
+        campaign.ToTable("Discount_Campaign"); campaign.HasKey(x => x.ID);
+        campaign.Property(x => x.ValidFrom).HasColumnName("Valid_From").HasColumnType("date");
+        campaign.Property(x => x.ValidTo).HasColumnName("Valid_To").HasColumnType("date");
+        campaign.Property(x => x.UseLimit).HasColumnName("Use_Limit");
+        campaign.Property(x => x.CreatedAt).HasColumnName("Created_At");
+        campaign.Property(x => x.CreatedBy).HasColumnName("Created_By");
+        campaign.HasIndex(x => x.Name);
+        campaign.HasMany(x => x.Rates).WithOne().HasForeignKey(x => x.CampaignID).OnDelete(DeleteBehavior.Cascade);
+        var campaignRate = b.Entity<DiscountCampaignRate>();
+        campaignRate.ToTable("Discount_Campaign_Rate"); campaignRate.HasKey(x => x.ID);
+        campaignRate.Property(x => x.CampaignID).HasColumnName("Campaign_ID");
+        campaignRate.Property(x => x.CategoryIDs).HasColumnName("Category_IDs");
+        campaignRate.Property(x => x.DiscountType).HasColumnName("Discount_Type");
+        campaignRate.Property(x => x.DiscountValue).HasColumnName("Discount_Value").HasPrecision(18, 2);
+        campaignRate.Property(x => x.SortOrder).HasColumnName("Sort_Order");
+        campaignRate.Ignore(x => x.Categories);
+        campaignRate.HasIndex(x => x.CampaignID);
+
+        var card = b.Entity<DiscountCard>();
+        card.ToTable("Discount_Card"); card.HasKey(x => x.ID);
+        card.Property(x => x.CampaignID).HasColumnName("Campaign_ID");
+        card.HasIndex(x => x.CampaignID);
+        card.HasOne<DiscountCampaign>().WithMany().HasForeignKey(x => x.CampaignID).OnDelete(DeleteBehavior.Restrict);
+        card.Property(x => x.CardNo).HasColumnName("Card_No");
+        card.Property(x => x.CampaignName).HasColumnName("Campaign_Name");
+        card.Property(x => x.ValidFrom).HasColumnName("Valid_From").HasColumnType("date");
+        card.Property(x => x.ValidTo).HasColumnName("Valid_To").HasColumnType("date");
+        card.Property(x => x.UseLimit).HasColumnName("Use_Limit");
+        card.Property(x => x.IsActive).HasColumnName("Is_Active").HasDefaultValue(true);
+        card.Property(x => x.HolderName).HasColumnName("Holder_Name");
+        card.Property(x => x.HolderPhone).HasColumnName("Holder_Phone");
+        card.Property(x => x.HolderSex).HasColumnName("Holder_Sex");
+        card.Property(x => x.PatientID).HasColumnName("Patient_ID");
+        card.Property(x => x.LinkedAt).HasColumnName("Linked_At");
+        card.Property(x => x.LinkedBy).HasColumnName("Linked_By");
+        card.Property(x => x.CreatedAt).HasColumnName("Created_At");
+        card.Property(x => x.CreatedBy).HasColumnName("Created_By");
+        card.Property(x => x.CopiedFromID).HasColumnName("Copied_From_ID");
+        card.HasIndex(x => x.CardNo).IsUnique();
+        card.HasIndex(x => x.PatientID);
+        card.HasMany(x => x.Rates).WithOne().HasForeignKey(x => x.CardID).OnDelete(DeleteBehavior.Cascade);
+        var rate = b.Entity<DiscountCardRate>();
+        rate.ToTable("Discount_Card_Rate"); rate.HasKey(x => x.ID);
+        rate.Property(x => x.CardID).HasColumnName("Card_ID");
+        rate.Property(x => x.CategoryIDs).HasColumnName("Category_IDs");
+        rate.Property(x => x.DiscountType).HasColumnName("Discount_Type");
+        rate.Property(x => x.DiscountValue).HasColumnName("Discount_Value").HasPrecision(18, 2);
+        rate.Property(x => x.SortOrder).HasColumnName("Sort_Order");
+        rate.Ignore(x => x.Categories);
+        rate.HasIndex(x => x.CardID);
+        var use = b.Entity<DiscountCardUse>();
+        use.ToTable("Discount_Card_Use"); use.HasKey(x => x.ID);
+        use.Property(x => x.CardID).HasColumnName("Card_ID");
+        use.Property(x => x.PatientID).HasColumnName("Patient_ID");
+        use.Property(x => x.UserID).HasColumnName("User_ID");
+        use.HasIndex(x => new { x.CardID, x.At });
+        use.HasOne<DiscountCard>().WithMany().HasForeignKey(x => x.CardID).OnDelete(DeleteBehavior.Restrict);
+        var holder = b.Entity<DiscountCardHolder>();
+        holder.ToTable("Discount_Card_Holder"); holder.HasKey(x => x.ID);
+        holder.Property(x => x.CardID).HasColumnName("Card_ID");
+        holder.Property(x => x.PatientID).HasColumnName("Patient_ID");
+        holder.Property(x => x.LinkedAt).HasColumnName("Linked_At");
+        holder.Property(x => x.LinkedBy).HasColumnName("Linked_By");
+        holder.HasIndex(x => new { x.CardID, x.PatientID }).IsUnique();
+        holder.HasIndex(x => x.PatientID);
+        holder.HasOne<DiscountCard>().WithMany().HasForeignKey(x => x.CardID).OnDelete(DeleteBehavior.Restrict);
     }
 
     private static void ConfigureLicensing(ModelBuilder b)
@@ -358,6 +462,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         user.Property(x => x.DoctorProfileID).HasColumnName("Doctor_Profile_ID");
         user.HasIndex(x => x.DoctorProfileID).IsUnique().HasFilter("[Doctor_Profile_ID] IS NOT NULL");
         user.HasOne<DoctorsProfile>().WithOne().HasForeignKey<AppUser>(x => x.DoctorProfileID).OnDelete(DeleteBehavior.Restrict);
+        user.Property(x => x.LabConsultantID).HasColumnName("Lab_Consultant_ID");
     }
 
     private static void ConfigureHospitalProfile(ModelBuilder b)
@@ -623,6 +728,17 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         e.HasIndex(x => x.Contact);
         e.HasIndex(x => x.Name);
         e.HasIndex(x => x.TransDate);
+        e.Property(x => x.IsDeleted).HasColumnName("Is_Deleted");
+        e.Property(x => x.DeletedAt).HasColumnName("Deleted_At").HasColumnType("datetime");
+        e.Property(x => x.DeletedBy).HasColumnName("Deleted_By").HasMaxLength(100);
+        e.Property(x => x.DeleteReason).HasColumnName("Delete_Reason").HasMaxLength(300);
+        e.HasQueryFilter(x => !x.IsDeleted);
+
+        var counter = b.Entity<NumberCounter>();
+        counter.ToTable("Number_Counter");
+        counter.HasKey(x => x.Name);
+        counter.Property(x => x.Name).HasMaxLength(50);
+        counter.Property(x => x.LastValue).HasColumnName("Last_Value");
     }
 
     private static void ConfigureClinicalEncounters(ModelBuilder b)
@@ -715,6 +831,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         e.Property(x => x.Comments).HasMaxLength(200);
         e.Property(x => x.Total).HasColumnType("numeric(18,0)");
         e.Property(x => x.EnteredBy).HasColumnName("Entered_By");
+        e.Property(x => x.PaymentMethod).HasColumnName("Payment_Method").HasMaxLength(40);
+        e.Property(x => x.PaymentRef).HasColumnName("Payment_Ref").HasMaxLength(100);
         e.HasIndex(x => x.TransDate);
         e.HasIndex(x => x.RegNo);
         e.HasIndex(x => new { x.RegNo, x.DoctorID, x.TransDate });
@@ -736,11 +854,13 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         e.Property(x => x.Total).HasColumnType("numeric(18,2)");
         e.Property(x => x.Discount).HasColumnType("numeric(18,2)");
         e.Property(x => x.DiscountBy).HasColumnName("Discount_By").HasMaxLength(50);
+        e.Property(x => x.BillDiscountPercent).HasColumnName("Bill_Discount_Percent").HasColumnType("numeric(5,2)");
         e.Property(x => x.Paid).HasColumnType("numeric(18,2)");
         e.Property(x => x.RegNo).HasColumnName("Reg_No").HasMaxLength(50);
         e.Property(x => x.TransDate).HasColumnName("Trans_Date").HasColumnType("datetime");
         e.Property(x => x.PatientID).HasColumnName("Patient_ID").HasMaxLength(11);
         e.Property(x => x.DoctorID).HasColumnName("Doctor_ID");
+        e.Property(x => x.ReferredByName).HasColumnName("Referred_By_Name").HasMaxLength(100);
         e.Property(x => x.ModuleID).HasColumnName("Module_ID");
         e.Property(x => x.EnteredBy).HasColumnName("Entered_By");
         e.Property(x => x.EncounterID).HasColumnName("Encounter_ID");
@@ -876,7 +996,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         doctor.Property(x => x.Name).HasMaxLength(100);
         doctor.Property(x => x.Title).HasMaxLength(50);
         doctor.Property(x => x.Degree).HasMaxLength(150);
-        doctor.Property(x => x.Attachment).HasMaxLength(10).HasDefaultValue("Temporary");
+        doctor.Property(x => x.Attachment).HasMaxLength(50).HasDefaultValue("Temporary");
         doctor.Property(x => x.POSerial).HasColumnName("PO_Serial");
         doctor.Property(x => x.AreaCode).HasColumnName("Area_Code");
         doctor.Property(x => x.Balance).HasColumnType("numeric(18,0)");
@@ -895,6 +1015,13 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         doctor.Property(x => x.ConsultationFee).HasColumnName("Consultation_Fee").HasColumnType("numeric(18,2)");
         doctor.Property(x => x.OpdConsultationFee).HasColumnName("OPD_Consultation_Fee").HasColumnType("numeric(18,2)");
         doctor.Property(x => x.PhotoData).HasColumnName("Photo_Data").HasColumnType("nvarchar(max)");
+
+        var doctorCategory = b.Entity<DoctorCategory>();
+        doctorCategory.ToTable("Doctor_Category");
+        doctorCategory.HasKey(x => x.ID);
+        doctorCategory.Property(x => x.Name).HasMaxLength(50).IsRequired();
+        doctorCategory.Property(x => x.SortOrder).HasColumnName("Sort_Order");
+        doctorCategory.Property(x => x.IsActive).HasColumnName("Is_Active");
 
         var department = b.Entity<Department>();
         department.ToTable("Department");
@@ -942,10 +1069,19 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         service.Property(x => x.InvestigationModuleID).HasColumnName("Investigation_Module_ID");
         service.Property(x => x.DiagnosticType).HasColumnName("Diagnostic_Type").HasMaxLength(20);
         service.Property(x => x.DeliveryHours).HasColumnName("Delivery_Hours");
+        service.Property(x => x.DeliveryDays).HasColumnName("Delivery_Days");
+        service.Property(x => x.DeliveryTime).HasColumnName("Delivery_Time").HasColumnType("time(0)");
         service.Property(x => x.DiscountType).HasColumnName("Discount_Type").HasMaxLength(15);
         service.Property(x => x.DiscountValue).HasColumnName("Discount_Value").HasColumnType("numeric(18,2)");
         service.Property(x => x.DiscountStart).HasColumnName("Discount_Start");
         service.Property(x => x.DiscountEnd).HasColumnName("Discount_End");
+        service.Property(x => x.NeedsBlood).HasColumnName("Needs_Blood");
+        service.Property(x => x.IsAutoNeedle).HasColumnName("Is_Auto_Needle");
+        service.Property(x => x.AutoMaterialID).HasColumnName("Auto_Material_ID");
+        service.Property(x => x.OwnAutoMaterial).HasColumnName("Own_Auto_Material");
+        service.Property(x => x.TubeGroup).HasColumnName("Tube_Group").HasMaxLength(40);
+        service.Property(x => x.SpecimenType).HasColumnName("Specimen_Type").HasMaxLength(100);
+        service.Property(x => x.LabelName).HasColumnName("Label_Name").HasMaxLength(40);
         service.HasIndex(x => new { x.CategoryID, x.Name });
         service.HasIndex(x => new { x.CategoryID, x.Sku }).IsUnique().HasFilter("[SKU] IS NOT NULL AND [SKU] <> ''");
         service.HasIndex(x => new { x.CategoryID, x.GenericID });
@@ -1862,6 +1998,10 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         sample.Property(x => x.Status).HasMaxLength(30);
         sample.Property(x => x.Remarks).HasMaxLength(200);
         sample.Property(x => x.Technologist).HasMaxLength(100);
+        sample.Property(x => x.HandSignCheck).HasColumnName("Hand_Sign_Check");
+        sample.Property(x => x.HandSignFinal).HasColumnName("Hand_Sign_Final");
+        sample.Property(x => x.CheckByProxyUserId).HasColumnName("Check_By_Proxy_User_ID");
+        sample.Property(x => x.FinalizeByProxyUserId).HasColumnName("Finalize_By_Proxy_User_ID");
         sample.HasIndex(x => new { x.MemoID, x.ServiceID }).IsUnique();
         sample.HasOne<Service>().WithMany().HasForeignKey(x => x.ServiceID).OnDelete(DeleteBehavior.Restrict);
 
@@ -1906,12 +2046,22 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         var link = b.Entity<LabSpecimenTest>();
         link.ToTable("Lab_Specimen_Test");
         link.HasIndex(x => new { x.SpecimenID, x.MemoItemID, x.Occurrence }).IsUnique();
+        link.Property(x => x.SampleNo).HasDefaultValue(1);
+        var testSample = b.Entity<LabTestSample>();
+        testSample.ToTable("Lab_Test_Sample");
+        testSample.Property(x => x.Label).HasMaxLength(60);
+        testSample.HasIndex(x => new { x.ServiceID, x.SortOrder });
         link.HasOne(x => x.Specimen).WithMany(x => x.Tests).HasForeignKey(x => x.SpecimenID).OnDelete(DeleteBehavior.Restrict);
         link.HasOne<CashMemoSubDInvestigation>().WithMany().HasForeignKey(x => x.MemoItemID).OnDelete(DeleteBehavior.Restrict);
         var history = b.Entity<LabSpecimenEvent>();
         history.ToTable("Lab_Specimen_Event");
         history.HasIndex(x => new { x.SpecimenID, x.At });
         history.HasOne<LabSpecimen>().WithMany().HasForeignKey(x => x.SpecimenID).OnDelete(DeleteBehavior.Restrict);
+        var specimenType = b.Entity<LabSpecimenType>();
+        specimenType.ToTable("Lab_Specimen_Type");
+        specimenType.Property(x => x.Name).HasMaxLength(100);
+        specimenType.Property(x => x.SortOrder).HasColumnName("Sort_Order");
+        specimenType.HasIndex(x => x.Name).IsUnique();
         var department = b.Entity<LabReportSetting>();
         department.ToTable("Lab_Report_Setting"); department.HasKey(x => x.ServiceID);
         department.Property(x => x.LayoutStatus).HasColumnName("Layout_Status").HasMaxLength(20);
@@ -1926,6 +2076,10 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     {
         var client = b.Entity<LabGatewayClient>();
         client.ToTable("Lab_Gateway_Client"); client.HasKey(x => x.ID);
+        var health = b.Entity<LabGatewayHealth>();
+        health.ToTable("Lab_Gateway_Health"); health.HasKey(x => x.GatewayID);
+        health.Property(x => x.GatewayID).ValueGeneratedNever();
+        health.HasOne<LabGatewayClient>().WithOne().HasForeignKey<LabGatewayHealth>(x => x.GatewayID).OnDelete(DeleteBehavior.Cascade);
         var mapping = b.Entity<LabGatewayMapping>();
         mapping.ToTable("Lab_Gateway_Mapping"); mapping.HasKey(x => x.ID);
         mapping.Property(x => x.ValueFactor).HasPrecision(18, 6).HasDefaultValue(1m);

@@ -12,7 +12,8 @@ public sealed record PatientDocumentSample(string Code, long MemoId, DateTime Da
 public sealed record PatientDocumentReport(long MemoId, DateTime Date, string Kind, string Tests, bool Available, string Status);
 public sealed record PatientDocumentBundle(Registration Patient, List<PatientDocumentBill> Bills,
     List<PatientDocumentSample> Samples, List<PatientDocumentReport> Reports);
-public sealed record PatientDocumentCounts(int Info, int Bills, int Samples, int Reports);
+public sealed record PatientListFilter(string? Text, DateTime? From, DateTime? To, string? Sex);
+public sealed record PatientDocumentCounts(int Info, int Bills, int Samples, int Reports, int Prescriptions = 0);
 
 // Used only by the authorized staff document modal on Patient Registration.
 public sealed class PatientDocumentService(IDbContextFactory<HpmDbContext> factory)
@@ -28,6 +29,71 @@ public sealed class PatientDocumentService(IDbContextFactory<HpmDbContext> facto
                 (x.Contact.Contains(term) || (phone.Length >= 4 && x.Contact.Replace(" ", "").Replace("-", "").Contains(phone)))))
             .OrderByDescending(x => x.PatientID == term).ThenByDescending(x => x.TransDate)
             .Take(21).SelectWithoutPhoto().ToListAsync(ct);
+    }
+
+    // Paged patient list for the document modal: newest registrations first, optionally filtered by ID, name or phone,
+    // registration date range (inclusive days) and sex.
+    public async Task<(List<Registration> Rows, int Total)> PageAsync(string? text, int page, int pageSize,
+        DateTime? from = null, DateTime? to = null, string? sex = null, CancellationToken ct = default)
+    {
+        var term = CleanTerm(text);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+        page = Math.Max(1, page);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var rows = Filter(db.Registrations.AsNoTracking(), new PatientListFilter(term, from, to, sex));
+        var total = await rows.CountAsync(ct);
+        var last = Math.Max(1, (int)Math.Ceiling(total / (double)pageSize));
+        if (page > last) page = last;
+        var list = await rows.OrderByDescending(x => x.PatientID == term).ThenByDescending(x => x.TransDate).ThenByDescending(x => x.ID)
+            .Skip((page - 1) * pageSize).Take(pageSize).SelectWithoutPhoto().ToListAsync(ct);
+        return (list, total);
+    }
+
+    private static string CleanTerm(string? text)
+    {
+        var term = (text ?? "").Trim();
+        return term.Length > 100 ? term[..100] : term;
+    }
+
+    // The patient-list filter, shared by the paged list and the patient CSV export so both show the same patients.
+    public static IQueryable<Registration> Filter(IQueryable<Registration> rows, PatientListFilter? filter)
+    {
+        if (filter is null) return rows;
+        var term = CleanTerm(filter.Text);
+        if (term.Length > 0)
+        {
+            var phone = PublicAppointmentBooking.NormalizePhone(term);
+            var serialId = PatientIdGenerator.FromShortSerial(term);
+            rows = rows.Where(x => x.PatientID.Contains(term) || x.PatientID == serialId || x.Name.Contains(term) || (x.Contact != null &&
+                (x.Contact.Contains(term) || (phone.Length >= 4 && x.Contact.Replace(" ", "").Replace("-", "").Contains(phone)))));
+        }
+        if (filter.From is { } start) { var day = start.Date; rows = rows.Where(x => x.TransDate >= day); }
+        if (filter.To is { } end) { var next = end.Date.AddDays(1); rows = rows.Where(x => x.TransDate < next); }
+        if (!string.IsNullOrWhiteSpace(filter.Sex)) { var s = filter.Sex.Trim(); rows = rows.Where(x => x.Sex == s); }
+        return rows;
+    }
+
+    // Deleted patients, latest deletion first: the Patient IDs missing from the running serial and why.
+    public async Task<(List<Registration> Rows, int Total)> DeletedPageAsync(string? text, int page, int pageSize, CancellationToken ct = default)
+    {
+        var term = (text ?? "").Trim();
+        if (term.Length > 100) term = term[..100];
+        pageSize = Math.Clamp(pageSize, 1, 100);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var rows = db.Registrations.IgnoreQueryFilters().AsNoTracking().Where(x => x.IsDeleted);
+        if (term.Length > 0)
+        {
+            var serialId = PatientIdGenerator.FromShortSerial(term);
+            rows = rows.Where(x => x.PatientID.Contains(term) || x.PatientID == serialId || x.Name.Contains(term) ||
+                (x.Contact != null && x.Contact.Contains(term)) || (x.DeleteReason != null && x.DeleteReason.Contains(term)) ||
+                (x.DeletedBy != null && x.DeletedBy.Contains(term)));
+        }
+        var total = await rows.CountAsync(ct);
+        var last = Math.Max(1, (int)Math.Ceiling(total / (double)pageSize));
+        page = Math.Clamp(page, 1, last);
+        var list = await rows.OrderByDescending(x => x.DeletedAt).ThenByDescending(x => x.ID)
+            .Skip((page - 1) * pageSize).Take(pageSize).SelectWithoutPhoto().ToListAsync(ct);
+        return (list, total);
     }
 
     public static bool ReportReleased(CashMemoDInvestigation bill, IEnumerable<LabTestResult> results)
@@ -108,7 +174,8 @@ public sealed class PatientDocumentService(IDbContextFactory<HpmDbContext> facto
                 reportCount = pairs.Select(x => (x.MemoID, Kind(x.ServiceID))).Distinct().Count();
             }
         }
-        return new(1, billCount, sampleCount, reportCount);
+        var prescriptionCount = await db.Prescriptions.CountAsync(x => x.PatientID == patientId, ct);
+        return new(1, billCount, sampleCount, reportCount, prescriptionCount);
     }
 
     public async Task<PatientDocumentBundle?> LoadAsync(string patientId, CancellationToken ct = default, string section = "all")

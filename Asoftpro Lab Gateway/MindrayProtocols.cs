@@ -5,7 +5,13 @@ namespace Asoftpro.LabGateway;
 
 public static class MindrayAstmParser
 {
-    public static ParsedMessage Parse(string raw, bool useInpOutpTubeBarcode = false)
+    /// <summary>
+    /// The HPM tube barcode is taken from whichever field holds one: the order's Sample ID or the patient's Inp./outp. ID.
+    /// Two different barcodes (or a legacy SMP code beside a barcode) are held for correction, never guessed.
+    /// requireTubeBarcode (the connection's barcode setting): a message with no tube barcode in either field is held too;
+    /// otherwise it is sent under its Sample ID and waits in HPM for matching.
+    /// </summary>
+    public static ParsedMessage Parse(string raw, bool requireTubeBarcode = false)
     {
         var records = raw.Split('\r', StringSplitOptions.RemoveEmptyEntries);
         if (records.Length < 2 || !records[0].StartsWith("H|\\^&|") || !records[^1].StartsWith("L|"))
@@ -38,17 +44,20 @@ public static class MindrayAstmParser
             if (IsMetadata(code, name)) continue;
             if (sample.Length == 0 || code.Length == 0 || Field(f, 3).Length == 0)
                 return new([], "Rejected", "Sample ID, test code or result is missing; no partial results saved.");
-            if (useInpOutpTubeBarcode && !LabSampleCode.IsTubeBarcode(inpOutpId))
-                return new([], "Rejected", "Inp./outp. ID must contain the complete HPM tube barcode for this connection. Check the raw message and resend the corrected sample.");
-            if (useInpOutpTubeBarcode && sample != inpOutpId &&
-                (LabSampleCode.IsTubeBarcode(sample) || LabSampleCode.TryParse(sample, out _, out _)))
+            var sampleIsTube = LabSampleCode.IsTubeBarcode(sample);
+            var inpOutpIsTube = LabSampleCode.IsTubeBarcode(inpOutpId);
+            if (inpOutpIsTube && sample != inpOutpId && (sampleIsTube || LabSampleCode.TryParse(sample, out _, out _)))
                 return new([], "Rejected", "Sample ID and Inp./outp. ID identify different possible HPM specimens. Resolve the conflicting IDs on the analyzer before resending.");
-            if (useInpOutpTubeBarcode && !sampleByBarcode.TryAdd(inpOutpId, sample) && sampleByBarcode[inpOutpId] != sample)
-                return new([], "Rejected", "Different analyzer samples share the same Inp./outp. tube barcode in this message. Check each tube before resending.");
+            var tube = inpOutpIsTube ? inpOutpId : sampleIsTube ? sample : null;
+            if (requireTubeBarcode && tube == null)
+                return new([], "Rejected", "Sample ID or Inp./outp. ID must contain the complete HPM tube barcode for this connection. Check the raw message and resend the corrected sample.");
+            if (tube != null && !sampleByBarcode.TryAdd(tube, sample) && sampleByBarcode[tube] != sample)
+                return new([], "Rejected", "Different analyzer samples share the same HPM tube barcode in this message. Check each tube before resending.");
             results.Add(new(sample, code, Decode(Field(f, 3)), Decode(Field(f, 4)), Field(f, 5), Field(f, 6), time, index)
             {
                 TestName = name, SourceStatus = Field(f, 8).Trim(), InpOutpId = inpOutpId,
-                HpmSampleId = useInpOutpTubeBarcode ? inpOutpId : null
+                // Only a barcode found in Inp./outp. ID needs its own match ID; otherwise HPM matches the Sample ID itself.
+                HpmSampleId = inpOutpIsTube ? inpOutpId : null
             });
         }
         return new(results, results.Count > 0 ? "Received" : "No results", "Mindray ASTM message retained; results await matching and verification.");

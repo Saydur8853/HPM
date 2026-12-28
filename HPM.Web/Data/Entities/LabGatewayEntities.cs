@@ -12,6 +12,20 @@ public sealed class LabGatewayClient
     public DateTime? LastSeenAt { get; set; }
 }
 
+/// <summary>The latest status a lab PC's gateway reported about itself (network, analyzers, HPM Sync): one row per lab PC.</summary>
+public sealed class LabGatewayHealth
+{
+    public Guid GatewayID { get; set; }
+    /// <summary>When HPM received the report (UTC).</summary>
+    public DateTime ReportedAt { get; set; }
+    [Required, StringLength(20)] public string Version { get; set; } = "";
+    [StringLength(100)] public string? MachineName { get; set; }
+    [Required, StringLength(10)] public string Overall { get; set; } = "";
+    /// <summary>The report as the gateway sent it (Hpm.LabIntegration.GatewayHealthReport).</summary>
+    [Required] public string ReportJson { get; set; } = "";
+    [StringLength(45)] public string? RemoteAddress { get; set; }
+}
+
 public sealed class LabGatewayMapping
 {
     public int ID { get; set; }
