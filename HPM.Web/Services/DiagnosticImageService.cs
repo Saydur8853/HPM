@@ -254,16 +254,25 @@ public sealed class DiagnosticImageService(IDbContextFactory<HpmDbContext> facto
         await db.SaveChangesAsync(ct);
     }
 
-    private static async Task SaveNewAsync(HpmDbContext db, DiagnosticImage image, byte[] bytes, string user, CancellationToken ct)
+    /// <summary>
+    /// Picture and bytes in one transaction. The app retries failed SQL calls (EnableRetryOnFailure), which refuses a
+    /// transaction opened by hand, so it runs inside the execution strategy with a fresh context for each attempt.
+    /// </summary>
+    private async Task SaveNewAsync(HpmDbContext db, DiagnosticImage image, byte[] bytes, string user, CancellationToken ct)
     {
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        db.DiagnosticImages.Add(image);
-        await db.SaveChangesAsync(ct);
-        db.DiagnosticImageData.Add(new DiagnosticImageData { ImageID = image.ID, Bytes = bytes });
-        db.AuditLogs.Add(new AuditLog { UserName = Trim(user, 100) ?? "system", Action = "Insert", EntityName = "DiagnosticImage", EntityID = image.ID.ToString(CultureInfo.InvariantCulture),
-            ChangedFields = $"{image.Source}; Memo {image.MemoID?.ToString(CultureInfo.InvariantCulture) ?? "-"}; Test {image.TestID?.ToString(CultureInfo.InvariantCulture) ?? "-"}" });
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
+        await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var attempt = await factory.CreateDbContextAsync(ct);
+            image.ID = 0;
+            await using var tx = await attempt.Database.BeginTransactionAsync(ct);
+            attempt.DiagnosticImages.Add(image);
+            await attempt.SaveChangesAsync(ct);
+            attempt.DiagnosticImageData.Add(new DiagnosticImageData { ImageID = image.ID, Bytes = bytes });
+            attempt.AuditLogs.Add(new AuditLog { UserName = Trim(user, 100) ?? "system", Action = "Insert", EntityName = "DiagnosticImage", EntityID = image.ID.ToString(CultureInfo.InvariantCulture),
+                ChangedFields = $"{image.Source}; Memo {image.MemoID?.ToString(CultureInfo.InvariantCulture) ?? "-"}; Test {image.TestID?.ToString(CultureInfo.InvariantCulture) ?? "-"}" });
+            await attempt.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        });
     }
 
     private static async Task<int> NextSortAsync(HpmDbContext db, long memoId, int testId, CancellationToken ct) =>
