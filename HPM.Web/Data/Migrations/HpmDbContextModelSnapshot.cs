@@ -1375,6 +1375,11 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("nvarchar(1)")
                         .HasColumnName("Patient_Type");
 
+                    b.Property<string>("PaymentSplit")
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)")
+                        .HasColumnName("Payment_Split");
+
                     b.Property<string>("ReferredByName")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)")

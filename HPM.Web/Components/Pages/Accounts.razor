@@ -2481,27 +2481,33 @@
                 {
                     var diagnostic = x.ModuleID == 2;
                     var reference = $"{(diagnostic ? "DIAGNOSTIC" : "EMERGENCY")}:{x.ID}";
-                    var method = string.IsNullOrWhiteSpace(x.PaymentMethod) ? "Cash" : x.PaymentMethod!.Trim();
-                    var paymentAccountId = await AccountingSetup.PaymentAccountIdAsync(db, method);
                     var revenueAccountId = diagnostic ? diagIncome : emgIncome;
                     var netAmount = Math.Max(0, x.Total - x.Discount);
                     var due = await DueReceiptsAsync(db, $"{(diagnostic ? "DIAG-DUE" : "EMG-DUE")}:{x.ID}:", cashAccountId);
                     var billPaid = Math.Clamp(x.Paid - due.Total, 0, netAmount);
+                    // one method, or the parts of a bill paid with several (Card + Cash), each on its own ledger
+                    var billParts = DiagnosticPaymentSplit.BillParts(x, billPaid);
                     var lines = new List<AccountingPosting.PostingLine>();
                     if (netAmount > 0)
                     {
-                        if (billPaid > 0) lines.Add(new(paymentAccountId, billPaid, 0));
+                        var byAccount = new Dictionary<int, decimal>();
+                        foreach (var part in billParts)
+                        {
+                            var accountId = await AccountingSetup.PaymentAccountIdAsync(db, part.Method);
+                            byAccount[accountId] = byAccount.GetValueOrDefault(accountId) + part.Amount;
+                        }
+                        foreach (var (accountId, amount) in byAccount) lines.Add(new(accountId, amount, 0));
                         if (netAmount - billPaid > 0) lines.Add(new(AccountingPosting.PatientReceivable, netAmount - billPaid, 0));
                         if (diagnostic) lines.AddRange(await DiagnosticRevenueLinesAsync(db, x.ID, netAmount, revenueAccountId));
                         else lines.Add(new(revenueAccountId, 0, netAmount));
                     }
                     var narration = $"{(diagnostic ? "Diagnostic memo" : "Emergency service memo")} #{x.ID}"
-                                    + (AccountingSetup.IsCashMethod(method) || billPaid <= 0 ? "" : $" via {method}{(string.IsNullOrWhiteSpace(x.PaymentRef) ? "" : $" (Ref: {x.PaymentRef.Trim()})")}");
+                                    + (billPaid <= 0 ? "" : DiagnosticPaymentSplit.Narration(billParts));
                     // Drawer: same target as the billing pages. IPD diagnostic memos never enter the drawer.
                     int? drawerFlag = diagnostic
                         ? (x.PatientType == "2" ? (int?)null : AccountingPosting.ModuleFlags.Diagnostic)
                         : AccountingPosting.ModuleFlags.Emergency;
-                    var drawerTarget = (AccountingSetup.IsCashMethod(method) ? billPaid : 0) + due.Cash
+                    var drawerTarget = DiagnosticPaymentSplit.CashPart(billParts) + due.Cash
                                        - (diagnostic ? await DiagnosticCashRefundsInDrawerAsync(db, x.ID) : 0);
                     await SyncBillForBackfillAsync(db, backfillStats, reference, x.ID, x.TransDate, uid, narration,
                         billPaid > 0 ? "Receipt" : "Journal", lines, drawerFlag, drawerTarget);

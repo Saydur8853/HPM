@@ -195,8 +195,7 @@ public static class AccountingSetup
         InvalidateCenters();
 
         // One-time: give every old income/expense line its department, from the head it was posted to.
-        await LoadCenterMapAsync(db);
-        var map = centerByHead!;
+        var map = (await LoadCenterMapAsync(db)).ByHead;
         foreach (var g in map.Where(x => x.Value.HasValue).GroupBy(x => x.Value!.Value))
         {
             var headIds = string.Join(",", g.Select(x => x.Key));
@@ -394,23 +393,27 @@ public static class AccountingSetup
         };
     }
 
-    private static Dictionary<int, int?>? centerByHead;
-    private static Dictionary<string, int>? centerByCode;
+    /// <summary>Both maps in one object, so a reader never sees one cleared by another request's InvalidateCenters.</summary>
+    private sealed record CenterMap(Dictionary<int, int?> ByHead, Dictionary<string, int> ByCode);
+    private static volatile CenterMap? centerMap;
     private static readonly SemaphoreSlim CenterGate = new(1, 1);
 
-    public static void InvalidateCenters() { centerByHead = null; centerByCode = null; }
+    public static void InvalidateCenters() => centerMap = null;
 
-    private static async Task LoadCenterMapAsync(HpmDbContext db)
+    private static async Task<CenterMap> LoadCenterMapAsync(HpmDbContext db)
     {
-        if (centerByHead is not null && centerByCode is not null) return;
+        if (centerMap is { } ready) return ready;
         await CenterGate.WaitAsync();
         try
         {
-            if (centerByHead is not null && centerByCode is not null) return;
+            if (centerMap is { } loaded) return loaded;
             var codes = await db.CostCenters.AsNoTracking().Where(x => x.IsActive).ToDictionaryAsync(x => x.Code, x => x.ID, StringComparer.OrdinalIgnoreCase);
             var heads = await db.AccountHeads.AsNoTracking().Select(x => new { x.ID, x.Code, x.AccountType }).ToListAsync();
-            centerByHead = heads.ToDictionary(h => h.ID, h => DefaultCenterCode(h.Code, h.AccountType) is { } c && codes.TryGetValue(c, out var id) ? id : (int?)null);
-            centerByCode = codes;
+            var map = new CenterMap(
+                heads.ToDictionary(h => h.ID, h => DefaultCenterCode(h.Code, h.AccountType) is { } c && codes.TryGetValue(c, out var id) ? id : (int?)null),
+                codes);
+            centerMap = map;
+            return map;
         }
         finally { CenterGate.Release(); }
     }
@@ -418,8 +421,7 @@ public static class AccountingSetup
     /// <summary>Active cost center ID by code, or null.</summary>
     public static async Task<int?> CenterIdAsync(HpmDbContext db, string code)
     {
-        await LoadCenterMapAsync(db);
-        return centerByCode!.TryGetValue(code, out var id) ? id : null;
+        return (await LoadCenterMapAsync(db)).ByCode.TryGetValue(code, out var id) ? id : null;
     }
 
     /// <summary>Fills the department of new income/expense voucher lines that were posted without one. Called from SaveChangesAsync.</summary>
@@ -427,14 +429,14 @@ public static class AccountingSetup
     {
         var missing = lines.Where(x => x.CostCenterID is null).ToList();
         if (missing.Count == 0) return;
-        await LoadCenterMapAsync(db);
+        var map = await LoadCenterMapAsync(db);
         foreach (var l in missing)
         {
-            if (!centerByHead!.TryGetValue(l.AccountID, out var cc))
+            if (!map.ByHead.TryGetValue(l.AccountID, out var cc))
             {
                 InvalidateCenters(); // a head added after the map was built
-                await LoadCenterMapAsync(db);
-                centerByHead!.TryGetValue(l.AccountID, out cc);
+                map = await LoadCenterMapAsync(db);
+                map.ByHead.TryGetValue(l.AccountID, out cc);
             }
             l.CostCenterID = cc;
         }

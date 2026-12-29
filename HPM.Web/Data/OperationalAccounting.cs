@@ -17,11 +17,19 @@ public static class OperationalAccounting
         int? cashModuleFlag = null,
         int revenueAccountId = AccountingPosting.HospitalRevenue,
         int cashAccountId = AccountingPosting.Cash,
-        IReadOnlyList<(int? CostCenterID, decimal Weight)>? revenueSplit = null)
+        IReadOnlyList<(int? CostCenterID, decimal Weight)>? revenueSplit = null,
+        IReadOnlyList<(int AccountId, decimal Amount)>? payments = null)
     {
         if (revenueAmount < 0) throw new InvalidOperationException("Revenue amount cannot be negative.");
         if (cashAmount < 0 || cashAmount > revenueAmount)
             throw new InvalidOperationException("Cash payment must be between zero and the net bill amount.");
+        // payments: the money taken split over several ledgers (e.g. Card + Cash); it must add up to cashAmount.
+        var paid = payments?
+            .Where(x => x.Amount != 0)
+            .GroupBy(x => x.AccountId)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.Amount));
+        if (paid is not null && (paid.Values.Any(x => x < 0) || paid.Values.Sum() != cashAmount))
+            throw new InvalidOperationException("The payment parts must add up to the amount received.");
 
         await FinancialControl.EnsurePostingAllowedAsync(db, transactionDate, userId);
         var receivableAmount = revenueAmount - cashAmount;
@@ -40,6 +48,18 @@ public static class OperationalAccounting
             var postedReceivable = lines.Where(x => x.AccountID == AccountingPosting.PatientReceivable).Sum(x => x.Debit - x.Credit);
             var postedRevenue = lines.Where(x => x.AccountID == revenueAccountId).Sum(x => x.Credit - x.Debit);
             matches = postedCash == cashAmount && postedReceivable == receivableAmount && postedRevenue == revenueAmount;
+            if (paid is not null)
+            {
+                var postedPaid = lines
+                    .Where(x => x.AccountID != AccountingPosting.PatientReceivable && x.AccountID != revenueAccountId)
+                    .GroupBy(x => x.AccountID)
+                    .Select(g => (g.Key, Amount: g.Sum(x => x.Debit - x.Credit)))
+                    .Where(x => x.Amount != 0)
+                    .ToDictionary(x => x.Key, x => x.Amount);
+                matches = postedReceivable == receivableAmount && postedRevenue == revenueAmount
+                          && postedPaid.Count == paid.Count
+                          && paid.All(x => postedPaid.TryGetValue(x.Key, out var amount) && amount == x.Value);
+            }
             if (!matches)
                 await AccountingPosting.ReversePostedVoucherAsync(
                     db, active, "Operational source amount revised", userId, DateTime.Now);
@@ -48,7 +68,8 @@ public static class OperationalAccounting
         if (!matches && revenueAmount > 0)
         {
             var lines = new List<AccountingPosting.PostingLine>();
-            if (cashAmount > 0) lines.Add(new(cashAccountId, cashAmount, 0));
+            if (paid is not null) foreach (var (account, amount) in paid) lines.Add(new(account, amount, 0));
+            else if (cashAmount > 0) lines.Add(new(cashAccountId, cashAmount, 0));
             if (receivableAmount > 0) lines.Add(new(AccountingPosting.PatientReceivable, receivableAmount, 0));
             // income spread over the departments that earned it (e.g. Pathology / Imaging), by gross weight
             var shares = revenueSplit is null ? [] : AccountingPosting.Split(revenueAmount, revenueSplit.Select(x => (x.CostCenterID ?? 0, x.Weight)));

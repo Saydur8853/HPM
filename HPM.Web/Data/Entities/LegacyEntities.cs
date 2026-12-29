@@ -117,6 +117,11 @@ public sealed class CashMemoDInvestigation
     [StringLength(200)] public string? Remarks { get; set; }
     [StringLength(40)] public string? PaymentMethod { get; set; }
     [StringLength(100)] public string? PaymentRef { get; set; }
+    /// <summary>
+    /// Bill paid with more than one method at the counter (e.g. Card + Cash): the parts as JSON, see
+    /// <see cref="HPM.Web.Data.DiagnosticPaymentSplit"/>. Null: all of it by PaymentMethod.
+    /// </summary>
+    [StringLength(400)] public string? PaymentSplit { get; set; }
     public List<CashMemoSubDInvestigation> Items { get; set; } = [];
 }
 

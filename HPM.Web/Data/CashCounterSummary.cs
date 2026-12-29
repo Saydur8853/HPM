@@ -60,7 +60,7 @@ public static class CashCounterSummary
         var memos = await db.EmergencyMemos.AsNoTracking()
             .Where(m => m.EnteredBy == cashierId && m.TransDate >= from && m.TransDate < to && (m.RegNo == null || m.RegNo == ""))
             .OrderBy(m => m.TransDate)
-            .Select(m => new { m.ID, m.TransDate, m.PatientName, m.Total, m.Discount, m.Paid, m.PaymentMethod })
+            .Select(m => new { m.ID, m.TransDate, m.PatientName, m.Total, m.Discount, m.Paid, m.PaymentMethod, m.PaymentRef, m.PaymentSplit })
             .ToListAsync();
 
         // Due receipts are dated after their bill, so every receipt that can touch these memos (or this period) is on/after `from`.
@@ -103,8 +103,11 @@ public static class CashCounterSummary
             var withBill = Math.Max(0, m.Paid - dueByMemo.GetValueOrDefault(m.ID));
             var due = Math.Max(0, net - m.Paid - receivableAdjusted.GetValueOrDefault(m.ID));
             var method = string.IsNullOrWhiteSpace(m.PaymentMethod) ? PharmacyPaymentMethod.Cash : m.PaymentMethod!.Trim();
-            receipts.Add(new CounterReceipt(m.ID, m.TransDate, m.PatientName ?? "", m.Total, m.Discount, withBill, due, method));
-            Add(method, withBill);
+            // a bill paid with several methods (Card + Cash) counts each part under its own method
+            var parts = DiagnosticPaymentSplit.BillParts(m.PaymentMethod, m.PaymentRef, m.PaymentSplit, withBill);
+            receipts.Add(new CounterReceipt(m.ID, m.TransDate, m.PatientName ?? "", m.Total, m.Discount, withBill, due,
+                DiagnosticPaymentSplit.MethodLabel(parts, method)));
+            foreach (var part in parts) Add(part.Method, part.Amount);
         }
 
         var myDue = dueVouchers.Where(v => v.EnteredBy == cashierId && v.VoucherDate >= from && v.VoucherDate < to && v.Received != 0).ToList();
