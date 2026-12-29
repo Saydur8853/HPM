@@ -1996,6 +1996,174 @@ namespace HPM.Web.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiagnosticImage", b =>
+                {
+                    b.Property<long>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("ID"));
+
+                    b.Property<DateTime?>("AcquiredAt")
+                        .HasColumnType("datetime")
+                        .HasColumnName("Acquired_At");
+
+                    b.Property<int>("ByteSize")
+                        .HasColumnType("int")
+                        .HasColumnName("Byte_Size");
+
+                    b.Property<string>("Caption")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)")
+                        .HasColumnName("Content_Type");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime")
+                        .HasColumnName("Created_At");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Created_By");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("datetime")
+                        .HasColumnName("Deleted_At");
+
+                    b.Property<string>("DeletedBy")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Deleted_By");
+
+                    b.Property<string>("DeviceAccession")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)")
+                        .HasColumnName("Device_Accession");
+
+                    b.Property<string>("DeviceName")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)")
+                        .HasColumnName("Device_Name");
+
+                    b.Property<string>("DevicePatientId")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)")
+                        .HasColumnName("Device_Patient_ID");
+
+                    b.Property<string>("DevicePatientName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Device_Patient_Name");
+
+                    b.Property<Guid?>("EventID")
+                        .HasColumnType("uniqueidentifier")
+                        .HasColumnName("Event_ID");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)")
+                        .HasColumnName("File_Name");
+
+                    b.Property<Guid?>("GatewayID")
+                        .HasColumnType("uniqueidentifier")
+                        .HasColumnName("Gateway_ID");
+
+                    b.Property<int?>("Height")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit")
+                        .HasColumnName("Is_Deleted");
+
+                    b.Property<long?>("MemoID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("Memo_ID");
+
+                    b.Property<string>("Modality")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<bool>("ShowOnReport")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true)
+                        .HasColumnName("Show_On_Report");
+
+                    b.Property<string>("SopInstanceUid")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)")
+                        .HasColumnName("Sop_Instance_UID");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("int")
+                        .HasColumnName("Sort_Order");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<string>("StudyDescription")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)")
+                        .HasColumnName("Study_Description");
+
+                    b.Property<string>("StudyInstanceUid")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)")
+                        .HasColumnName("Study_Instance_UID");
+
+                    b.Property<int?>("TestID")
+                        .HasColumnType("int")
+                        .HasColumnName("Test_ID");
+
+                    b.Property<int?>("Width")
+                        .HasColumnType("int");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("SopInstanceUid");
+
+                    b.HasIndex("MemoID", "TestID");
+
+                    b.HasIndex("GatewayID", "EventID")
+                        .IsUnique()
+                        .HasFilter("[Event_ID] IS NOT NULL");
+
+                    b.ToTable("Diagnostic_Image", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiagnosticImageData", b =>
+                {
+                    b.Property<long>("ImageID")
+                        .HasColumnType("bigint")
+                        .HasColumnName("Image_ID");
+
+                    b.Property<byte[]>("Bytes")
+                        .IsRequired()
+                        .HasColumnType("varbinary(max)");
+
+                    b.HasKey("ImageID");
+
+                    b.ToTable("Diagnostic_Image_Data", (string)null);
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.DiagnosticImageData", b =>
+                {
+                    b.HasOne("HPM.Web.Data.Entities.DiagnosticImage", null)
+                        .WithOne()
+                        .HasForeignKey("HPM.Web.Data.Entities.DiagnosticImageData", "ImageID")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.DiagnosticOrder", b =>
                 {
                     b.Property<long>("ID")

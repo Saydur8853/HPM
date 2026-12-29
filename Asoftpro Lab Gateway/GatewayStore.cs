@@ -389,5 +389,19 @@ public sealed class GatewayStore(GatewayConfig config, string deviceId = "MAGLUM
         CREATE INDEX IF NOT EXISTS messages_device_history_idx ON raw_messages(device_id,id DESC);
         INSERT INTO gateway_schema(version) VALUES(3) ON CONFLICT DO NOTHING;
         INSERT INTO gateway_schema(version) VALUES(1) ON CONFLICT DO NOTHING;
+        INSERT INTO devices(id,name,enabled) VALUES('USG','Ultrasound — DICOM',true) ON CONFLICT(id) DO NOTHING;
+        CREATE TABLE IF NOT EXISTS dicom_images(
+          id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, device_id text NOT NULL REFERENCES devices(id),
+          sop_instance_uid text NOT NULL UNIQUE, file_path text NOT NULL, calling_ae text NOT NULL DEFAULT '',
+          patient_id text NOT NULL DEFAULT '', patient_name text NOT NULL DEFAULT '', accession text NOT NULL DEFAULT '',
+          modality text NOT NULL DEFAULT '', study_description text NOT NULL DEFAULT '', study_uid text NOT NULL DEFAULT '',
+          study_date text NOT NULL DEFAULT '', study_time text NOT NULL DEFAULT '', frames integer NOT NULL DEFAULT 1,
+          received_at timestamptz NOT NULL DEFAULT now(), status text NOT NULL DEFAULT 'Pending upload',
+          sync_event_id uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE, hpm_sent_at timestamptz,
+          sync_blocked boolean NOT NULL DEFAULT false, sync_attempts integer NOT NULL DEFAULT 0,
+          sync_next_at timestamptz NOT NULL DEFAULT now(), sync_detail text NOT NULL DEFAULT '',
+          file_removed boolean NOT NULL DEFAULT false);
+        CREATE INDEX IF NOT EXISTS dicom_images_pending_idx ON dicom_images(sync_next_at,id) WHERE hpm_sent_at IS NULL AND NOT sync_blocked;
+        INSERT INTO gateway_schema(version) VALUES(6) ON CONFLICT DO NOTHING;
         """;
 }

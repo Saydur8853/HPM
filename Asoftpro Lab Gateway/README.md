@@ -1,6 +1,6 @@
 # Asoftpro Lab Gateway
 
-Standalone Windows desktop gateway for the hospital mother PC. Local collection runs independently of HPM.Web. Version 0.5.0 adds BS-240 order download (host query). Version 0.4.0 adds MAGLUMI 800 order download. Version 0.2.3 adds persistent local diagnostics and a Logs tab. Version 0.2.2 fixes the captured BS-240 direct-STX TCP profile and result fields; version 0.2.1 adds BS-240 ASTM 1394 protocol detection; version 0.2.0 adds optional authenticated REST delivery to the accompanying HPM integration.
+Standalone Windows desktop gateway for the hospital mother PC. Local collection runs independently of HPM.Web. Version 0.6.0 adds a DICOM receiver for ultrasound / X-ray pictures. Version 0.5.0 adds BS-240 order download (host query). Version 0.4.0 adds MAGLUMI 800 order download. Version 0.2.3 adds persistent local diagnostics and a Logs tab. Version 0.2.2 fixes the captured BS-240 direct-STX TCP profile and result fields; version 0.2.1 adds BS-240 ASTM 1394 protocol detection; version 0.2.0 adds optional authenticated REST delivery to the accompanying HPM integration.
 
 This release implements PostgreSQL setup, an automatic Windows receiver service, a tray/desktop portal, MAGLUMI 800 ASTM, BC-760 Mindray ASTM and BS-240 ASTM 1394 and HL7/MLLP TCP receivers, local raw-message/result storage and duplicate suppression. All six device tabs can be opened; MAGLUMI, BS-240 and BC-760 have connection drivers.
 
@@ -84,6 +84,17 @@ With LIS **Bidirectional** communication on (ASTM 1394), the BS-240 asks the hos
 - Every query is logged as ORDER_SENT, ORDER_NONE or ORDER_NOT_DELIVERED and kept in `order_queries`. The worklist (`order_cache`) is refreshed every minute while the BS-240 connection is configured and HPM Sync is on.
 
 **Qualification:** the reply follows the manual; no BS-240 query has been captured from the real analyzer yet. Turn Bidirectional on, read one received HPM tube and check that its tests appear on the analyzer and ORDER_SENT in Logs before relying on it. If the analyzer does not take the tests, keep the query from Messages for the next driver change and turn Bidirectional off again; results keep coming either way.
+
+## Ultrasound pictures over DICOM (0.6.0)
+
+The **Ultrasound** tab is a DICOM Storage SCP (C-STORE, C-ECHO). The machine sends each picture to the mother PC; the gateway writes the file under `C:\ProgramData\Asoftpro\Lab Gateway\Dicom`, queues it in `dicom_images` and only then answers Success. A worker turns it into a JPEG (a clip gives its middle frame; baseline JPEG inside DICOM is sent as it is) and posts it to HPM (`POST /api/lab-gateway/images`, same Gateway ID, token and HPM Sync switch as results). Files already in HPM are deleted from the PC after 30 days.
+
+- Connection settings: mother PC lab IP, the machine's IP, port **11112**, AE Title **ASOFTPRO** (changeable, up to 16 characters). A call from another IP or to another AE Title is refused and logged.
+- On the machine: DICOM → Storage / Send server = mother PC lab IP, port 11112, AE Title ASOFTPRO. Press Verify / Echo. Uncompressed (Explicit or Implicit VR Little Endian) is preferred; baseline JPEG and RLE are accepted too.
+- Matching: type the HPM bill number (for example `B00000123`) or the patient PID in **Patient ID** or **Accession Number** on the machine. HPM puts the picture on that bill's imaging test (the only one, or the only one of its kind: USG, X-ray, CT …). Anything it cannot place waits on the imaging report page under "Machine pictures to attach".
+- Logs: DICOM_LISTENING, PICTURE_RECEIVED, AE_TITLE_REJECTED, PEER_REJECTED, PICTURE_NOT_SAVED, PICTURE_DELIVERY_FAILED.
+
+**Qualification:** tested with generated pictures and a DICOM echo on this PC; no picture from the hospital's machine yet. Send one study and check it appears on the imaging report page before relying on it.
 
 ## Mindray device settings
 

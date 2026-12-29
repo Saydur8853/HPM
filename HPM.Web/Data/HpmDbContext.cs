@@ -125,6 +125,8 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<ReportDelivery> ReportDeliveries => Set<ReportDelivery>();
     public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
     public DbSet<LabGatewayIncomingResult> LabGatewayIncomingResults => Set<LabGatewayIncomingResult>();
+    public DbSet<DiagnosticImage> DiagnosticImages => Set<DiagnosticImage>();
+    public DbSet<DiagnosticImageData> DiagnosticImageData => Set<DiagnosticImageData>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<RolePageAccess> RolePageAccesses => Set<RolePageAccess>();
     public DbSet<HospitalProfile> HospitalProfiles => Set<HospitalProfile>();
@@ -199,6 +201,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         ConfigureAccounting(modelBuilder);
         ConfigureDiagnostic(modelBuilder);
         ConfigureLabGateway(modelBuilder);
+        ConfigureDiagnosticImages(modelBuilder);
         ConfigureSpecimens(modelBuilder);
         ConfigureAudit(modelBuilder);
         ConfigureRolePageAccess(modelBuilder);
@@ -2122,6 +2125,43 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         incoming.HasIndex(x => new { x.Status, x.ID });
         incoming.HasIndex(x => x.SampleID);
         incoming.HasOne<LabGatewayClient>().WithMany().HasForeignKey(x => x.GatewayID).OnDelete(DeleteBehavior.Restrict);
+    }
+
+    private static void ConfigureDiagnosticImages(ModelBuilder b)
+    {
+        var image = b.Entity<DiagnosticImage>();
+        image.ToTable("Diagnostic_Image"); image.HasKey(x => x.ID);
+        image.Property(x => x.MemoID).HasColumnName("Memo_ID");
+        image.Property(x => x.TestID).HasColumnName("Test_ID");
+        image.Property(x => x.FileName).HasColumnName("File_Name");
+        image.Property(x => x.ContentType).HasColumnName("Content_Type");
+        image.Property(x => x.ByteSize).HasColumnName("Byte_Size");
+        image.Property(x => x.ShowOnReport).HasColumnName("Show_On_Report").HasDefaultValue(true);
+        image.Property(x => x.SortOrder).HasColumnName("Sort_Order");
+        image.Property(x => x.GatewayID).HasColumnName("Gateway_ID");
+        image.Property(x => x.EventID).HasColumnName("Event_ID");
+        image.Property(x => x.SopInstanceUid).HasColumnName("Sop_Instance_UID");
+        image.Property(x => x.StudyInstanceUid).HasColumnName("Study_Instance_UID");
+        image.Property(x => x.DeviceName).HasColumnName("Device_Name");
+        image.Property(x => x.DevicePatientId).HasColumnName("Device_Patient_ID");
+        image.Property(x => x.DeviceAccession).HasColumnName("Device_Accession");
+        image.Property(x => x.DevicePatientName).HasColumnName("Device_Patient_Name");
+        image.Property(x => x.StudyDescription).HasColumnName("Study_Description");
+        image.Property(x => x.AcquiredAt).HasColumnName("Acquired_At").HasColumnType("datetime");
+        image.Property(x => x.CreatedAt).HasColumnName("Created_At").HasColumnType("datetime");
+        image.Property(x => x.CreatedBy).HasColumnName("Created_By");
+        image.Property(x => x.IsDeleted).HasColumnName("Is_Deleted");
+        image.Property(x => x.DeletedAt).HasColumnName("Deleted_At").HasColumnType("datetime");
+        image.Property(x => x.DeletedBy).HasColumnName("Deleted_By");
+        image.HasIndex(x => new { x.MemoID, x.TestID });
+        // A gateway that resends after a lost receipt must not store the picture twice.
+        image.HasIndex(x => new { x.GatewayID, x.EventID }).IsUnique().HasFilter("[Event_ID] IS NOT NULL");
+        image.HasIndex(x => x.SopInstanceUid);
+        var data = b.Entity<DiagnosticImageData>();
+        data.ToTable("Diagnostic_Image_Data"); data.HasKey(x => x.ImageID);
+        data.Property(x => x.ImageID).HasColumnName("Image_ID").ValueGeneratedNever();
+        data.Property(x => x.Bytes).HasColumnType("varbinary(max)");
+        data.HasOne<DiagnosticImage>().WithOne().HasForeignKey<DiagnosticImageData>(x => x.ImageID).OnDelete(DeleteBehavior.Cascade);
     }
 
     private static void ConfigureCanteen(ModelBuilder b)

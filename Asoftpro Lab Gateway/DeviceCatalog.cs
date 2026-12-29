@@ -10,6 +10,7 @@ public static class DeviceCatalog
         new LabDevice("BW200", "BW-200", "Mindray BW-200 · Urine", false),
         new LabDevice("MAGLUMI800", "MAGLUMI 800", "MAGLUMI 800 · CLIA", true),
         new LabDevice("BS240", "BS-240", "Mindray BS-240 · Biochemistry", true),
-        new LabDevice("BC760", "BC-760", "Mindray BC-760 · Hematology", true)
+        new LabDevice("BC760", "BC-760", "Mindray BC-760 · Hematology", true),
+        new LabDevice(DicomReceiver.DeviceId, "Ultrasound", "Ultrasound / imaging · DICOM pictures", true)
     });
 }

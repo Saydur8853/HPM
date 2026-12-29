@@ -30,7 +30,7 @@ public sealed class GatewayConfig
 
     public DeviceConnection GetDevice(string id) => id == "MAGLUMI800"
         ? new() { BindAddress = BindAddress, DeviceAddress = DeviceAddress, Port = DevicePort, FrameMode = FrameMode }
-        : DeviceConnections.TryGetValue(id, out var settings) ? settings : new() { Port = id == "BS240" ? 7118 : 5001 };
+        : DeviceConnections.TryGetValue(id, out var settings) ? settings : new() { Port = id switch { "BS240" => 7118, DicomReceiver.DeviceId => DicomReceiver.DefaultPort, _ => 5001 } };
 
     public void SetDevice(string id, DeviceConnection settings)
     {
@@ -72,7 +72,7 @@ public sealed class GatewayConfig
             if (!endpoints.Add($"{IPAddress.Parse(settings.BindAddress)}:{settings.Port}"))
                 throw new ArgumentException("Each device needs a different gateway listener port on the same IP.");
         }
-        if (DeviceConnections.Keys.Any(id => id is not ("BS240" or "BC760")))
+        if (DeviceConnections.Keys.Any(id => id is not ("BS240" or "BC760" or DicomReceiver.DeviceId)))
             throw new ArgumentException("Unsupported device connection.");
         if (!HasDeviceConfiguration) return;
         if (DevicePort is < 1024 or > 65535 || DatabasePort == DevicePort)
@@ -127,6 +127,8 @@ public sealed class DeviceConnection
     public int Port { get; set; }
     public string FrameMode { get; set; } = "MaglumiLegacy";
     public bool UseInpOutpTubeBarcode { get; set; }
+    /// <summary>DICOM receiver only: the AE Title the machine sends to (blank means ASOFTPRO).</summary>
+    public string AeTitle { get; set; } = "";
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Enabled => !string.IsNullOrWhiteSpace(BindAddress) || !string.IsNullOrWhiteSpace(DeviceAddress);
     public void Validate(int databasePort)
@@ -137,5 +139,7 @@ public sealed class DeviceConnection
             if (!IPAddress.TryParse(address, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork
                 || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.Broadcast) || ip.GetAddressBytes()[0] >= 224)
                 throw new ArgumentException("Enter valid mother PC and device PC IPv4 addresses.");
+        if (!string.IsNullOrWhiteSpace(AeTitle) && !System.Text.RegularExpressions.Regex.IsMatch(AeTitle.Trim(), "^[A-Za-z0-9_\\-]{1,16}$"))
+            throw new ArgumentException("The AE Title can have up to 16 letters, numbers, _ or -.");
     }
 }

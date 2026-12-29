@@ -21,6 +21,38 @@ public sealed class GatewayResultRequest
 
 public sealed record GatewayReceipt(Guid EventId, string Status);
 
+/// <summary>
+/// One picture from a DICOM machine (ultrasound, X-ray ...), turned into a JPEG on the lab PC and sent to HPM.
+/// HPM matches it to a bill by the Patient ID or Accession Number typed on the machine (bill number B00000123
+/// or the patient PID); one it cannot match waits on the imaging report page for someone to attach it.
+/// </summary>
+public sealed class GatewayImageRequest
+{
+    public const int MaxImageBytes = 6 * 1024 * 1024;
+    public const int MaxBytes = MaxImageBytes / 3 * 4 + 16384;
+    public Guid EventId { get; set; }
+    [Required, StringLength(40)] public string DeviceId { get; set; } = "";
+    [StringLength(64)] public string DeviceName { get; set; } = "";
+    [StringLength(64)] public string PatientId { get; set; } = "";
+    [StringLength(100)] public string PatientName { get; set; } = "";
+    [StringLength(64)] public string AccessionNumber { get; set; } = "";
+    [StringLength(16)] public string Modality { get; set; } = "";
+    [StringLength(100)] public string StudyDescription { get; set; } = "";
+    [StringLength(64)] public string StudyInstanceUid { get; set; } = "";
+    [StringLength(64)] public string SopInstanceUid { get; set; } = "";
+    /// <summary>Study/acquisition date and time as the machine wrote them (yyyyMMdd and HHmmss).</summary>
+    [StringLength(8)] public string StudyDate { get; set; } = "";
+    [StringLength(16)] public string StudyTime { get; set; } = "";
+    public int Width { get; set; }
+    public int Height { get; set; }
+    /// <summary>The JPEG, base64.</summary>
+    [Required] public string JpegBase64 { get; set; } = "";
+
+    public bool IsValid() => EventId != Guid.Empty && Width is >= 0 and <= 20000 && Height is >= 0 and <= 20000
+        && JpegBase64.Length is > 0 and <= MaxImageBytes / 3 * 4 + 4
+        && Validator.TryValidateObject(this, new ValidationContext(this), null, true);
+}
+
 public static class LabSampleCode
 {
     public static bool IsTubeBarcode(string? code) =>

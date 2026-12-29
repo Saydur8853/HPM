@@ -1,0 +1,370 @@
+@* Pictures of one imaging test on the imaging report page: upload by hand, pictures sent from the DICOM machine
+   through the lab PC gateway, a large viewer, which ones print on the report, and machine pictures that did not
+   match a bill, which can be attached to this test. *@
+@implements IDisposable
+@inject DiagnosticImageService Images
+@inject AuthenticationStateProvider AuthStateProvider
+@inject ILogger<ImagingPictures> Logger
+
+<div class="imgp">
+    <div class="imgp-head">
+        <span class="imgp-title">@L("Images", "ছবি") <span class="imgp-count">@pictures.Count</span></span>
+        @if (pictures.Count(p => p.ShowOnReport) is var onReport && pictures.Count > 0)
+        {
+            <span class="imgp-hint">@L($"{onReport} on the report", $"রিপোর্টে যাবে {onReport}টি")</span>
+        }
+        <span class="imgp-actions">
+            @if (unassigned.Count > 0)
+            {
+                <button type="button" class="imgp-btn imgp-btn-warn" @onclick="OpenInbox" title="@L("Pictures from the machine that did not match a bill", "মেশিনের যে ছবি কোনো বিলের সাথে মেলেনি")">
+                    @L($"Machine pictures to attach ({unassigned.Count})", $"অমিল মেশিনের ছবি ({unassigned.Count})")
+                </button>
+            }
+            <button type="button" class="imgp-btn" @onclick="RefreshAsync" title="@L("Check for new pictures", "নতুন ছবি আছে কি না দেখুন")" disabled="@busy">↻</button>
+            @if (!ReadOnly)
+            {
+                <label class="imgp-btn imgp-btn-primary @(busy ? "is-disabled" : "")">
+                    + @L("Add picture", "ছবি যোগ করুন")
+                    <InputFile OnChange="UploadAsync" multiple accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" disabled="@busy" style="display:none;" />
+                </label>
+            }
+        </span>
+    </div>
+
+    @if (!string.IsNullOrEmpty(error))
+    {
+        <div class="imgp-error">@error</div>
+    }
+    @if (busy && !string.IsNullOrEmpty(progress))
+    {
+        <div class="imgp-progress">@progress</div>
+    }
+
+    @if (pictures.Count == 0)
+    {
+        <div class="imgp-empty">
+            @L("No pictures yet. Add JPG/PNG from the computer, or send them from the ultrasound machine (DICOM): type the bill number (e.g. ",
+               "এখনো কোনো ছবি নেই। কম্পিউটার থেকে JPG/PNG যোগ করুন, অথবা আল্ট্রাসাউন্ড মেশিন থেকে (DICOM) পাঠান: মেশিনে Patient ID-তে বিল নম্বর (যেমন ")<b>B@(MemoId.ToString("D8"))</b>@L(") or the PID in Patient ID on the machine.", ") অথবা PID লিখুন।")
+        </div>
+    }
+    else
+    {
+        <div class="imgp-grid">
+            @for (var i = 0; i < pictures.Count; i++)
+            {
+                var p = pictures[i];
+                var index = i;
+                <div class="imgp-card @(p.ShowOnReport ? "" : "is-off")" @key="p.ID">
+                    <button type="button" class="imgp-thumb" @onclick="() => OpenViewer(index)" title="@L("Open large", "বড় করে দেখুন")">
+                        <img src="@p.Url" alt="@p.FileName" loading="lazy" />
+                        <span class="imgp-src @(p.Source == DiagnosticImageSources.Dicom ? "is-dicom" : "")">@(p.Source == DiagnosticImageSources.Dicom ? "DICOM" : L("Upload", "আপলোড"))</span>
+                    </button>
+                    <input class="imgp-caption" maxlength="200" placeholder="@L("Caption (optional)", "ক্যাপশন (ঐচ্ছিক)")" value="@p.Caption"
+                           disabled="@ReadOnly" @onchange="e => SaveCaptionAsync(p, e.Value?.ToString())" />
+                    <div class="imgp-row">
+                        <label class="imgp-check" title="@L("Print this picture under the report", "এই ছবি রিপোর্টের নিচে প্রিন্ট হবে")">
+                            <input type="checkbox" checked="@p.ShowOnReport" disabled="@ReadOnly" @onchange="e => SetShowAsync(p, e.Value is true)" />
+                            @L("On report", "রিপোর্টে")
+                        </label>
+                        @if (!ReadOnly)
+                        {
+                            <span class="imgp-tools">
+                                <button type="button" disabled="@(index == 0)" @onclick="() => MoveAsync(p, -1)" title="@L("Move earlier", "আগে নিন")">◀</button>
+                                <button type="button" disabled="@(index == pictures.Count - 1)" @onclick="() => MoveAsync(p, 1)" title="@L("Move later", "পরে নিন")">▶</button>
+                                @if (confirmDeleteId == p.ID)
+                                {
+                                    <button type="button" class="imgp-del-yes" @onclick="() => DeleteAsync(p)">@L("Delete?", "মুছবেন?")</button>
+                                }
+                                else
+                                {
+                                    <button type="button" class="imgp-del" @onclick="() => confirmDeleteId = p.ID" title="@L("Delete picture", "ছবি মুছুন")">✕</button>
+                                }
+                            </span>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@if (viewerIndex is int vi && vi >= 0 && vi < pictures.Count)
+{
+    var p = pictures[vi];
+    <div class="imgp-viewer" @onclick="CloseViewer" tabindex="0" @onkeydown="ViewerKey" @ref="viewerRef">
+        <div class="imgp-viewer-bar" @onclick:stopPropagation="true">
+            <span class="imgp-viewer-name">@(vi + 1) / @pictures.Count · @(string.IsNullOrWhiteSpace(p.Caption) ? p.FileName : p.Caption)</span>
+            <span class="imgp-viewer-meta">@Meta(p)</span>
+            <button type="button" @onclick="() => zoomed = !zoomed">@(zoomed ? L("Fit", "ফিট") : L("Actual size", "আসল মাপ"))</button>
+            <a href="@p.Url" target="_blank" rel="noopener">@L("Open in new tab", "নতুন ট্যাবে")</a>
+            <button type="button" @onclick="CloseViewer" aria-label="@L("Close", "বন্ধ")">✕</button>
+        </div>
+        <div class="imgp-viewer-stage @(zoomed ? "is-zoomed" : "")" @onclick:stopPropagation="true">
+            <img src="@p.Url" alt="@p.FileName" @onclick="() => zoomed = !zoomed" />
+        </div>
+        @if (pictures.Count > 1)
+        {
+            <button type="button" class="imgp-nav imgp-nav-prev" @onclick:stopPropagation="true" @onclick="() => Step(-1)" aria-label="@L("Previous", "আগের")">‹</button>
+            <button type="button" class="imgp-nav imgp-nav-next" @onclick:stopPropagation="true" @onclick="() => Step(1)" aria-label="@L("Next", "পরের")">›</button>
+        }
+    </div>
+}
+
+@if (showInbox)
+{
+    <div class="imgp-modal-backdrop" @onclick="() => showInbox = false">
+        <div class="imgp-modal" @onclick:stopPropagation="true">
+            <div class="imgp-modal-head">
+                <strong>@L("Machine pictures that did not match a bill", "মেশিনের যে ছবি কোনো বিলের সাথে মেলেনি")</strong>
+                <button type="button" class="imgp-btn" @onclick="() => showInbox = false">✕</button>
+            </div>
+            <div class="imgp-modal-note">
+                @L("Tick the pictures of this patient and attach them to ", "এই রোগীর ছবিগুলো টিক দিয়ে বসিয়ে দিন: ")<b>@TestName</b> · B@(MemoId.ToString("D8"))
+            </div>
+            <div class="imgp-grid imgp-grid-inbox">
+                @foreach (var u in unassigned)
+                {
+                    var picked = inboxPicked.Contains(u.ID);
+                    <label class="imgp-card imgp-inbox-card @(picked ? "is-picked" : "")" @key="u.ID">
+                        <span class="imgp-thumb"><img src="@u.Url" alt="@u.FileName" loading="lazy" /></span>
+                        <span class="imgp-inbox-meta">
+                            <input type="checkbox" checked="@picked" @onchange="e => TogglePick(u.ID, e.Value is true)" />
+                            <span>
+                                <b>@(string.IsNullOrWhiteSpace(u.DevicePatientName) ? L("No name", "নাম নেই") : u.DevicePatientName)</b><br />
+                                @if (!string.IsNullOrWhiteSpace(u.DevicePatientId)) { <span>ID: @u.DevicePatientId</span><br /> }
+                                @if (u.MemoID is long hint) { <span class="imgp-hint-bill">@L("Bill", "বিল") B@(hint.ToString("D8"))</span><br /> }
+                                <span class="imgp-muted">@((u.AcquiredAt ?? u.CreatedAt).ToString("dd MMM, hh:mm tt")) · @u.Modality @u.DeviceName</span>
+                            </span>
+                        </span>
+                    </label>
+                }
+            </div>
+            <div class="imgp-modal-foot">
+                <button type="button" class="imgp-btn" @onclick="PickAll">@L("Tick all", "সব টিক")</button>
+                <button type="button" class="imgp-btn imgp-btn-primary" disabled="@(inboxPicked.Count == 0 || busy || ReadOnly)" @onclick="AttachPickedAsync">
+                    @L($"Attach {inboxPicked.Count} to this test", $"{inboxPicked.Count}টি এই টেস্টে বসান")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public long MemoId { get; set; }
+    [Parameter, EditorRequired] public int TestId { get; set; }
+    [Parameter] public string TestName { get; set; } = "";
+    /// <summary>A finalized report: pictures can be viewed but not changed.</summary>
+    [Parameter] public bool ReadOnly { get; set; }
+    /// <summary>Told after any change, so the page can refresh its report preview.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private List<DiagnosticImageInfo> pictures = [];
+    private List<DiagnosticImageInfo> unassigned = [];
+    private readonly HashSet<long> inboxPicked = [];
+    private (long, int) loadedFor;
+    private bool busy, showInbox, zoomed;
+    private string? error, progress;
+    private int? viewerIndex;
+    private long? confirmDeleteId;
+    private ElementReference viewerRef;
+    private bool focusViewer;
+    private readonly CancellationTokenSource stop = new();
+    private PeriodicTimer? timer;
+
+    private string L(string en, string bn) => I18n.IsBangla ? bn : en;
+
+    protected override void OnInitialized()
+    {
+        // Machine pictures arrive while the radiologist writes: look for them every 20 seconds.
+        timer = new PeriodicTimer(TimeSpan.FromSeconds(20));
+        _ = PollAsync();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (loadedFor == (MemoId, TestId)) return;
+        loadedFor = (MemoId, TestId);
+        viewerIndex = null; confirmDeleteId = null; error = null;
+        await LoadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusViewer && viewerIndex != null)
+        {
+            focusViewer = false;
+            try { await viewerRef.FocusAsync(); } catch { }
+        }
+    }
+
+    private async Task PollAsync()
+    {
+        try
+        {
+            while (timer != null && await timer.WaitForNextTickAsync(stop.Token))
+            {
+                var before = (pictures.Count, unassigned.Count);
+                try { await LoadAsync(); } catch (Exception ex) { Logger.LogWarning(ex, "Imaging pictures refresh failed."); continue; }
+                if (before != (pictures.Count, unassigned.Count)) await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (MemoId <= 0 || TestId <= 0) { pictures = []; return; }
+        pictures = await Images.ListAsync(MemoId, TestId, stop.Token);
+        unassigned = await Images.UnassignedAsync(ct: stop.Token);
+        // A machine picture matched to this bill but not to one test is offered first.
+        unassigned = unassigned.OrderByDescending(x => x.MemoID == MemoId).ThenByDescending(x => x.ID).ToList();
+        if (viewerIndex >= pictures.Count) viewerIndex = pictures.Count > 0 ? pictures.Count - 1 : null;
+    }
+
+    private async Task RefreshAsync()
+    {
+        error = null;
+        await LoadAsync();
+    }
+
+    private async Task<string> UserAsync()
+    {
+        var user = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        return user.Identity?.Name ?? "unknown";
+    }
+
+    private async Task UploadAsync(InputFileChangeEventArgs e)
+    {
+        if (ReadOnly) return;
+        busy = true; error = null;
+        var user = await UserAsync();
+        var files = e.GetMultipleFiles(20);
+        var added = 0;
+        try
+        {
+            foreach (var file in files)
+            {
+                progress = L($"Adding {file.Name}…", $"{file.Name} যোগ হচ্ছে…");
+                StateHasChanged();
+                try
+                {
+                    if (file.Size > DiagnosticImageService.MaxUploadBytes * 3L)
+                        throw new ArgumentException(L($"{file.Name} is too large (over 30 MB).", $"{file.Name} অনেক বড় (৩০ MB-এর বেশি)।"));
+                    // Big phone/camera photos are made smaller in the browser first; machine exports are kept as they are.
+                    var source = file.Size > 2_000_000 ? await file.RequestImageFileAsync("image/jpeg", 2400, 2400) : file;
+                    await using var stream = source.OpenReadStream(DiagnosticImageService.MaxUploadBytes);
+                    using var buffer = new MemoryStream();
+                    await stream.CopyToAsync(buffer);
+                    await Images.UploadAsync(MemoId, TestId, file.Name, buffer.ToArray(), user);
+                    added++;
+                }
+                catch (ArgumentException ex) { error = ex.Message; }
+                catch (IOException) { error = L($"{file.Name} is larger than 10 MB.", $"{file.Name} ১০ MB-এর বেশি বড়।"); }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Imaging picture upload failed.");
+            error = L("The picture could not be saved. Try again.", "ছবি সেভ করা যায়নি। আবার চেষ্টা করুন।");
+        }
+        finally
+        {
+            busy = false; progress = null;
+            await LoadAsync();
+        }
+        if (added > 0) await OnChanged.InvokeAsync();
+    }
+
+    private async Task SetShowAsync(DiagnosticImageInfo p, bool show) => await RunAsync(async user => await Images.SetShowOnReportAsync(p.ID, show, user));
+    private async Task SaveCaptionAsync(DiagnosticImageInfo p, string? caption)
+    {
+        if ((caption ?? "").Trim() == (p.Caption ?? "")) return;
+        await RunAsync(async user => await Images.SetCaptionAsync(p.ID, caption, user));
+    }
+    private async Task MoveAsync(DiagnosticImageInfo p, int step) => await RunAsync(async _ => await Images.MoveAsync(p.ID, step));
+    private async Task DeleteAsync(DiagnosticImageInfo p)
+    {
+        confirmDeleteId = null;
+        await RunAsync(async user => await Images.DeleteAsync(p.ID, user));
+    }
+
+    private async Task RunAsync(Func<string, Task> action)
+    {
+        if (ReadOnly) return;
+        error = null;
+        try { await action(await UserAsync()); }
+        catch (ArgumentException ex) { error = ex.Message; }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Imaging picture change failed.");
+            error = L("The change could not be saved. Try again.", "পরিবর্তন সেভ করা যায়নি। আবার চেষ্টা করুন।");
+        }
+        await LoadAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    private void OpenInbox()
+    {
+        inboxPicked.Clear();
+        // Pictures the machine already tied to this bill are ticked for you.
+        foreach (var u in unassigned.Where(x => x.MemoID == MemoId)) inboxPicked.Add(u.ID);
+        showInbox = true;
+    }
+
+    private void TogglePick(long id, bool on) { if (on) inboxPicked.Add(id); else inboxPicked.Remove(id); }
+    private void PickAll() { foreach (var u in unassigned) inboxPicked.Add(u.ID); }
+
+    private async Task AttachPickedAsync()
+    {
+        busy = true;
+        try
+        {
+            await RunAsync(async user =>
+            {
+                foreach (var id in unassigned.Where(x => inboxPicked.Contains(x.ID)).OrderBy(x => x.AcquiredAt ?? x.CreatedAt).ThenBy(x => x.ID).Select(x => x.ID).ToList())
+                    await Images.AssignAsync(id, MemoId, TestId, user);
+            });
+        }
+        finally { busy = false; }
+        inboxPicked.Clear();
+        if (error == null) showInbox = false;
+    }
+
+    private void OpenViewer(int index) { viewerIndex = index; zoomed = false; focusViewer = true; }
+    private void CloseViewer() { viewerIndex = null; zoomed = false; }
+    private void Step(int step)
+    {
+        if (viewerIndex is not int i || pictures.Count == 0) return;
+        viewerIndex = (i + step + pictures.Count) % pictures.Count;
+        zoomed = false;
+    }
+    private void ViewerKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "ArrowRight") Step(1);
+        else if (e.Key == "ArrowLeft") Step(-1);
+        else if (e.Key == "Escape") CloseViewer();
+    }
+
+    private string Meta(DiagnosticImageInfo p)
+    {
+        var parts = new List<string>();
+        if (p.Width is int w && p.Height is int h) parts.Add($"{w}×{h}");
+        if (p.Source == DiagnosticImageSources.Dicom)
+        {
+            if (!string.IsNullOrWhiteSpace(p.DeviceName)) parts.Add(p.DeviceName!);
+            if (p.AcquiredAt is DateTime at) parts.Add(at.ToString("dd MMM yyyy, hh:mm tt"));
+            if (!string.IsNullOrWhiteSpace(p.DevicePatientName)) parts.Add(p.DevicePatientName!);
+        }
+        else parts.Add($"{p.CreatedBy} · {p.CreatedAt:dd MMM, hh:mm tt}");
+        return string.Join(" · ", parts);
+    }
+
+    public void Dispose()
+    {
+        stop.Cancel();
+        timer?.Dispose();
+        timer = null;
+        stop.Dispose();
+    }
+}

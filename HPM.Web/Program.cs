@@ -100,6 +100,7 @@ builder.Services.AddSingleton<StoreInventoryService>();
 builder.Services.AddSingleton<LedgerReportingService>();
 builder.Services.AddSingleton<IBarcodeQrService, BarcodeQrService>();
 builder.Services.AddSingleton<LabGatewayService>();
+builder.Services.AddSingleton<DiagnosticImageService>();
 builder.Services.AddSingleton<DiscountCardService>();
 builder.Services.AddSingleton<LabSpecimenService>();
 builder.Services.AddSingleton<LabSpecimenTypeService>();
@@ -556,6 +557,16 @@ app.MapPost("/account/update-profile-submit", async (HttpContext http, IAntiforg
 }).RequireAuthorization("PasswordChangeAllowed");
 
 app.MapPublicAppointmentBooking();
+
+// Pictures of imaging tests, for staff only (the default policy keeps patients out).
+app.MapGet("/diagnostic-images/{id:long}", async (long id, HttpContext http, DiagnosticImageService images, CancellationToken ct) =>
+{
+    var image = await images.GetBytesAsync(id, ct);
+    if (image is not { } found) return Results.NotFound();
+    http.Response.Headers.CacheControl = "private, max-age=86400";
+    http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    return Results.File(found.Bytes, found.ContentType, enableRangeProcessing: false);
+}).RequireAuthorization();
 
 app.MapGet("/diagnostic/gateway-results", (long? bill) => Results.LocalRedirect(bill > 0
     ? $"/diagnostic/pathology-results?memoId={bill}" : "/diagnostic/pathology-results")).RequireAuthorization();

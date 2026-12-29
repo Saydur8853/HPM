@@ -27,6 +27,18 @@ public static class LabGatewayEndpoints
             catch (InvalidOperationException) { return Results.Conflict(new { error = "Event conflict or gateway disabled. Review configuration; result has not been replaced." }); }
         }).AllowAnonymous().DisableAntiforgery().RequireRateLimiting("lab-gateway");
 
+        // A picture from a DICOM machine (ultrasound, X-ray ...), as a JPEG made on the lab PC.
+        app.MapPost("/api/lab-gateway/images", async (HttpContext context, IDbContextFactory<HpmDbContext> factory,
+            DiagnosticImageService images, HPM.Web.Security.HospitalLicenseService licenses, IWebHostEnvironment environment, CancellationToken ct) =>
+        {
+            var (id, denied) = await AuthorizeAsync(context, factory, licenses, environment, GatewayImageRequest.MaxBytes, ct);
+            if (denied != null) return denied;
+            var (payload, invalid) = await ReadJsonAsync<GatewayImageRequest>(context, GatewayImageRequest.MaxBytes, q => q.IsValid(), ct);
+            if (invalid != null) return invalid;
+            try { return Results.Ok(await images.ReceiveFromGatewayAsync(id, payload!, ct)); }
+            catch (ArgumentException error) { return Results.BadRequest(new { error = error.Message }); }
+        }).AllowAnonymous().DisableAntiforgery().RequireRateLimiting("lab-gateway");
+
         // The lab PC's self-check, sent about once a minute; the App Owner reads it on Lab Gateway Status.
         app.MapPost("/api/lab-gateway/health", async (HttpContext context, IDbContextFactory<HpmDbContext> factory,
             LabGatewayService service, HPM.Web.Security.HospitalLicenseService licenses, IWebHostEnvironment environment, CancellationToken ct) =>

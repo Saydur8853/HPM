@@ -33,7 +33,8 @@ public sealed class ReceiverService : ServiceBase
                 store = new GatewayStore(config);
                 await store.InitializeAsync(ct);
                 var workers = config.Connections.Select(c => RunDeviceLoopAsync(config, c.Id, c.Settings, ct))
-                    .Append(HpmSyncWorker.RunAsync(config, ct)).Append(HealthMonitor.RunAsync(config, ct));
+                    .Append(HpmSyncWorker.RunAsync(config, ct)).Append(HealthMonitor.RunAsync(config, ct))
+                    .Append(DicomSyncWorker.RunAsync(config, ct));
                 // Order download: keep each analyzer's worklist (MAGLUMI 800, BS-240) for the moments HPM cannot be reached.
                 foreach (var c in config.Connections.Where(c => OrdersAvailable(c.Id, c.Settings)))
                     workers = workers.Append(OrderLookup.RunWorklistAsync(config, c.Id, ct));
@@ -58,7 +59,11 @@ public sealed class ReceiverService : ServiceBase
         var loggedAt = DateTimeOffset.MinValue;
         while (!ct.IsCancellationRequested)
         {
-            try { await RunDeviceListenerAsync(settings, store, id, ct, link); }
+            try
+            {
+                if (id == DicomReceiver.DeviceId) await DicomReceiver.RunAsync(config, settings, store, ct);
+                else await RunDeviceListenerAsync(settings, store, id, ct, link);
+            }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception error)
             {
