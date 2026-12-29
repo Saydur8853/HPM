@@ -667,6 +667,7 @@ namespace HPM.Web.Localization
             ["Paid with bill"] = "বিলের সাথে পরিশোধ",
             ["Add new method"] = "নতুন পদ্ধতি",
             ["At most 6 payment methods"] = "সর্বোচ্চ ৬টি পদ্ধতি",
+            ["now"] = "এখন",
             ["Sold"] = "বিক্রিত",
             ["Supplier return"] = "কোম্পানি ফেরত",
             ["Customer restock"] = "গ্রাহক ফেরত",
