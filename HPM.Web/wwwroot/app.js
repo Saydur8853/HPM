@@ -2945,3 +2945,9 @@ window.hpmDq = (function () {
 
     return { expand: expand };
 })();
+
+// Rx list drag: Firefox starts a drag only when some data is set.
+document.addEventListener('dragstart', function (e) {
+    var item = e.target && e.target.closest ? e.target.closest('[data-rx-drag]') : null;
+    if (item && e.dataTransfer) { try { e.dataTransfer.setData('text/plain', ''); e.dataTransfer.effectAllowed = 'move'; } catch (_) { } }
+}, true);

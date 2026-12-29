@@ -178,4 +178,143 @@ public static class RxMedicineRules
         }
         return null;
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // How a line reads on the Rx: "Tab: Amdocal 5mg (Amlodipine)" and "শিরায় (IV) — ১ + ০ + ১ — ৩ দিন".
+    // ---------------------------------------------------------------------------------------------
+
+    /// <summary>The short form written before a medicine's name, and the words of a type or name that mean it. Order matters: the first match wins.</summary>
+    private static readonly (string Short, string[] Words)[] Forms =
+    [
+        ("Inj", ["injection", "inj", "vial", "ampoule", "amp", "infusion", "iv"]),
+        ("Supp", ["suppository", "suppositories", "supp"]),
+        ("Susp", ["suspension", "susp"]),
+        ("Syp", ["syrup", "syp", "elixir"]),
+        ("Drop", ["drops", "drop"]),
+        ("Oint", ["ointment", "oint"]),
+        ("Cream", ["cream"]),
+        ("Gel", ["gel"]),
+        ("Inh", ["inhaler", "inh", "rotacap", "rotacaps", "respules", "nebuliser", "nebulizer", "evohaler", "accuhaler"]),
+        ("Spray", ["spray"]),
+        ("Sachet", ["sachet", "powder"]),
+        ("Cap", ["capsule", "capsules", "cap", "caps"]),
+        ("Tab", ["tablet", "tablets", "tab", "tabs"])
+    ];
+
+    private static readonly System.Text.RegularExpressions.Regex Words = new(@"[A-Za-z]+", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>"Tab", "Cap", "Inj", "Syp"... from the medicine's type, or failing that from its name; null when neither says.</summary>
+    public static string? FormShort(string? typeName, string? medicineName = null)
+    {
+        foreach (var source in new[] { typeName, medicineName })
+        {
+            if (string.IsNullOrWhiteSpace(source)) continue;
+            var tokens = Words.Matches(source).Select(m => m.Value.ToLowerInvariant()).ToHashSet();
+            foreach (var (shortName, words) in Forms)
+                if (words.Any(tokens.Contains)) return shortName;
+        }
+        return null;
+    }
+
+    private static readonly string FormWordPattern = string.Join("|", Forms.SelectMany(f => f.Words).Where(w => w.Length > 2).OrderByDescending(w => w.Length));
+    private static readonly System.Text.RegularExpressions.Regex TrailingForm = new($@"(\s+({FormWordPattern})\.?)+\s*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex LeadingForm = new(@"^\s*(tab|tabs|cap|caps|inj|syp|susp|supp|oint)\.?\s*[:\-]?\s+", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>The name without the form words around it: "Amdocal 5mg Tablet" and "Tab. Amdocal 5mg" both read "Amdocal 5mg".</summary>
+    public static string DisplayName(string? medicineName)
+    {
+        var name = (medicineName ?? "").Trim();
+        var cut = LeadingForm.Replace(TrailingForm.Replace(name, ""), "").Trim();
+        return cut.Length > 0 ? cut : name;
+    }
+
+    /// <summary>"Tab: Amdocal 5mg": the form, a colon and the name (just the name when the form is not known).</summary>
+    public static string RxTitle(string? medicineName, string? typeName) =>
+        FormShort(typeName, medicineName) is { } form ? $"{form}: {DisplayName(medicineName)}" : DisplayName(medicineName);
+
+    /// <summary>A way of giving a medicine: its stored code, the label on the choice, and how it prints.</summary>
+    public sealed record RouteOption(string Code, string Label, string Print);
+
+    public static readonly RouteOption[] Routes =
+    [
+        new("IV", "শিরায় (IV)", "শিরায় (IV)"),
+        new("IM", "মাংসপেশিতে (IM)", "মাংসপেশিতে (IM)"),
+        new("SC", "চামড়ার নিচে (SC)", "চামড়ার নিচে (SC)"),
+        new("Rectal", "পায়ুপথে", "পায়ুপথে"),
+        new("Eye", "চোখে", "চোখে"),
+        new("Ear", "কানে", "কানে"),
+        new("Nose", "নাকে", "নাকে"),
+        new("Topical", "আক্রান্ত স্থানে লাগাবেন", "আক্রান্ত স্থানে লাগাবেন"),
+        new("Inhale", "মুখে টেনে নেবেন", "মুখে টেনে নেবেন"),
+        new("Oral", "মুখে", "মুখে")
+    ];
+
+    private static RouteOption[] Pick(params string[] codes) => codes.Select(c => Routes.First(r => r.Code == c)).ToArray();
+
+    /// <summary>The ways this form can be given; empty for tablets, capsules and syrups, which go by mouth.</summary>
+    public static IReadOnlyList<RouteOption> RoutesFor(string? form) => form switch
+    {
+        "Inj" => Pick("IV", "IM", "SC"),
+        "Supp" => Pick("Rectal"),
+        "Drop" => Pick("Eye", "Ear", "Nose"),
+        "Oint" or "Cream" or "Gel" => Pick("Topical"),
+        "Inh" => Pick("Inhale"),
+        "Spray" => Pick("Nose", "Topical"),
+        _ => []
+    };
+
+    /// <summary>The route chosen without asking when the form has only one (a suppository goes পায়ুপথে).</summary>
+    public static string? DefaultRoute(string? form) => RoutesFor(form) is { Count: 1 } only ? only[0].Code : null;
+
+    /// <summary>How a route prints; null for none or by mouth, which is not written.</summary>
+    public static string? RoutePrint(string? code) =>
+        string.IsNullOrWhiteSpace(code) || code == "Oral" ? null : Routes.FirstOrDefault(r => r.Code == code)?.Print ?? code;
+
+    /// <summary>Dose suggestions that fit the form: spoons for a syrup, drops for a drop, puffs for an inhaler.</summary>
+    public static IReadOnlyList<(string Label, string Pattern)> DosePresetsFor(string? form) => form switch
+    {
+        "Syp" or "Susp" => [("১ চামচ × ৩ বার", "1 চামচ × 3 বার"), ("২ চামচ × ৩ বার", "2 চামচ × 3 বার"), ("½ চামচ × ৩ বার", "½ চামচ × 3 বার"), ("১ চামচ × ২ বার", "1 চামচ × 2 বার"), ("PRN (প্রয়োজনে)", PrnPattern)],
+        "Drop" => [("১ ফোঁটা × ৩ বার", "1 ফোঁটা × 3 বার"), ("২ ফোঁটা × ৩ বার", "2 ফোঁটা × 3 বার"), ("২ ফোঁটা × ৪ বার", "2 ফোঁটা × 4 বার"), ("PRN (প্রয়োজনে)", PrnPattern)],
+        "Oint" or "Cream" or "Gel" => [("দিনে ২ বার", "দিনে 2 বার"), ("দিনে ৩ বার", "দিনে 3 বার"), ("রাতে ১ বার", "রাতে 1 বার"), ("PRN (প্রয়োজনে)", PrnPattern)],
+        "Inh" => [("২ puff × ২ বার", "2 puff × 2 বার"), ("১ puff × ২ বার", "1 puff × 2 বার"), ("PRN (প্রয়োজনে)", PrnPattern)],
+        "Inj" => [("1 + 0 + 1", "1 + 0 + 1"), ("1 + 1 + 1", "1 + 1 + 1"), ("1 + 0 + 0", "1 + 0 + 0"), ("এখনই ১টি (Stat)", "1 (Stat)"), ("PRN (প্রয়োজনে)", PrnPattern)],
+        _ => [("1 + 0 + 1", "1 + 0 + 1"), ("1 + 1 + 1", "1 + 1 + 1"), ("1 + 0 + 0", "1 + 0 + 0"), ("0 + 0 + 1", "0 + 0 + 1"), ("0 + 1 + 0", "0 + 1 + 0"),
+              ("2 + 0 + 2", "2 + 0 + 2"), ("1 + 1 + 1 + 1", "1 + 1 + 1 + 1"), ("½ + 0 + ½", "½ + 0 + ½"), ("PRN (প্রয়োজনে)", PrnPattern)]
+    };
+
+    /// <summary>Latin digits written as Bangla: "1 + 0 + 1" reads "১ + ০ + ১".</summary>
+    public static string ToBanglaDigits(string text)
+    {
+        var chars = text.ToCharArray();
+        for (var i = 0; i < chars.Length; i++)
+            if (chars[i] >= '0' && chars[i] <= '9') chars[i] = (char)('০' + (chars[i] - '0'));
+        return new string(chars);
+    }
+
+    /// <summary>The dose as it prints: "১ + ০ + ১", or "প্রয়োজনে" for as needed.</summary>
+    public static string? DoseBn(string? pattern) =>
+        string.IsNullOrWhiteSpace(pattern) ? null : IsPrn(pattern) ? "প্রয়োজনে" : ToBanglaDigits(pattern.Trim());
+
+    /// <summary>The duration as it prints: "৭ দিন", "চলবে" for continue, nothing when not set.</summary>
+    public static string? DurationBn(int? days) => days switch
+    {
+        null => null,
+        ContinueDays => "চলবে",
+        _ => $"{ToBanglaDigits(days.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))} দিন"
+    };
+
+    private static readonly System.Text.RegularExpressions.Regex BanglaInBrackets = new(@"\(([^()]*[\u0980-\u09FF][^()]*)\)", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>The timing as it prints: the Bangla in brackets when there is some ("After meal (ভরা পেটে)" reads "ভরা পেটে"), else as written.</summary>
+    public static string? InstructionBn(string? instruction)
+    {
+        if (string.IsNullOrWhiteSpace(instruction)) return null;
+        var m = BanglaInBrackets.Match(instruction);
+        return m.Success ? m.Groups[1].Value.Trim() : instruction.Trim();
+    }
+
+    /// <summary>The second line of a medicine: "শিরায় (IV) — ১ + ০ + ১ — ভরা পেটে — ৭ দিন".</summary>
+    public static string LineBn(string? route, string? pattern, string? instruction, int? days) =>
+        string.Join(" — ", new[] { RoutePrint(route), DoseBn(pattern), InstructionBn(instruction), IsPrn(pattern) ? null : DurationBn(days) }
+            .Where(x => !string.IsNullOrWhiteSpace(x)));
 }

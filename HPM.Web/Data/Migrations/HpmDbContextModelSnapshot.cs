@@ -6252,6 +6252,11 @@ namespace HPM.Web.Data.Migrations
                     b.Property<int>("Quantity")
                         .HasColumnType("int");
 
+                    b.Property<string>("Route")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasColumnName("Route");
+
                     b.Property<int>("SLNO")
                         .HasColumnType("int");
 

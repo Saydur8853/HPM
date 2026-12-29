@@ -95,4 +95,37 @@ public sealed class RxMedicineRulesTests
         Assert.False(RxMedicineRules.IsStep(meds, 5, m => m));
         Assert.Empty(RxMedicineRules.GroupSteps(Array.Empty<int>(), m => m));
     }
+
+    [Theory]
+    [InlineData("Tablet", "Amdocal 5mg Tablet", "Tab: Amdocal 5mg")]
+    [InlineData("CAPSULE", "Seclo 20mg", "Cap: Seclo 20mg")]
+    [InlineData("Injection", "Emistat 8mg/4ml Injection", "Inj: Emistat 8mg/4ml")]
+    [InlineData(null, "Napa Suppository 500mg", "Supp: Napa Suppository 500mg")]
+    [InlineData(null, "Tab. Napa 500mg", "Tab: Napa 500mg")]
+    [InlineData("Syrup", "Napa Syrup", "Syp: Napa")]
+    [InlineData("Eye Drops", "Optimox Eye Drops", "Drop: Optimox Eye")]
+    [InlineData(null, "Seclo 20mg", "Seclo 20mg")]
+    [InlineData("Inhaler", "Azmasol HFA Inhaler", "Inh: Azmasol HFA")]
+    public void TitleHasTheFormThenTheName(string? type, string name, string expected) =>
+        Assert.Equal(expected, RxMedicineRules.RxTitle(name, type));
+
+    [Fact]
+    public void RoutesFitTheForm()
+    {
+        Assert.Equal(["IV", "IM", "SC"], RxMedicineRules.RoutesFor("Inj").Select(r => r.Code));
+        Assert.Equal("Rectal", RxMedicineRules.DefaultRoute("Supp"));
+        Assert.Null(RxMedicineRules.DefaultRoute("Inj"));
+        Assert.Empty(RxMedicineRules.RoutesFor("Tab"));
+        Assert.Null(RxMedicineRules.RoutePrint("Oral"));
+        Assert.Null(RxMedicineRules.RoutePrint(null));
+        Assert.Equal("শিরায় (IV)", RxMedicineRules.RoutePrint("IV"));
+    }
+
+    [Theory]
+    [InlineData(null, "1 + 0 + 1", "After meal (ভরা পেটে)", 7, "১ + ০ + ১ — ভরা পেটে — ৭ দিন")]
+    [InlineData("IV", "1 + 0 + 1", null, 3, "শিরায় (IV) — ১ + ০ + ১ — ৩ দিন")]
+    [InlineData("Rectal", "As needed (PRN)", "If fever over 102°", null, "পায়ুপথে — প্রয়োজনে — If fever over 102°")]
+    [InlineData(null, "1 + 0 + 0", "Before meal (খালি পেটে)", 0, "১ + ০ + ০ — খালি পেটে — চলবে")]
+    public void SecondLineReadsInBangla(string? route, string pattern, string? instruction, int? days, string expected) =>
+        Assert.Equal(expected, RxMedicineRules.LineBn(route, pattern, instruction, days));
 }

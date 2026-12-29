@@ -51,6 +51,8 @@ public sealed class PrescriptionMedicine
     public int SLNO { get; set; }
     [StringLength(50)] public string? DosagePattern { get; set; }
     [StringLength(100)] public string? Instruction { get; set; }
+    /// <summary>How it is given: a code from RxMedicineRules.Routes (IV, IM, SC, Rectal, Eye...); empty means by mouth.</summary>
+    [StringLength(20)] public string? Route { get; set; }
     public Prescription? Prescription { get; set; }
 }
 

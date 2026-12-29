@@ -48,6 +48,8 @@ else
         {
             <a class="btn btn-secondary" href="/doctor/prescription-canvas" title="@I18n.T("Arrange where each part prints on the doctor's own pad")">@I18n.T("Pad canvas")</a>
         }
+        <button type="button" class="btn btn-secondary rx-recent-toggle @(showRecent ? "is-on" : "")" aria-expanded="@showRecent" @onclick="() => showRecent = !showRecent"
+                title="@I18n.T("Open, reprint or reuse an earlier prescription")">📋 @I18n.T("Recent Rx") <b>@recent.Count</b></button>
         @if (!deskHeader || isIpdMode)
         {
             <button class="btn btn-secondary" @onclick="Reset">
@@ -91,7 +93,7 @@ else
     </div>
 }
 
-<div class="rx-workspace-grid @(Embedded ? "rx-embedded" : "")">
+<div class="rx-workspace-grid rx-solo @(Embedded ? "rx-embedded" : "")">
     <!-- LEFT COLUMN: Patient Info, Diagnosis, Medication Builder & Prescription Cart -->
     <div class="rx-left-workspace">
         
@@ -417,9 +419,14 @@ else
                                 var groupIndexes = group;
                                 var generic = MedicineGeneric(first.ServiceID);
                                 var stepped = group.Count > 1;
-                                <li class="@(first.ServiceID == lastAddedServiceId ? "is-new" : "") @(stepped ? "has-steps" : "")">
-                                    <div class="rx-pad-line-name">
-                                        <b>@MedicineName(first.ServiceID)</b>
+                                var groupStart = group[0];
+                                <li class="@(first.ServiceID == lastAddedServiceId ? "is-new" : "") @(stepped ? "has-steps" : "") @(dragFrom == groupStart ? "is-dragging" : "") @(editIndex is { } ei && groupIndexes.Contains(ei) ? "is-editing" : "")"
+                                    draggable="@(canPrescribe ? "true" : "false")" data-rx-drag
+                                    @ondragstart="() => dragFrom = groupStart" @ondragend="() => dragFrom = null"
+                                    @ondragover:preventDefault="true" @ondrop="() => DropOn(groupStart)">
+                                    <div class="rx-pad-line-name" @onclick="() => EditLine(groupStart)" title="@I18n.T("Click to edit; drag to move")">
+                                        @if (canPrescribe) { <span class="rx-pad-grip" aria-hidden="true">⋮⋮</span> }
+                                        <b>@RxMedicineRules.RxTitle(MedicineName(first.ServiceID), MedicineType(first.ServiceID))</b>
                                         @if (!string.IsNullOrWhiteSpace(generic))
                                         {
                                             <span class="rx-pad-generic">(@generic)</span>
@@ -429,15 +436,13 @@ else
                                     {
                                         var index = group[s];
                                         var med = lines[index];
-                                        <div class="rx-pad-line-detail @(s > 0 ? "is-step" : "")">
+                                        <div class="rx-pad-line-detail @(s > 0 ? "is-step" : "") @(editIndex == index ? "is-editing" : "")" @onclick="() => EditLine(index)" title="@I18n.T("Click to edit")">
                                             @if (s > 0) { <span class="rx-pad-then">@RxMedicineRules.ThenWord</span> }
-                                            <span class="rx-pad-dose">@(med.DosagePattern ?? "1 + 0 + 1")</span>
-                                            <span>— @(med.Instruction ?? "After meal")</span>
-                                            @if (RxMedicineRules.DurationText(med.Days) is { } lineDuration) { <span>— @lineDuration</span> }
+                                            <span class="rx-pad-bn">@RxMedicineRules.LineBn(med.Route, med.DosagePattern ?? "1 + 0 + 1", med.Instruction, med.Days)</span>
                                             @if (stepped)
                                             {
                                                 <span class="rx-pad-qty is-step">@med.Quantity</span>
-                                                <button type="button" class="rx-pad-step-x" @onclick="() => RemoveLine(index)" disabled="@(!canPrescribe)" title="@I18n.T("Remove this step")" aria-label="@I18n.T("Remove this step")">✕</button>
+                                                <button type="button" class="rx-pad-step-x" @onclick="() => RemoveLine(index)" @onclick:stopPropagation="true" disabled="@(!canPrescribe)" title="@I18n.T("Remove this step")" aria-label="@I18n.T("Remove this step")">✕</button>
                                             }
                                             else
                                             {
@@ -477,8 +482,7 @@ else
                                 @if (selectedMedicine != null)
                                 {
                                     <div class="rx-add-picked">
-                                        <b>@selectedMedicine.Name</b>
-                                        @if (!string.IsNullOrWhiteSpace(selectedMedicine.TypeName)) { <span class="rx-type-pill">@selectedMedicine.TypeName</span> }
+                                        <b>@RxMedicineRules.RxTitle(selectedMedicine.Name, selectedMedicine.TypeName)</b>
                                         @if (!string.IsNullOrWhiteSpace(selectedMedicine.GenericName)) { <span class="rx-add-generic">@selectedMedicine.GenericName</span> }
                                         @if (SelectedIsPack) { <span class="rx-add-pack" title="@I18n.T("Handed out as a whole pack")">@I18n.T("pack")</span> }
                                         <button type="button" class="rx-add-unpick" @onclick="ClearSelectedMedicine" title="@I18n.T("Choose another medicine")">✕</button>
@@ -491,7 +495,7 @@ else
                                     {
                                         <div class="rx-add-warn">⚠ @I18n.T("Same generic already in Rx"): <b>@sameName</b></div>
                                     }
-                                    @if (SelectedAlreadyInRx)
+                                    @if (SelectedAlreadyInRx && !editIndex.HasValue)
                                     {
                                         @* Already in Rx: either change its dose, or add a তারপর step (a tapering dose). *@
                                         <div class="rx-add-again" role="radiogroup" aria-label="@I18n.T("Already in Rx")">
@@ -529,10 +533,11 @@ else
                                                     <div class="rx-med-item @(isHl ? "highlighted" : "")"
                                                          @onmousedown:preventDefault
                                                          @onclick="() => SelectMedicine(med)">
-                                                        <div>
-                                                            <strong style="color:#0f172a; font-size:13px;">@med.Name</strong>
-                                                            @if (!string.IsNullOrWhiteSpace(med.TypeName)) { <span class="rx-type-pill">@med.TypeName</span> }
-                                                            @if (!string.IsNullOrWhiteSpace(med.GenericName)) { <small style="display:block; color:#64748b; font-size:11px; margin-top:1px;">@med.GenericName</small> }
+                                                        @{ var medForm = RxMedicineRules.FormShort(med.TypeName, med.Name); }
+                                                        <span class="rx-dd-form @(medForm is null ? "is-none" : "f-" + medForm.ToLowerInvariant())">@(medForm ?? "—")</span>
+                                                        <div class="rx-dd-main">
+                                                            <strong>@RxMedicineRules.DisplayName(med.Name)</strong>
+                                                            @if (!string.IsNullOrWhiteSpace(med.GenericName)) { <small>@med.GenericName</small> }
                                                         </div>
                                                         @if (RxMedicineRules.AllergyConflict(encounterAllergies, med.Name, med.GenericName) is not null)
                                                         {
@@ -550,7 +555,7 @@ else
                                             @foreach (var fav in FrequentNotInRx)
                                             {
                                                 <button type="button" class="rx-add-fav" disabled="@(!canPrescribe)" title="@I18n.T("Fill in with your usual dose; check it, then Add")" @onclick="() => PickFrequent(fav)">
-                                                    <b>@MedicineName(fav.ServiceID)</b> <small>@fav.Pattern@(RxMedicineRules.DurationText(fav.Days) is { } fd ? " · " + fd : "")</small>
+                                                    <b>@RxMedicineRules.RxTitle(MedicineName(fav.ServiceID), MedicineType(fav.ServiceID))</b> <small>@RxMedicineRules.LineBn(null, fav.Pattern, null, fav.Days)</small>
                                                 </button>
                                             }
                                         </div>
@@ -562,15 +567,26 @@ else
                         <div class="rx-add-step">
                             <span class="rx-add-num">2</span>
                             <div class="rx-add-body">
+                                @if (SelectedRoutes.Count > 0)
+                                {
+                                    <span class="rx-add-label">@I18n.T("How to give") <i class="rx-add-req">@(SelectedForm == "Inj" ? "*" : "")</i></span>
+                                    <div class="rx-add-routes" role="radiogroup" aria-label="@I18n.T("How to give")">
+                                        @foreach (var r in SelectedRoutes)
+                                        {
+                                            var on = selectedRoute == r.Code;
+                                            <button type="button" class="rx-chip rx-route-chip @(on ? "active" : "")" role="radio" aria-checked="@on" @onclick="() => selectedRoute = on && SelectedRoutes.Count > 1 ? null : r.Code">@r.Label</button>
+                                        }
+                                    </div>
+                                }
                                 <label class="rx-add-label" for="rx-add-dose">@(stepMode ? $"{RxMedicineRules.ThenWord}: {I18n.T("new dose")}" : I18n.T("Dose"))</label>
                                 <input id="rx-add-dose" class="rx-add-input rx-add-input-dose" @ref="doseInputRef" @bind="dosagePattern" @bind:event="oninput" @bind:after="OnDoseTyped"
                                        @onkeydown="AddOnEnter" placeholder="@I18n.T("Type 1 0 1 (space adds +)")" title="@I18n.T("A space adds +, 0.5 becomes ½. Bangla digits work too.")" />
                                 <div class="rx-add-sugg">
                                     <span>@I18n.T("Suggestions")</span>
-                                    @foreach (var p in DosagePresets)
+                                    @foreach (var p in RxMedicineRules.DosePresetsFor(SelectedForm))
                                     {
                                         var isActive = string.Equals(dosagePattern?.Trim(), p.Pattern, StringComparison.OrdinalIgnoreCase);
-                                        <button type="button" class="rx-chip @(isActive ? "active" : "")" @onclick="() => SelectDosagePreset(p)">@p.Label</button>
+                                        <button type="button" class="rx-chip @(isActive ? "active" : "")" @onclick="() => SelectDosagePreset(p.Pattern)">@p.Label</button>
                                     }
                                 </div>
                             </div>
@@ -627,6 +643,14 @@ else
                             </div>
                         </div>
 
+                        @if (selectedMedicine != null)
+                        {
+                            <div class="rx-add-preview" aria-live="polite">
+                                <span class="rx-add-preview-label">@(editIndex.HasValue ? I18n.T("Line after the change") : I18n.T("Goes into Rx as"))</span>
+                                <div class="rx-add-preview-title"><b>@RxMedicineRules.RxTitle(selectedMedicine.Name, selectedMedicine.TypeName)</b>@if (!string.IsNullOrWhiteSpace(selectedMedicine.GenericName)) { <span> (@selectedMedicine.GenericName)</span> }</div>
+                                <div class="rx-add-preview-line">@(stepMode ? RxMedicineRules.ThenWord + " " : "")@RxMedicineRules.LineBn(selectedRoute, string.IsNullOrWhiteSpace(dosagePattern?.Trim(' ', '+')) ? "1 + 0 + 1" : dosagePattern.Trim().TrimEnd(' ', '+'), selectedInstruction, LineDays)</div>
+                            </div>
+                        }
                         <footer class="rx-add-foot">
                             <div class="rx-add-qty">
                                 <span>@I18n.T("Qty")</span>
@@ -646,7 +670,7 @@ else
                             <button type="button" class="rx-add-go" @ref="addButtonRef"
                                     @onclick="AddMedicine"
                                     disabled="@(!canPrescribe || (medicineId <= 0 && selectedMedicine == null))">
-                                @if (stepMode) { <text>+ @RxMedicineRules.ThenWord @I18n.T("step to Rx")</text> } else { <text>+ @I18n.T("Add to Rx")</text> } <kbd>↵</kbd>
+                                @if (editIndex.HasValue) { <text>✓ @I18n.T("Update line")</text> } else if (stepMode) { <text>+ @RxMedicineRules.ThenWord @I18n.T("step to Rx")</text> } else { <text>+ @I18n.T("Add to Rx")</text> } <kbd>↵</kbd>
                             </button>
                         </footer>
                     </section>
@@ -678,7 +702,8 @@ else
 
             <!-- Save & Action Buttons Bar -->
             <div class="rx-save-bar">
-                @if (ShowNextPatient)
+                @* On the page the waiting patients are listed under the Doctor Desk menu; the popup on Today's Patients keeps this button. *@
+                @if (Embedded && ShowNextPatient)
                 {
                     <button type="button" class="rx-next-patient" @onclick="OpenNextPatientAsync">
                         <span>@I18n.T("Next patient") →</span>
@@ -706,11 +731,12 @@ else
 
     </div>
 
-    @if (!Embedded)
+    @if (!Embedded && showRecent)
     {
-    <!-- RIGHT COLUMN: Recent Prescriptions & Direct Dispense Queue -->
-    <div class="rx-right-workspace">
-        <div class="rx-card" style="position:sticky; top:12px;">
+    @* Recent prescriptions open on demand from the "Recent Rx" button, as a panel over the right side, so the pad keeps the whole width. *@
+    <div class="rx-recent-backdrop" @onclick="() => showRecent = false"></div>
+    <aside class="rx-right-workspace rx-recent-drawer" role="dialog" aria-label="@I18n.T("Recent Prescriptions")">
+        <div class="rx-card">
             <div class="rx-card-header">
                 <span class="rx-card-title">
                     @I18n.T("Recent Prescriptions")
@@ -718,6 +744,7 @@ else
                 <span class="badge badge-info" style="font-weight:700;">
                     @Filtered.Count() @I18n.T("Listed")
                 </span>
+                <button type="button" class="rx-recent-close" @onclick="() => showRecent = false" title="@I18n.T("Close")" aria-label="@I18n.T("Close")">✕</button>
             </div>
 
             <!-- Worklist Filter Tabs -->
@@ -802,7 +829,7 @@ else
                 }
             </div>
         </div>
-    </div>
+    </aside>
     }
 </div>
 
@@ -843,12 +870,12 @@ else
             SpecialAdvice="@AdviceForPrint"
             MedicationItems="@(lines.Select((x, i) => new PrescriptionA4PrintSheet.PrescriptionMedItem {
                 IsStep = RxMedicineRules.IsStep(lines, i, l => l.ServiceID),
-                MedicineName = MedicineName(x.ServiceID),
+                MedicineName = RxMedicineRules.RxTitle(MedicineName(x.ServiceID), MedicineType(x.ServiceID)),
                 GenericOrType = MedicineGeneric(x.ServiceID),
                 Quantity = x.Quantity,
-                Dosage = !string.IsNullOrWhiteSpace(x.DosagePattern) ? x.DosagePattern : (x.Dose != null ? $"{x.Dose} Dose" : "1 + 0 + 1"),
-                Duration = RxMedicineRules.DurationText(x.Days) ?? "As needed",
-                Instruction = !string.IsNullOrWhiteSpace(x.Instruction) ? x.Instruction : (x.Interval != null ? $"{x.Interval} times/day" : "After meal")
+                Dosage = string.Join(" · ", new[] { RxMedicineRules.RoutePrint(x.Route), RxMedicineRules.DoseBn(!string.IsNullOrWhiteSpace(x.DosagePattern) ? x.DosagePattern : "1 + 0 + 1") }.Where(v => v != null)),
+                Duration = RxMedicineRules.IsPrn(x.DosagePattern) ? "প্রয়োজনে" : RxMedicineRules.DurationBn(x.Days) ?? "প্রয়োজনে",
+                Instruction = RxMedicineRules.InstructionBn(x.Instruction) ?? "ভরা পেটে"
             }).ToList())" />
     </div>
 }
@@ -918,19 +945,6 @@ else
     private decimal? dose = 1;
 
     // Presets
-    private readonly (string Label, string Pattern, decimal DailyUnits)[] DosagePresets = new[]
-    {
-        ("1 + 0 + 1", "1 + 0 + 1", 2m),
-        ("1 + 1 + 1", "1 + 1 + 1", 3m),
-        ("1 + 0 + 0", "1 + 0 + 0", 1m),
-        ("0 + 0 + 1", "0 + 0 + 1", 1m),
-        ("0 + 1 + 0", "0 + 1 + 0", 1m),
-        ("2 + 0 + 2", "2 + 0 + 2", 4m),
-        ("1 + 1 + 1 + 1", "1 + 1 + 1 + 1", 4m),
-        ("½ + 0 + ½", "½ + 0 + ½", 1m),
-        ("PRN (প্রয়োজনে)", RxMedicineRules.PrnPattern, 0m)
-    };
-
     private readonly (string Label, int Days)[] DurationPresets = new[]
     {
         ("3d", 3),
@@ -1110,10 +1124,10 @@ else
         RecalculateQuantity();
     }
 
-    private void SelectDosagePreset((string Label, string Pattern, decimal DailyUnits) preset)
+    private void SelectDosagePreset(string pattern)
     {
-        dosagePattern = preset.Pattern;
-        lastDoseText = preset.Pattern;
+        dosagePattern = pattern;
+        lastDoseText = pattern;
         RecalculateQuantity();
     }
 
@@ -1173,15 +1187,78 @@ else
         medicineSearchQuery = item.Name;
         showMedicineSuggestions = false;
         highlightedMedIndex = 0;
+        var form = RxMedicineRules.FormShort(item.TypeName, item.Name);
+        selectedRoute = RxMedicineRules.DefaultRoute(form);
+        // A syrup is dosed in spoons, a drop in drops: a dose that does not fit the form starts from its first suggestion.
+        var presets = RxMedicineRules.DosePresetsFor(form);
+        if (!presets.Any(p => string.Equals(p.Pattern, dosagePattern?.Trim(), StringComparison.OrdinalIgnoreCase)))
+        {
+            dosagePattern = presets[0].Pattern;
+            lastDoseText = dosagePattern;
+        }
         isQuantityManual = false;
         RecalculateQuantity();
-        focusAfterRender = "add";
+        focusAfterRender = "dose"; // keyboard: name, Enter, dose, Enter adds
+    }
+
+    private string? SelectedForm => selectedMedicine == null ? null : RxMedicineRules.FormShort(selectedMedicine.TypeName, selectedMedicine.Name);
+    private IReadOnlyList<RxMedicineRules.RouteOption> SelectedRoutes => RxMedicineRules.RoutesFor(SelectedForm);
+
+    /// <summary>How the picked medicine is given (IV, IM, SC, Rectal...); none for by mouth.</summary>
+    private string? selectedRoute;
+
+    /// <summary>The Rx line being changed in the box (a click on it in the list); null while adding.</summary>
+    private int? editIndex;
+
+    /// <summary>A click on a line in the Rx list: the box takes it to change; Update puts it back in the same place.</summary>
+    private void EditLine(int index)
+    {
+        if (!canPrescribe || index < 0 || index >= lines.Count) return;
+        var line = lines[index];
+        var item = medItems.FirstOrDefault(m => m.ID == line.ServiceID);
+        if (item == null) return;
+        selectedMedicine = item;
+        medicineId = item.ID;
+        medicineSearchQuery = item.Name;
+        showMedicineSuggestions = false;
+        stepMode = false;
+        editIndex = index;
+        selectedRoute = line.Route;
+        dosagePattern = line.DosagePattern ?? "1 + 0 + 1";
+        lastDoseText = dosagePattern;
+        selectedInstruction = line.Instruction ?? selectedInstruction;
+        continueMed = line.Days == RxMedicineRules.ContinueDays;
+        if (line.Days is > 0) days = line.Days.Value;
+        RecalculateQuantity();
+        quantity = line.Quantity;
+        isQuantityManual = quantity != autoCalculatedQty;
+        focusAfterRender = "dose";
+    }
+
+    private int? dragFrom;
+
+    /// <summary>A medicine dropped on another one in the Rx list moves to its place, with all its তারপর steps.</summary>
+    private void DropOn(int targetStart)
+    {
+        if (!canPrescribe || dragFrom is not { } from || from == targetStart) { dragFrom = null; return; }
+        var groups = RxMedicineRules.GroupSteps(lines, l => l.ServiceID).Select(g => g.Select(i => lines[i]).ToList()).ToList();
+        var fromGroup = groups.FindIndex(g => ReferenceEquals(g[0], lines[from]));
+        var toGroup = groups.FindIndex(g => ReferenceEquals(g[0], lines[targetStart]));
+        dragFrom = null;
+        if (fromGroup < 0 || toGroup < 0) return;
+        var moving = groups[fromGroup];
+        groups.RemoveAt(fromGroup);
+        groups.Insert(toGroup, moving);
+        lines = groups.SelectMany(g => g).ToList();
+        editIndex = null;
     }
 
     private void ClearSelectedMedicine()
     {
         selectedMedicine = null;
         stepMode = false;
+        editIndex = null;
+        selectedRoute = null;
         medicineId = 0;
         medicineSearchQuery = "";
         showMedicineSuggestions = false;
@@ -1437,6 +1514,9 @@ else
         await RefreshNextPatientAsync();
     }
 
+    /// <summary>The encounterId in the address that was last opened, so a re-render does not open it again.</summary>
+    private long? handledEncounterQuery;
+
     private bool HasUnsavedWork => editor.ID == 0 && (lines.Count > 0 || !string.IsNullOrWhiteSpace(editor.Complain)
         || !string.IsNullOrWhiteSpace(editor.Diagnosis) || !string.IsNullOrWhiteSpace(editor.Investigation) || !string.IsNullOrWhiteSpace(editor.Remark));
 
@@ -1473,8 +1553,19 @@ else
             catch (InvalidOperationException) { Fail(I18n.T("That prescription was not found.")); }
             return;
         }
-        if (QueryEncounterId is > 0 && editor.ID == 0 && editor.EncounterID != QueryEncounterId)
-            await LoadEncounterAsync(QueryEncounterId.Value);
+        if (QueryEncounterId is null) handledEncounterQuery = null;
+        if (QueryEncounterId is > 0 && QueryEncounterId != handledEncounterQuery)
+        {
+            handledEncounterQuery = QueryEncounterId;
+            if (editor.EncounterID != QueryEncounterId)
+            {
+                // Picked from the Doctor Desk's waiting list while another patient is open: unsaved writing is asked about first.
+                if (HasUnsavedWork && !await JS.InvokeAsync<bool>("confirm", I18n.IsBangla ? "লেখা prescription save হয়নি। অন্য রোগী খুললে মুছে যাবে। খুলবেন?" : "This prescription is not saved. Open the other patient and lose what was written?"))
+                    return;
+                if (editor.ID != 0 || lines.Count > 0 || !string.IsNullOrWhiteSpace(editor.Name)) Reset();
+                await LoadEncounterAsync(QueryEncounterId.Value);
+            }
+        }
         else if (!string.IsNullOrWhiteSpace(QueryPatientId) && editor.ID == 0)
         {
             editor.PatientID = QueryPatientId.Trim();
@@ -1729,7 +1820,7 @@ else
         }
         await LoadPatientHistoryAsync(editor.PatientID);
         await RefreshNextPatientAsync();
-        Success(I18n.T("Patient loaded from the doctor queue."));
+        message = ""; // the patient strip already shows who is loaded: no banner
     }
 
     // =========================================================================
@@ -1739,8 +1830,14 @@ else
     {
         if (!canPrescribe) { Fail(I18n.T("Only the assigned doctor can write a prescription.")); return; }
         var actualMedId = medicineId > 0 ? medicineId : (selectedMedicine?.ID ?? 0);
+        if (SelectedForm == "Inj" && string.IsNullOrWhiteSpace(selectedRoute))
+        {
+            Fail(I18n.IsBangla ? "ইনজেকশন কোন পথে দেবেন বাছুন: শিরায় (IV), মাংসপেশিতে (IM) বা চামড়ার নিচে (SC)।" : "Choose how the injection is given: IV, IM or SC.");
+            return;
+        }
         var addingStep = stepMode && lines.Any(x => x.ServiceID == actualMedId);
-        if (actualMedId <= 0 || quantity < 0 || (quantity == 0 && !addingStep) || days <= 0)
+        var editingStep = editIndex is { } ed && RxMedicineRules.IsStep(lines, ed, l => l.ServiceID);
+        if (actualMedId <= 0 || quantity < 0 || (quantity == 0 && !addingStep && !editingStep) || days <= 0)
         {
             Fail(I18n.IsBangla ? "ঔষধ নির্বাচন করুন এবং সঠিক পরিমাণ লিখুন।" : "Please select a valid medicine and positive quantity.");
             return;
@@ -1759,10 +1856,18 @@ else
             Interval = dailyUnits,
             Days = lineDays,
             DosagePattern = cleanPattern,
-            Instruction = cleanInstruction
+            Instruction = cleanInstruction,
+            Route = string.IsNullOrWhiteSpace(selectedRoute) ? null : selectedRoute
         };
         var at = lines.Select((x, i) => (x, i)).Where(t => t.x.ServiceID == actualMedId).Select(t => t.i).ToList();
-        if (at.Count == 0) lines.Add(line);
+        if (editIndex is { } changing && changing >= 0 && changing < lines.Count)
+        {
+            line.ID = lines[changing].ID;
+            line.PrescriptionID = lines[changing].PrescriptionID;
+            line.SLNO = lines[changing].SLNO;
+            lines[changing] = line; // the clicked line changes where it stands
+        }
+        else if (at.Count == 0) lines.Add(line);
         else if (addingStep) lines.Insert(at[^1] + 1, line); // a তারপর step goes after the medicine's last step
         else
         {
@@ -1789,6 +1894,7 @@ else
         if (item == null) return;
         selectedMedicine = item;
         medicineId = item.ID;
+        selectedRoute = RxMedicineRules.DefaultRoute(RxMedicineRules.FormShort(item.TypeName, item.Name));
         dosagePattern = string.IsNullOrWhiteSpace(fav.Pattern) ? "1 + 0 + 1" : fav.Pattern;
         lastDoseText = dosagePattern;
         if (!string.IsNullOrWhiteSpace(fav.Instruction)) selectedInstruction = fav.Instruction;
@@ -1829,6 +1935,7 @@ else
         if (item == null || last == null) return;
         SelectMedicine(item);
         stepMode = true;
+        selectedRoute = last.Route ?? selectedRoute;
         dosagePattern = "";
         lastDoseText = "";
         if (!string.IsNullOrWhiteSpace(last.Instruction)) selectedInstruction = last.Instruction;
@@ -2088,7 +2195,8 @@ else
                     Quantity = x.Quantity,
                     SLNO = i + 1,
                     DosagePattern = x.DosagePattern,
-                    Instruction = x.Instruction
+                    Instruction = x.Instruction,
+                    Route = x.Route
                 }).ToList();
 
                 await db.SaveChangesAsync();
@@ -2156,7 +2264,8 @@ else
                 Quantity = x.Quantity,
                 SLNO = x.SLNO,
                 DosagePattern = x.DosagePattern,
-                Instruction = x.Instruction
+                Instruction = x.Instruction,
+                Route = x.Route
             }).ToList();
 
             if (!signPrescription)
@@ -2286,12 +2395,13 @@ else
 
     private async Task UseAsTemplateAsync(long id)
     {
+        showRecent = false;
         await using var db = await DbFactory.CreateDbContextAsync();
         var source = await db.Prescriptions.AsNoTracking().Include(x => x.Medicines).SingleAsync(x => x.ID == id);
         lines = source.Medicines.OrderBy(x => x.SLNO).Select(x => new PrescriptionMedicine
         {
             ServiceID = x.ServiceID, Dose = x.Dose, Interval = x.Interval, Days = x.Days,
-            Quantity = x.Quantity, DosagePattern = x.DosagePattern, Instruction = x.Instruction
+            Quantity = x.Quantity, DosagePattern = x.DosagePattern, Instruction = x.Instruction, Route = x.Route
         }).ToList();
         if (string.IsNullOrWhiteSpace(editor.Diagnosis)) editor.Diagnosis = source.Diagnosis;
         if (string.IsNullOrWhiteSpace(editor.Investigation)) editor.Investigation = source.Investigation;
@@ -2299,8 +2409,12 @@ else
         Success($"Prescription #{id} loaded as a reusable medication template. Review doses before signing.");
     }
 
+    /// <summary>The Recent Prescriptions panel is open.</summary>
+    private bool showRecent;
+
     private async Task SelectAsync(long id)
     {
+        showRecent = false;
         await using var db = await DbFactory.CreateDbContextAsync();
         var x = await db.Prescriptions.AsNoTracking().Include(x => x.Medicines).SingleAsync(x => x.ID == id);
         editor = x;
@@ -2336,7 +2450,8 @@ else
             Quantity = m.Quantity,
             SLNO = m.SLNO,
             DosagePattern = !string.IsNullOrWhiteSpace(m.DosagePattern) ? m.DosagePattern : (m.Interval == 2 ? "1 + 0 + 1" : (m.Interval == 3 ? "1 + 1 + 1" : (m.Interval == 1 ? "1 + 0 + 0" : $"{m.Interval} times/day"))),
-            Instruction = !string.IsNullOrWhiteSpace(m.Instruction) ? m.Instruction : "After meal"
+            Instruction = !string.IsNullOrWhiteSpace(m.Instruction) ? m.Instruction : "After meal",
+            Route = m.Route
         }).ToList();
 
         patientHistory = [];
@@ -2486,11 +2601,11 @@ else
             Medicines = lines.Select((x, i) => new RxCanvasMedicine
             {
                 IsStep = RxMedicineRules.IsStep(lines, i, l => l.ServiceID),
-                Name = MedicineName(x.ServiceID),
+                Name = RxMedicineRules.RxTitle(MedicineName(x.ServiceID), MedicineType(x.ServiceID)),
                 Generic = MedicineGeneric(x.ServiceID),
-                Dose = !string.IsNullOrWhiteSpace(x.DosagePattern) ? x.DosagePattern : (x.Dose != null ? $"{x.Dose} Dose" : null),
-                Instruction = !string.IsNullOrWhiteSpace(x.Instruction) ? x.Instruction : (x.Interval != null ? $"{x.Interval} times/day" : null),
-                Duration = RxMedicineRules.DurationText(x.Days)
+                Dose = string.Join(" — ", new[] { RxMedicineRules.RoutePrint(x.Route), RxMedicineRules.DoseBn(x.DosagePattern) }.Where(v => v != null)) is { Length: > 0 } dose ? dose : null,
+                Instruction = RxMedicineRules.InstructionBn(x.Instruction),
+                Duration = RxMedicineRules.IsPrn(x.DosagePattern) ? null : RxMedicineRules.DurationBn(x.Days)
             }).ToList()
         };
     }
@@ -2542,6 +2657,9 @@ else
         selectedMedicine = null;
         selectedPatient = null;
         stepMode = false;
+        editIndex = null;
+        selectedRoute = null;
+        dragFrom = null;
         selectedInpatient = null;
         walkInContactNo = null;
         linkedAppointmentId = null;
@@ -2569,6 +2687,7 @@ else
 
     private static Prescription NewEditor() => new() { Sex = "" };
     private string MedicineName(int id) => rawMedicines.FirstOrDefault(x => x.ID == id)?.Name ?? "—";
+    private string? MedicineType(int id) => rawMedicines.FirstOrDefault(x => x.ID == id) is { TypeID: { } typeId } && typeNames.TryGetValue(typeId, out var typeName) ? typeName : null;
     private string? MedicineGeneric(int id)
     {
         var med = rawMedicines.FirstOrDefault(x => x.ID == id);

@@ -1,0 +1,126 @@
+@implements IDisposable
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject AuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Navigation
+@using System.Security.Claims
+
+@* Under the Doctor Desk menu: today's patients still waiting for this doctor, in queue order. They update by themselves;
+   a click opens that patient on the prescription page. Not shown on Today's Patients, which lists them already. *@
+@if (doctorProfileId.HasValue && !OnQueuePage)
+{
+    <section class="dwl" aria-label="@I18n.T("Waiting patients")">
+        <header class="dwl-head">
+            <span>@I18n.T("Waiting patients")</span>
+            <b>@waiting.Count</b>
+        </header>
+        @if (waiting.Count == 0)
+        {
+            <p class="dwl-empty">@I18n.T("No one waiting. New check-ins appear here by themselves.")</p>
+        }
+        else
+        {
+            var nextId = waiting.FirstOrDefault(x => x.Status == EncounterStatuses.Waiting && x.ID != openEncounterId)?.ID;
+            <ol class="dwl-list">
+                @foreach (var p in waiting.Take(MaxShown))
+                {
+                    var isOpen = openEncounterId == p.ID;
+                    var isNext = p.ID == nextId;
+                    var isIn = p.Status == EncounterStatuses.InConsultation;
+                    var purpose = VisitPurposes.Normalize(p.VisitPurpose);
+                    var meta = string.Join(" · ", new[] { p.Age, p.Sex }.Where(v => !string.IsNullOrWhiteSpace(v)));
+                    <li>
+                        <button type="button" class="dwl-item @(isNext ? "is-next" : "") @(isOpen ? "is-open" : "") @(isIn && !isOpen ? "is-in" : "")"
+                                @onclick="() => Open(p.ID)" aria-current="@(isOpen ? "true" : null)"
+                                title="@($"{p.PatientName}{(meta.Length > 0 ? " · " + meta : "")} · {WaitText(p)}{(isOpen ? " · " + I18n.T("prescription being written") : isIn ? " · " + I18n.T("in room") : isNext ? " · " + I18n.T("next") : "")}")">
+                            <span class="dwl-no">@p.QueueNo</span>
+                            <span class="dwl-name">@p.PatientName</span>
+                            @if (purpose != VisitPurposes.New)
+                            {
+                                <span class="dwl-flag p-@purpose.ToLowerInvariant()">@(purpose == VisitPurposes.FollowUp ? "F/U" : "Rep")</span>
+                            }
+                            @if (p.Priority is "Urgent" or "Emergency") { <span class="dwl-flag is-urgent">!</span> }
+                            <span class="dwl-wait">@WaitText(p)</span>
+                        </button>
+                    </li>
+                }
+            </ol>
+            @if (waiting.Count > MaxShown)
+            {
+                <a class="dwl-more" href="/doctor/queue">+@(waiting.Count - MaxShown) @I18n.T("more")</a>
+            }
+        }
+    </section>
+}
+
+@code {
+    private const int MaxShown = 8;
+    private int? doctorProfileId;
+    private List<PatientEncounter> waiting = [];
+    private long? openEncounterId;
+
+    private bool OnQueuePage => Navigation.ToBaseRelativePath(Navigation.Uri).StartsWith("doctor/queue", StringComparison.OrdinalIgnoreCase);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+        if (int.TryParse(principal.FindFirstValue(AppUserClaimsPrincipalFactory.DoctorProfileIdClaim), out var id)) doctorProfileId = id;
+        ReadOpenEncounter();
+        if (!doctorProfileId.HasValue || OnQueuePage) return;
+        await LoadAsync();
+        ClinicalQueueSignal.Changed += OnQueueSignal;
+        Navigation.LocationChanged += OnLocationChanged;
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var today = DateTime.Today;
+            waiting = await db.PatientEncounters.AsNoTracking()
+                .Where(x => x.DoctorID == doctorProfileId && x.VisitDate == today
+                    && (x.Status == EncounterStatuses.Waiting || x.Status == EncounterStatuses.InConsultation))
+                .OrderBy(x => x.Status == EncounterStatuses.InConsultation ? 0 : 1)
+                .ThenBy(x => x.Priority == "Emergency" ? 0 : x.Priority == "Urgent" ? 1 : 2)
+                .ThenBy(x => x.QueueNo)
+                .ToListAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Waiting list could not be loaded: {ex.GetBaseException().Message}");
+        }
+    }
+
+    private string WaitText(PatientEncounter p)
+    {
+        var minutes = Math.Max(0, (int)(DateTime.Now - p.CheckedInAt).TotalMinutes);
+        return minutes < 1 ? I18n.T("now") : minutes < 60 ? $"{minutes}m" : $"{minutes / 60}h {minutes % 60}m";
+    }
+
+    private void Open(long encounterId) => Navigation.NavigateTo($"/doctor/prescriptions?encounterId={encounterId}");
+
+    private void ReadOpenEncounter()
+    {
+        var uri = Navigation.ToAbsoluteUri(Navigation.Uri);
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+        openEncounterId = query.TryGetValue("encounterId", out var v) && long.TryParse(v, out var id) ? id : null;
+    }
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+    {
+        ReadOpenEncounter();
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void OnQueueSignal(int changedDoctorId)
+    {
+        if (changedDoctorId != doctorProfileId) return;
+        _ = InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+    }
+
+    public void Dispose()
+    {
+        ClinicalQueueSignal.Changed -= OnQueueSignal;
+        Navigation.LocationChanged -= OnLocationChanged;
+    }
+}
