@@ -1619,6 +1619,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         prescriptionMedicine.Property(x => x.DosagePattern).HasColumnName("DosagePattern").HasMaxLength(50);
         prescriptionMedicine.Property(x => x.Instruction).HasColumnName("Instruction").HasMaxLength(100);
         prescriptionMedicine.Property(x => x.Route).HasColumnName("Route").HasMaxLength(20);
+        prescriptionMedicine.Property(x => x.MedicineName).HasColumnName("Medicine_Name").HasMaxLength(150);
         prescriptionMedicine.HasOne(x => x.Prescription).WithMany(x => x.Medicines).HasForeignKey(x => x.PrescriptionID).OnDelete(DeleteBehavior.Cascade);
         prescriptionMedicine.HasOne<Service>().WithMany().HasForeignKey(x => x.ServiceID).OnDelete(DeleteBehavior.Restrict);
         prescriptionMedicine.HasIndex(x => new { x.PrescriptionID, x.SLNO }).IsUnique();

@@ -43,7 +43,10 @@ public sealed class PrescriptionMedicine
 {
     public int ID { get; set; }
     public long PrescriptionID { get; set; }
-    public int ServiceID { get; set; }
+    /// <summary>The medicine from the pharmacy master; empty for a medicine the doctor typed that is not in the list (then MedicineName holds it).</summary>
+    public int? ServiceID { get; set; }
+    /// <summary>A medicine written by name only, not in the pharmacy master (ServiceID is then empty).</summary>
+    [StringLength(150)] public string? MedicineName { get; set; }
     public decimal? Interval { get; set; }
     public decimal? Dose { get; set; }
     public int? Days { get; set; }

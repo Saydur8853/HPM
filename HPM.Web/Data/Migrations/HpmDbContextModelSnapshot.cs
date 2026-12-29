@@ -6245,6 +6245,11 @@ namespace HPM.Web.Data.Migrations
                     b.Property<decimal?>("Interval")
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<string>("MedicineName")
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)")
+                        .HasColumnName("Medicine_Name");
+
                     b.Property<long>("PrescriptionID")
                         .HasColumnType("bigint")
                         .HasColumnName("Prescription_ID");
@@ -6260,7 +6265,7 @@ namespace HPM.Web.Data.Migrations
                     b.Property<int>("SLNO")
                         .HasColumnType("int");
 
-                    b.Property<int>("ServiceID")
+                    b.Property<int?>("ServiceID")
                         .HasColumnType("int")
                         .HasColumnName("Service_ID");
 
@@ -8115,8 +8120,7 @@ namespace HPM.Web.Data.Migrations
                     b.HasOne("HPM.Web.Data.Entities.Service", null)
                         .WithMany()
                         .HasForeignKey("ServiceID")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Prescription");
                 });

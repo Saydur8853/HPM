@@ -22,6 +22,12 @@ public static class RxMedicineRules
     public static bool IsStep<T>(IReadOnlyList<T> lines, int index, Func<T, long> medicineOf) =>
         index > 0 && index < lines.Count && medicineOf(lines[index]) == medicineOf(lines[index - 1]);
 
+    /// <summary>
+    /// Tells one prescribed medicine from another: a pharmacy medicine by its ID, one written by name (not in the list)
+    /// by a negative number made from the name, so the same name groups its তারপর steps.
+    /// </summary>
+    public static long LineKey(int? serviceId, string? medicineName) =>
+        serviceId is { } id ? id : -1L - (uint)StringComparer.OrdinalIgnoreCase.GetHashCode((medicineName ?? string.Empty).Trim());
     /// <summary>The lines grouped into medicines: each group is the line indexes of one medicine and its তারপর steps, in order.</summary>
     public static List<List<int>> GroupSteps<T>(IReadOnlyList<T> lines, Func<T, long> medicineOf)
     {

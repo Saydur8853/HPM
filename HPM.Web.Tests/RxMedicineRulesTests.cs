@@ -128,4 +128,15 @@ public sealed class RxMedicineRulesTests
     [InlineData(null, "1 + 0 + 0", "Before meal (খালি পেটে)", 0, "১ + ০ + ০ — খালি পেটে — চলবে")]
     public void SecondLineReadsInBangla(string? route, string pattern, string? instruction, int? days, string expected) =>
         Assert.Equal(expected, RxMedicineRules.LineBn(route, pattern, instruction, days));
+
+    [Fact]
+    public void NamedMedicineHasItsOwnKey()
+    {
+        Assert.Equal(12, RxMedicineRules.LineKey(12, null));
+        var key = RxMedicineRules.LineKey(null, "Tab Monas 10mg");
+        Assert.True(key < 0);
+        Assert.Equal(key, RxMedicineRules.LineKey(null, " tab monas 10MG "));
+        Assert.NotEqual(key, RxMedicineRules.LineKey(null, "Tab Napa"));
+        Assert.Equal("Tab: Monas 10mg", RxMedicineRules.RxTitle("Tab Monas 10mg", null));
+    }
 }
