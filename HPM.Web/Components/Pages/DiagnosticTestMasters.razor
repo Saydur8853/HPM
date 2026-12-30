@@ -352,6 +352,47 @@
                                         <small class="dte-tat-hint">@DeliveryHint</small>
                                     </div>
                                 </div>
+                                @* A combined test (CBC, ESR): how its price is made up, printed under it on the bill *@
+                                <div class="dte-breakdown">
+                                    <div class="dte-breakdown-head">
+                                        <span>@I18n.T("Price breakdown on the bill (optional)", "বিলে দামের ভাগ (ঐচ্ছিক)")</span>
+                                        @if (canEditPrices && priceParts.Count < TestPriceBreakdown.MaxParts)
+                                        {
+                                            <button type="button" class="dte-breakdown-add" @onclick="AddPricePart">+ @I18n.T("Add part", "ভাগ যোগ")</button>
+                                        }
+                                    </div>
+                                    @if (priceParts.Count == 0)
+                                    {
+                                        <small class="dte-tat-hint">@I18n.T("For a combined test, e.g. CBC, ESR 600: add CBC 400 and ESR 200, and the bill shows (CBC 400 + ESR 200).", "যুক্ত টেস্টের জন্য, যেমন CBC, ESR ৬০০: CBC ৪০০ আর ESR ২০০ যোগ করলে বিলে দেখাবে (CBC 400 + ESR 200)।")</small>
+                                    }
+                                    @for (var i = 0; i < priceParts.Count; i++)
+                                    {
+                                        var part = priceParts[i];
+                                        var index = i;
+                                        <div class="dte-breakdown-row">
+                                            <input class="classic-input" maxlength="@TestPriceBreakdown.MaxNameLength" placeholder="@I18n.T("Name, e.g. CBC", "নাম, যেমন CBC")"
+                                                   value="@part.Name" readonly="@(!canEditPrices)" @onchange="@(e => { part.Name = e.Value?.ToString() ?? ""; MarkEditorChanged(); })" />
+                                            <div class="dtm-affix">
+                                                <span class="dtm-affix-text">@I18n.CurrencySymbol</span>
+                                                <input type="number" min="0" step="0.01" class="classic-input" value="@part.Amount" readonly="@(!canEditPrices)"
+                                                       @onchange="@(e => { part.Amount = decimal.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var a) ? a : null; MarkEditorChanged(); })" />
+                                            </div>
+                                            @if (canEditPrices)
+                                            {
+                                                <button type="button" class="dte-breakdown-del" title="@I18n.T("Remove")" @onclick="@(() => RemovePricePart(index))">✕</button>
+                                            }
+                                        </div>
+                                    }
+                                    @if (priceParts.Count > 0)
+                                    {
+                                        var partsTotal = priceParts.Sum(p => p.Amount ?? 0);
+                                        var matches = partsTotal == (editor.SaleRate ?? 0);
+                                        <small class="dte-breakdown-total @(matches ? "ok" : "bad")">
+                                            @I18n.T("Parts total", "ভাগের মোট"): @TestPriceBreakdown.Amount(partsTotal)
+                                            @(matches ? "= " + I18n.T("Sale Rate") + " ✓" : $"≠ {I18n.T("Sale Rate")} {TestPriceBreakdown.Amount(editor.SaleRate ?? 0)}")
+                                        </small>
+                                    }
+                                </div>
                                 @if (editor.DiagnosticType == DiagnosticTestRouting.Pathology)
                                 {
                                     <label class="dtm-layout-check dtm-blood-check">
@@ -1286,6 +1327,32 @@
     /// <summary>The samples of the test in the editor (OGTT: Fasting, 1 hr, 2 hrs), saved with it.</summary>
     private List<LabTestSample> editorSamples = [];
 
+    /// <summary>The price parts of the test in the editor (CBC 400 + ESR 200), saved as its PriceBreakdown.</summary>
+    private sealed class PricePartRow
+    {
+        public string Name { get; set; } = "";
+        public decimal? Amount { get; set; }
+    }
+
+    private List<PricePartRow> priceParts = [];
+
+    private void LoadPriceParts(string? json) =>
+        priceParts = TestPriceBreakdown.Parse(json).Select(p => new PricePartRow { Name = p.Name, Amount = p.Amount }).ToList();
+
+    private void AddPricePart()
+    {
+        // two rows to start with: one part alone explains nothing
+        do priceParts.Add(new PricePartRow()); while (priceParts.Count < 2);
+        MarkEditorChanged();
+    }
+
+    private void RemovePricePart(int index)
+    {
+        if (index < 0 || index >= priceParts.Count) return;
+        priceParts.RemoveAt(index);
+        MarkEditorChanged();
+    }
+
     private void AddSample()
     {
         var last = editorSamples.LastOrDefault();
@@ -1614,8 +1681,10 @@
             DiscountType = service.DiscountType, DiscountValue = service.DiscountValue,
             DiscountStart = service.DiscountStart, DiscountEnd = service.DiscountEnd,
             NeedsBlood = service.NeedsBlood, IsAutoNeedle = service.IsAutoNeedle, AutoMaterialID = service.AutoMaterialID,
-            OwnAutoMaterial = service.OwnAutoMaterial, TubeGroup = service.TubeGroup, LabelName = service.LabelName
+            OwnAutoMaterial = service.OwnAutoMaterial, TubeGroup = service.TubeGroup, LabelName = service.LabelName,
+            PriceBreakdown = service.PriceBreakdown
         };
+        LoadPriceParts(service.PriceBreakdown);
         editorSamples = (pageSamples.GetValueOrDefault(service.ID) ?? [])
             .Select(x => new LabTestSample { ID = x.ID, ServiceID = x.ServiceID, SortOrder = x.SortOrder, Label = x.Label, MaterialID = x.MaterialID, NewDraw = x.NewDraw })
             .ToList();
@@ -1711,6 +1780,25 @@
             return;
         }
         editor.LabelName = string.IsNullOrWhiteSpace(editor.LabelName) ? null : editor.LabelName.Trim()[..Math.Min(editor.LabelName.Trim().Length, LabTestShortName.MaxLength)];
+        var filledParts = priceParts.Where(p => !string.IsNullOrWhiteSpace(p.Name) || p.Amount is > 0).ToList();
+        if (filledParts.Any(p => string.IsNullOrWhiteSpace(p.Name) || p.Amount is null or < 0))
+        {
+            Fail(I18n.IsBangla ? "দামের প্রতিটা ভাগের নাম আর টাকা দিন, অথবা খালি সারি সরান।" : "Give each price part a name and an amount, or remove the empty row.");
+            return;
+        }
+        if (filledParts.Count == 1)
+        {
+            Fail(I18n.IsBangla ? "দামের ভাগ অন্তত দুটো লাগে (যেমন CBC আর ESR), নইলে সারিটা সরান।" : "A price breakdown needs at least two parts (e.g. CBC and ESR), or remove the row.");
+            return;
+        }
+        if (filledParts.Count > 1 && filledParts.Sum(p => p.Amount!.Value) != (editor.SaleRate ?? 0))
+        {
+            Fail(I18n.IsBangla
+                ? $"দামের ভাগগুলোর মোট ({TestPriceBreakdown.Amount(filledParts.Sum(p => p.Amount!.Value))}) টেস্টের দামের ({TestPriceBreakdown.Amount(editor.SaleRate ?? 0)}) সমান হতে হবে।"
+                : $"The price parts add up to {TestPriceBreakdown.Amount(filledParts.Sum(p => p.Amount!.Value))}; they must add up to the sale rate {TestPriceBreakdown.Amount(editor.SaleRate ?? 0)}.");
+            return;
+        }
+        editor.PriceBreakdown = TestPriceBreakdown.Format(filledParts.Select(p => new PricePart(p.Name, p.Amount!.Value)));
         if (editor.DeliveryDays is < 0 or > 60) { Fail(I18n.IsBangla ? "ডেলিভারির দিন ০ থেকে ৬০-এর মধ্যে দিন।" : "Give delivery days from 0 to 60."); return; }
         if (editor.DeliveryDays == 0 && editor.DeliveryTime is null) editor.DeliveryDays = null;
         // Days and time replace the old hours once either is set.
@@ -1733,6 +1821,7 @@
             entity.OwnAutoMaterial = editor.OwnAutoMaterial;
             entity.TubeGroup = editor.TubeGroup;
             entity.LabelName = editor.LabelName;
+            if (canEditPrices) entity.PriceBreakdown = editor.PriceBreakdown;
         }
         await db.SaveChangesAsync();
         if (editor.TubeGroup is { } savedGroup && !tubeGroups.Contains(savedGroup, StringComparer.OrdinalIgnoreCase))
@@ -1970,6 +2059,7 @@
         editor.CategoryID = ActiveCategories.FirstOrDefault()?.ID;
         editorParams = [];
         editorSamples = [];
+        priceParts = [];
         newParamName = string.Empty;
         newParamUnit = string.Empty;
         newParamRange = string.Empty;

@@ -274,6 +274,8 @@ public sealed class Service
     [StringLength(100)] public string? SpecimenType { get; set; }
     /// <summary>Short name on tube labels (CBC, S.Creat …). Empty: a short form is made from the name.</summary>
     [StringLength(40)] public string? LabelName { get; set; }
+    /// <summary>How a combined test's price is made up (CBC 400 + ESR 200), printed under it on the bill; see TestPriceBreakdown.</summary>
+    [StringLength(400)] public string? PriceBreakdown { get; set; }
 }
 
 /// <summary>Doctor categories (Permanent, Visiting, ...) managed on the Doctors Directory; a doctor keeps the name in Attachment.</summary>

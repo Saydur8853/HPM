@@ -1122,6 +1122,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         service.Property(x => x.TubeGroup).HasColumnName("Tube_Group").HasMaxLength(40);
         service.Property(x => x.SpecimenType).HasColumnName("Specimen_Type").HasMaxLength(100);
         service.Property(x => x.LabelName).HasColumnName("Label_Name").HasMaxLength(40);
+        service.Property(x => x.PriceBreakdown).HasColumnName("Price_Breakdown").HasMaxLength(400);
         service.HasIndex(x => new { x.CategoryID, x.Name });
         service.HasIndex(x => new { x.CategoryID, x.Sku }).IsUnique().HasFilter("[SKU] IS NOT NULL AND [SKU] <> ''");
         service.HasIndex(x => new { x.CategoryID, x.GenericID });

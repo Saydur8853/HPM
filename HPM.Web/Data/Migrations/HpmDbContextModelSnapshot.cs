@@ -6795,6 +6795,11 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("nvarchar(40)")
                         .HasColumnName("Label_Name");
 
+                    b.Property<string>("PriceBreakdown")
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)")
+                        .HasColumnName("Price_Breakdown");
+
                     b.Property<string>("SpecimenType")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)")
