@@ -56,9 +56,12 @@ public static class TestPriceBreakdown
     /// The breakdown to print under a bill line, or null. Shown only when the parts add up to the line's rate, so a
     /// rate changed at the counter (or since the bill) never prints parts that do not match it.
     /// </summary>
-    public static string? ForLine(string? json, decimal rate)
+    public static string? ForLine(string? json, decimal rate) => PartsForLine(json, rate) is { } parts ? Text(parts) : null;
+
+    /// <summary>The parts to list under a bill line (one line each, like a package), or null; same rule as <see cref="ForLine"/>.</summary>
+    public static List<PricePart>? PartsForLine(string? json, decimal rate)
     {
         var parts = Parse(json);
-        return parts.Count >= 2 && parts.Sum(p => p.Amount) == rate ? Text(parts) : null;
+        return parts.Count >= 2 && parts.Sum(p => p.Amount) == rate ? parts : null;
     }
 }
