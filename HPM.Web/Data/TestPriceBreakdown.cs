@@ -58,6 +58,10 @@ public static class TestPriceBreakdown
     /// </summary>
     public static string? ForLine(string? json, decimal rate) => PartsForLine(json, rate) is { } parts ? Text(parts) : null;
 
+    /// <summary>The bill's Rate cell for a line: "(400 + 200)" for "CBC, ESR" 600, or null; same rule as <see cref="ForLine"/>.</summary>
+    public static string? RateText(string? json, decimal rate) =>
+        PartsForLine(json, rate) is { } parts ? "(" + string.Join(" + ", parts.Select(p => Amount(p.Amount))) + ")" : null;
+
     /// <summary>The parts to list under a bill line (one line each, like a package), or null; same rule as <see cref="ForLine"/>.</summary>
     public static List<PricePart>? PartsForLine(string? json, decimal rate)
     {

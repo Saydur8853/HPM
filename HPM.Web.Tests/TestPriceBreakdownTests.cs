@@ -11,6 +11,8 @@ public sealed class TestPriceBreakdownTests
         var json = TestPriceBreakdown.Format([new PricePart(" CBC ", 400), new PricePart("ESR", 200)]);
         Assert.Equal([new PricePart("CBC", 400), new PricePart("ESR", 200)], TestPriceBreakdown.Parse(json));
         Assert.Equal("CBC 400 + ESR 200", TestPriceBreakdown.ForLine(json, 600));
+        Assert.Equal("(400 + 200)", TestPriceBreakdown.RateText(json, 600));
+        Assert.Null(TestPriceBreakdown.RateText(json, 650));
         Assert.Equal("A 1,250.50 + B 49.50", TestPriceBreakdown.Text([new PricePart("A", 1250.5m), new PricePart("B", 49.5m)]));
     }
 
