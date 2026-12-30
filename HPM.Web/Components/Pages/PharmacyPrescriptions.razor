@@ -79,6 +79,34 @@ else
     </div>
 }
 
+@* The doctor's pad has more than one form (e.g. pages 1-4 at the first visit, 5-8 later): which one to print. *@
+@if (choosingForm && doctorCanvas is not null)
+{
+    var forms = PrescriptionCanvas.Forms(doctorCanvas);
+    <div class="rx-warn-backdrop" @onclick="@(() => choosingForm = false)">
+        <div class="rx-warn-box rx-form-pick" role="dialog" aria-modal="true" aria-labelledby="rx-form-title" @onclick:stopPropagation="true"
+             @onkeydown="@(e => { if (e.Key == "Escape") choosingForm = false; })">
+            <h3 id="rx-form-title">@I18n.T("Which form to print?")</h3>
+            <div class="rx-form-list">
+                @foreach (var f in forms)
+                {
+                    var index = f.Index;
+                    if (index == suggestedForm)
+                    {
+                        <button type="button" class="suggested" @ref="formPickRef" @onclick="@(() => PrintFormAsync(index))">@f.Name <span class="rx-form-pages">(@I18n.T("Page") @f.From–@f.To)</span></button>
+                    }
+                    else
+                    {
+                        <button type="button" @onclick="@(() => PrintFormAsync(index))">@f.Name <span class="rx-form-pages">(@I18n.T("Page") @f.From–@f.To)</span></button>
+                    }
+                }
+                <button type="button" @onclick="@(() => PrintFormAsync(null))">@I18n.T("All forms")</button>
+            </div>
+            <button type="button" class="btn btn-secondary" @onclick="@(() => choosingForm = false)">@I18n.T("Cancel")</button>
+        </div>
+    </div>
+}
+
 @if (!string.IsNullOrWhiteSpace(message) && messageClass != "danger")
 {
     <div class="alert @messageClass" style="margin-bottom:12px; display:flex; align-items:center; justify-content:space-between;">
@@ -850,7 +878,11 @@ else
 @if (editor.ID > 0 && doctorCanvas is not null && !string.Equals(editor.Type, "IPD-Indent", StringComparison.OrdinalIgnoreCase))
 {
     <div class="rxc-print-holder" id="prescription-canvas-print" aria-hidden="true">
-        <PrescriptionCanvasSheet Settings="doctorCanvas" Data="CanvasData()" Background="@doctorCanvasBackground" />
+        @foreach (var sheet in PrescriptionCanvas.Paginate(doctorCanvas, CanvasData(), printForm))
+        {
+            <PrescriptionCanvasSheet Settings="doctorCanvas" Data="sheet.Data" Page="sheet.DesignPage"
+                                     Background="@doctorCanvasBackgrounds?.ElementAtOrDefault(sheet.DesignPage - 1)" />
+        }
     </div>
 }
 
@@ -2531,13 +2563,36 @@ else
             await LoadDoctorCanvasAsync(doctor);
             if (doctorCanvas is not null)
             {
-                StateHasChanged();
-                await Task.Delay(60);
-                await JS.InvokeVoidAsync("hpm.printRxCanvas", "prescription-canvas-print", title, doctorCanvas.Paper, !doctorCanvas.PrePrintedPad);
+                if (PrescriptionCanvas.Forms(doctorCanvas).Count > 1)
+                {
+                    // ask which form; the likely one is ready for Enter
+                    suggestedForm = PrescriptionCanvas.SuggestedForm(doctorCanvas, CanvasData());
+                    choosingForm = true;
+                    focusAfterRender = "form";
+                    return;
+                }
+                await PrintFormAsync(null);
                 return;
             }
         }
         await JS.InvokeVoidAsync("hpm.printElement", "prescription-print", title);
+    }
+
+    // The form of the doctor's pad being printed (null = all of it), and the popup that asks for it.
+    private int? printForm;
+    private bool choosingForm;
+    private int suggestedForm;
+    private ElementReference formPickRef;
+
+    private async Task PrintFormAsync(int? form)
+    {
+        choosingForm = false;
+        if (doctorCanvas is null) return;
+        printForm = form;
+        StateHasChanged();
+        await Task.Delay(60);
+        var title = $"Prescription - {editor.Name} (Rx #{editor.ID})";
+        await JS.InvokeVoidAsync("hpm.printRxCanvas", "prescription-canvas-print", title, doctorCanvas.Paper, !doctorCanvas.PrePrintedPad);
     }
 
     // Lines offered while writing C/C, Dx, Ix and Advice: the consultant's own earlier lines, other doctors', a common list.
@@ -2550,7 +2605,7 @@ else
         if (focusAfterRender is { } focusTarget)
         {
             focusAfterRender = null;
-            try { await (focusTarget switch { "add" => addButtonRef, "dose" => doseInputRef, "warn" => warnOkRef, _ => medSearchRef }).FocusAsync(); } catch { /* the element is not on the page */ }
+            try { await (focusTarget switch { "add" => addButtonRef, "dose" => doseInputRef, "warn" => warnOkRef, "form" => formPickRef, _ => medSearchRef }).FocusAsync(); } catch { /* the element is not on the page */ }
         }
         if (suggestionsFor == doctorId || loadingSuggestions) return;
         loadingSuggestions = true;
@@ -2576,7 +2631,7 @@ else
 
     // The prescribing doctor's own pad (canvas), if one is set up at /doctor/prescription-canvas.
     private RxCanvasSettings? doctorCanvas;
-    private string? doctorCanvasBackground;
+    private List<string?>? doctorCanvasBackgrounds;
     private int doctorCanvasFor = -1;
     private Dictionary<int, string>? departmentNameMap;
 
@@ -2586,7 +2641,7 @@ else
         await using var db = await DbFactory.CreateDbContextAsync();
         var saved = await PrescriptionCanvas.LoadAsync(db, doctor);
         doctorCanvas = saved?.Settings;
-        doctorCanvasBackground = saved?.Background;
+        doctorCanvasBackgrounds = saved?.Backgrounds;
         doctorCanvasFor = doctor;
         departmentNameMap ??= await MasterCache.GetDepartmentNamesMapAsync();
     }

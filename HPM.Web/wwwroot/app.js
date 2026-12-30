@@ -1504,7 +1504,8 @@ window.hpm = {
     printRxCanvas: function (elementId, title, paper, withDeveloperFooter) {
         const source = document.getElementById(elementId);
         if (!source) return;
-        const page = source.querySelector('.rxc-page') || source;
+        const pages = Array.from(source.querySelectorAll('.rxc-page'));
+        if (!pages.length) pages.push(source);
         const isA5 = String(paper || '').toUpperCase() === 'A5';
         const w = isA5 ? 148 : 210, h = isA5 ? 210 : 297;
         const safeTitle = String(title || 'Prescription').replace(/[<>&"']/g, '');
@@ -1520,16 +1521,21 @@ window.hpm = {
         const appCssHref = document.querySelector('link[rel="stylesheet"][href*="app.css"]')?.href || '/app.css';
         const devFooter = withDeveloperFooter && this.showDeveloperFooterOnPrints
             ? `<div style="position:absolute;left:0;right:0;bottom:1.5mm;">${this.getDeveloperFooterHtml(false)}</div>` : '';
-        const outer = page.outerHTML, end = outer.lastIndexOf('</div>');
-        const pageHtml = end > 0 ? outer.slice(0, end) + devFooter + outer.slice(end) : outer;
+        // one sheet per page (a two-page pad, or a prescription that goes on to another page)
+        const pageHtml = pages.map(page => {
+            const outer = page.outerHTML, end = outer.lastIndexOf('</div>');
+            return end > 0 ? outer.slice(0, end) + devFooter + outer.slice(end) : outer;
+        }).join('');
         printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${safeTitle}</title>
         <link rel="stylesheet" href="${appCssHref}">
         <style>
             ${this.getDeveloperFooterCss()}
             @page { size: ${isA5 ? 'A5' : 'A4'} portrait; margin: 0; }
             * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-            html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; width: ${w}mm; height: ${h}mm; overflow: hidden; }
-            .rxc-page { margin: 0 !important; box-shadow: none !important; border: 0 !important; }
+            html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; width: ${w}mm; }
+            body { height: ${h * pages.length}mm; overflow: hidden; }
+            .rxc-page { margin: 0 !important; box-shadow: none !important; border: 0 !important; break-after: page; page-break-after: always; }
+            .rxc-page:last-child { break-after: auto; page-break-after: auto; }
         </style></head><body>${pageHtml}</body></html>`);
         printWindow.document.close();
         const cleanup = () => {

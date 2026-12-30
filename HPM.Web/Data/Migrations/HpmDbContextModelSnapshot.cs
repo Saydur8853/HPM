@@ -6391,6 +6391,35 @@ namespace HPM.Web.Data.Migrations
                     b.ToTable("Prescription_Layout", (string)null);
                 });
 
+            modelBuilder.Entity("HPM.Web.Data.Entities.PrescriptionLayoutPicture", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<int>("DoctorID")
+                        .HasColumnType("int")
+                        .HasColumnName("Doctor_ID");
+
+                    b.Property<string>("Image")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)")
+                        .HasColumnName("Image");
+
+                    b.Property<int>("PageNo")
+                        .HasColumnType("int")
+                        .HasColumnName("Page_No");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("DoctorID", "PageNo")
+                        .IsUnique();
+
+                    b.ToTable("Prescription_Layout_Picture", (string)null);
+                });
+
             modelBuilder.Entity("HPM.Web.Data.Entities.PrescriptionMedicine", b =>
                 {
                     b.Property<int>("ID")

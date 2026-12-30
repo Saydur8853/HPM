@@ -36,6 +36,7 @@
         </div>
         <div class="rxcd-top-actions">
             <button type="button" class="btn btn-secondary" @onclick="ResetToSample">@I18n.T("Start from sample")</button>
+            <label class="rxcd-check" title="@I18n.T("Test print with many medicines, to see the next page")"><input type="checkbox" checked="@longTest" @onchange="@(e => longTest = e.Value is true)" /> @I18n.T("Long prescription")</label>
             <button type="button" class="btn btn-secondary" @onclick="TestPrintAsync">🖨️ @I18n.T("Test print")</button>
             <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@(saving || doctorId <= 0)">@(saving ? I18n.T("Saving...") : I18n.T("Save"))</button>
         </div>
@@ -54,25 +55,70 @@
                 {
                     <span> @I18n.T("Faded boxes are already on the pad and are not printed.")</span>
                 }
+                @if (settings.PageCount > 1)
+                {
+                    <span> @I18n.T("✂ between two pages cuts the pad into forms that print separately; the red ✂ joins them again.")</span>
+                }
             </div>
-            <PrescriptionCanvasSheet @ref="sheet" Settings="settings" Data="previewData" Background="@background" Design="true" SelectedKey="@selectedKey" />
+            <div class="rxcd-pages">
+                @if (settings.PageCount > 1)
+                {
+                    var forms = PrescriptionCanvas.Forms(settings);
+                    @* ✂ between two pages: cut the pad into forms there (printed separately), or join them again *@
+                    @foreach (var f in forms)
+                    {
+                        if (f.Index > 0)
+                        {
+                            var joinAt = f.From;
+                            <button type="button" class="rxcd-cut on" title="@I18n.T("Join these two forms")" @onclick="@(() => JoinForm(joinAt))">✂</button>
+                        }
+                        <div class="rxcd-formtab @(forms.Count > 1 && f.Holds(designPage) ? "current" : "")">
+                            @if (forms.Count > 1)
+                            {
+                                var from = f.From;
+                                <button type="button" class="rxcd-formtab-name" title="@I18n.T("Rename")" @onclick="@(() => RenameFormAsync(from))">@f.Name ✎</button>
+                            }
+                            <div class="rxcd-seg">
+                                @for (var p = f.From; p <= f.To; p++)
+                                {
+                                    var pageNo = p;
+                                    if (p > f.From)
+                                    {
+                                        <button type="button" class="rxcd-cut" title="@I18n.T("Cut here: the pages after it print as another form")" @onclick="@(() => StartForm(pageNo))">✂</button>
+                                    }
+                                    <button type="button" class="@(designPage == pageNo ? "active" : "")" @onclick="@(() => ShowPage(pageNo))">@I18n.T("Page") @pageNo</button>
+                                }
+                            </div>
+                        </div>
+                    }
+                    @if (designPage > 1)
+                    {
+                        <button type="button" class="btn btn-secondary" @onclick="RemovePageAsync">@I18n.T("Remove page") @designPage</button>
+                    }
+                }
+                @if (settings.PageCount < PrescriptionCanvas.MaxDesignPages)
+                {
+                    <button type="button" class="btn btn-secondary" @onclick="AddPage">+ @I18n.T("Add page") @(settings.PageCount + 1)</button>
+                }
+            </div>
+            <PrescriptionCanvasSheet @ref="sheet" Settings="settings" Data="previewData" Page="designPage" Background="@CurrentBackground" Design="true" SelectedKey="@selectedKey" />
         </div>
 
         <aside class="rxcd-panel">
             <section>
-                <h3>@I18n.T("Pad picture")</h3>
+                <h3>@I18n.T("Pad picture")@(settings.PageCount > 1 ? $" — {I18n.T("Page")} {designPage}" : "")</h3>
                 <p class="rxcd-note">@I18n.T("A photo or scan of the doctor's pad, to line the boxes up with it.")</p>
                 <div class="rxcd-row">
                     <label class="btn btn-secondary rxcd-file">
-                        @(string.IsNullOrWhiteSpace(background) ? I18n.T("Upload picture") : I18n.T("Change picture"))
+                        @(string.IsNullOrWhiteSpace(CurrentBackground) ? I18n.T("Upload picture") : I18n.T("Change picture"))
                         <input type="file" accept="image/*" @ref="fileInput" @onchange="OnPictureChosenAsync" />
                     </label>
-                    @if (!string.IsNullOrWhiteSpace(background))
+                    @if (!string.IsNullOrWhiteSpace(CurrentBackground))
                     {
                         <button type="button" class="btn btn-secondary" @onclick="RemovePicture">@I18n.T("Remove")</button>
                     }
                 </div>
-                @if (!settings.PrePrintedPad && !string.IsNullOrWhiteSpace(background))
+                @if (!settings.PrePrintedPad && !string.IsNullOrWhiteSpace(CurrentBackground))
                 {
                     <label class="rxcd-check"><input type="checkbox" checked="@settings.PrintBackground" @onchange="@(e => { settings.PrintBackground = e.Value is true; dirty = true; })" /> @I18n.T("Print the picture too")</label>
                 }
@@ -87,9 +133,9 @@
             </section>
 
             <section>
-                <h3>@I18n.T("Boxes")</h3>
+                <h3>@I18n.T("Boxes")@(settings.PageCount > 1 ? $" — {I18n.T("Page")} {designPage}" : "")</h3>
                 <div class="rxcd-blocks">
-                    @foreach (var b in settings.Blocks)
+                    @foreach (var b in settings.Blocks.Where(b => b.Page == designPage))
                     {
                         <div class="rxcd-block-row @(b.Key == selectedKey ? "active" : "")">
                             <input type="checkbox" checked="@b.Visible" title="@I18n.T("Show")" @onchange="@(e => { b.Visible = e.Value is true; dirty = true; })" />
@@ -103,7 +149,7 @@
                 </div>
                 <select class="rxcd-select rxcd-add" @key="addSelectKey" @onchange="AddBlock">
                     <option value="">+ @I18n.T("Add a box...")</option>
-                    @foreach (var k in PrescriptionCanvas.SingleKinds.Where(k => settings.Blocks.All(b => b.Kind != k.Kind)))
+                    @foreach (var k in PrescriptionCanvas.SingleKinds.Where(CanAdd))
                     {
                         <option value="@k.Kind">@k.Name</option>
                     }
@@ -152,14 +198,32 @@
                         <label>@I18n.T("Height")<input type="number" step="0.5" min="0.3" class="rxcd-input" value="@F(s.H)" @onchange="@(e => { s.H = Math.Max(0.3, Num(e, s.H)); dirty = true; })" /></label>
                     </div>
                     <p class="rxcd-note">@I18n.T("Millimetres from the top-left corner of the paper.")</p>
+                    @if (settings.PageCount > 1)
+                    {
+                        <select class="rxcd-select rxcd-add" @key="@($"move-{s.Key}-{moveSelectKey}")" @onchange="@(e => MoveToPage(s, e))">
+                            <option value="">@I18n.T("Move to page")...</option>
+                            @for (var p = 1; p <= settings.PageCount; p++)
+                            {
+                                if (p == s.Page) continue;
+                                var target = p;
+                                <option value="@target" disabled="@(!CanMoveTo(s, target))">@I18n.T("Page") @target</option>
+                            }
+                        </select>
+                    }
                 </section>
             }
         </aside>
     </div>
 
-    <div class="rxc-print-holder" id="rxc-test-print" aria-hidden="true">
-        <PrescriptionCanvasSheet Settings="settings" Data="previewData" Background="@background" />
-    </div>
+    @if (testPrinting)
+    {
+        <div class="rxc-print-holder" id="rxc-test-print" aria-hidden="true">
+            @foreach (var printSheet in PrescriptionCanvas.Paginate(settings, longTest ? PrescriptionCanvas.LongSample(previewData) : previewData, PrescriptionCanvas.FormOf(settings, designPage).Index))
+            {
+                <PrescriptionCanvasSheet Settings="settings" Data="printSheet.Data" Page="printSheet.DesignPage" Background="@PictureOf(printSheet.DesignPage)" />
+            }
+        </div>
+    }
 </div>
 
 @code {
@@ -169,7 +233,12 @@
     private int doctorId;
     private bool doctorLocked;
     private RxCanvasSettings settings = PrescriptionCanvas.Sample();
-    private string? background;
+    /// <summary>The pad picture of each page (index 0 = page 1).</summary>
+    private List<string?> backgrounds = [];
+    private int designPage = 1;
+    private int moveSelectKey;
+    private bool longTest;
+    private bool testPrinting;
     private string? selectedKey;
     private RxCanvasData previewData = PrescriptionCanvas.SampleData();
     private PrescriptionCanvasSheet? sheet;
@@ -181,7 +250,71 @@
     private string? message;
     private bool messageIsError;
 
-    private RxCanvasBlock? Selected => settings.Blocks.FirstOrDefault(b => b.Key == selectedKey);
+    private RxCanvasBlock? Selected => settings.Blocks.FirstOrDefault(b => b.Key == selectedKey && b.Page == designPage);
+
+    /// <summary>The pad picture of the page being arranged.</summary>
+    private string? CurrentBackground => PictureOf(designPage);
+
+    private string? PictureOf(int page) => page >= 1 && page <= backgrounds.Count ? backgrounds[page - 1] : null;
+
+    private void SetPicture(int page, string? image)
+    {
+        while (backgrounds.Count < page) backgrounds.Add(null);
+        backgrounds[page - 1] = image;
+    }
+
+    /// <summary>
+    /// A list (Rx, advice, O/E...) may go to another page of its form, or to a form that has no such list yet; a
+    /// header/patient/signature box to a page that has none; lines and text anywhere.
+    /// </summary>
+    private bool CanMoveTo(RxCanvasBlock b, int page)
+    {
+        if (b.IsLine || b.Kind == RxCanvasKinds.Text) return true;
+        if (!PrescriptionCanvas.OncePerForm(b.Kind)) return settings.Blocks.All(x => x.Page != page || x.Kind != b.Kind);
+        var target = PrescriptionCanvas.FormOf(settings, page);
+        return target.Holds(b.Page) || settings.Blocks.All(x => x.Kind != b.Kind || !target.Holds(x.Page));
+    }
+
+    /// <summary>
+    /// A box from the prescription (Rx, advice, O/E...) goes once in each form; the header, patient line, signature and
+    /// barcode may be on each page once.
+    /// </summary>
+    private bool CanAdd((string Kind, string Name, string Label) k)
+    {
+        if (!PrescriptionCanvas.OncePerForm(k.Kind)) return settings.Blocks.All(b => b.Kind != k.Kind || b.Page != designPage);
+        var form = PrescriptionCanvas.FormOf(settings, designPage);
+        return settings.Blocks.All(b => b.Kind != k.Kind || !form.Holds(b.Page));
+    }
+
+    private void StartForm(int page)
+    {
+        if (!PrescriptionCanvas.StartFormAt(settings, page)) return;
+        dirty = true;
+        var form = PrescriptionCanvas.FormOf(settings, page);
+        Say(string.Format(I18n.T("{0} starts on page {1} and prints on its own. Give it the boxes it needs (e.g. Rx, Advice)."), form.Name, form.From), false);
+    }
+
+    private void JoinForm(int fromPage)
+    {
+        var clash = PrescriptionCanvas.JoinFormWithPrevious(settings, fromPage);
+        if (clash.Count > 0)
+        {
+            Say(I18n.T("Both forms have these boxes, so they cannot be one form: ") + string.Join(", ", clash.Select(c => I18n.T(c))) + I18n.T(". Delete or move one of each first."), true);
+            return;
+        }
+        dirty = true;
+        message = null;
+    }
+
+    private async Task RenameFormAsync(int fromPage)
+    {
+        var form = settings.Forms.FirstOrDefault(f => f.FromPage == fromPage);
+        if (form is null) return;
+        var name = (await JS.InvokeAsync<string?>("prompt", I18n.T("Form name"), form.Name))?.Trim();
+        if (string.IsNullOrWhiteSpace(name)) return;
+        form.Name = name[..Math.Min(name.Length, 40)];
+        dirty = true;
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -245,7 +378,8 @@
         await using var db = await DbFactory.CreateDbContextAsync();
         var saved = await PrescriptionCanvas.LoadAsync(db, id);
         settings = saved?.Settings ?? PrescriptionCanvas.Sample();
-        background = saved?.Background;
+        backgrounds = saved?.Backgrounds ?? [];
+        designPage = 1;
         dirty = false;
         previewData = PreviewFor(id);
         if (id > 0 && saved is null) Say(I18n.T("This doctor has no canvas yet: the sample is shown. Arrange it and press Save."), false);
@@ -290,6 +424,8 @@
         var pad = settings.PrePrintedPad;
         settings = PrescriptionCanvas.Sample(settings.Paper);
         settings.PrePrintedPad = pad;
+        if (backgrounds.Count > 1) backgrounds.RemoveRange(1, backgrounds.Count - 1);
+        designPage = 1;
         selectedKey = null;
         dirty = true;
     }
@@ -298,7 +434,7 @@
     {
         var kind = e.Value?.ToString();
         if (string.IsNullOrWhiteSpace(kind)) return;
-        var b = PrescriptionCanvas.NewBlock(settings, kind);
+        var b = PrescriptionCanvas.NewBlock(settings, kind, designPage);
         settings.Blocks.Add(b);
         selectedKey = b.Key;
         addSelectKey++;
@@ -316,20 +452,69 @@
     {
         var data = await JS.InvokeAsync<string?>("hpmRxCanvas.readImage", fileInput, 1400);
         if (string.IsNullOrWhiteSpace(data)) { Say(I18n.T("That picture could not be read."), true); return; }
-        background = data;
+        SetPicture(designPage, data);
         dirty = true;
     }
 
     private void RemovePicture()
     {
-        background = null;
-        settings.PrintBackground = false;
+        SetPicture(designPage, null);
+        if (backgrounds.All(string.IsNullOrWhiteSpace)) settings.PrintBackground = false;
+        dirty = true;
+    }
+
+    private void ShowPage(int page)
+    {
+        designPage = Math.Clamp(page, 1, settings.PageCount);
+        selectedKey = null;
+    }
+
+    private void AddPage()
+    {
+        var page = PrescriptionCanvas.AddPage(settings);
+        SetPicture(page, null);
+        designPage = page;
+        selectedKey = null;
+        dirty = true;
+        Say(string.Format(I18n.T("Page {0} added with the header, patient line and signature of page 1. Choose a box on another page (e.g. Advice) and pick \"Move to page\"."), page), false);
+    }
+
+    private async Task RemovePageAsync()
+    {
+        var page = designPage;
+        if (page < 2) return;
+        if (!await JS.InvokeAsync<bool>("confirm", string.Format(I18n.T("Remove page {0}? Its lists move to page {1} and its own copies of the header are deleted."), page, page - 1))) return;
+        PrescriptionCanvas.RemovePage(settings, page);
+        // the pictures of the pages after it move up with them
+        if (page <= backgrounds.Count) backgrounds.RemoveAt(page - 1);
+        designPage = page - 1;
+        selectedKey = null;
+        dirty = true;
+    }
+
+    private void MoveToPage(RxCanvasBlock b, ChangeEventArgs e)
+    {
+        moveSelectKey++;
+        if (!int.TryParse(e.Value?.ToString(), out var page) || page == b.Page || !CanMoveTo(b, page)) return;
+        b.Page = Math.Clamp(page, 1, settings.PageCount);
+        designPage = b.Page;
+        selectedKey = b.Key;
         dirty = true;
     }
 
     private async Task TestPrintAsync()
     {
-        await JS.InvokeVoidAsync("hpm.printRxCanvas", "rxc-test-print", "Prescription canvas test", settings.Paper, !settings.PrePrintedPad);
+        testPrinting = true;
+        StateHasChanged();
+        await Task.Delay(60);
+        try
+        {
+            await JS.InvokeVoidAsync("hpm.printRxCanvas", "rxc-test-print", "Prescription canvas test", settings.Paper, !settings.PrePrintedPad);
+        }
+        finally
+        {
+            testPrinting = false;
+        }
     }
 
     private async Task SaveAsync()
@@ -347,7 +532,7 @@
             }
             var userId = int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var uid) ? uid : 0;
             await using var db = await DbFactory.CreateDbContextAsync();
-            await PrescriptionCanvas.SaveAsync(db, doctorId, settings, background, userId);
+            await PrescriptionCanvas.SaveAsync(db, doctorId, settings, backgrounds, userId);
             withLayout.Add(doctorId);
             dirty = false;
             Say(I18n.T("Saved. This doctor's prescriptions now print on this canvas."), false);

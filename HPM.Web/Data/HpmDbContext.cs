@@ -120,6 +120,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<DiscountCardHolder> DiscountCardHolders => Set<DiscountCardHolder>();
     public DbSet<DiscountCardRate> DiscountCardRates => Set<DiscountCardRate>();
     public DbSet<PrescriptionLayout> PrescriptionLayouts => Set<PrescriptionLayout>();
+    public DbSet<PrescriptionLayoutPicture> PrescriptionLayoutPictures => Set<PrescriptionLayoutPicture>();
     public DbSet<DiscountCampaign> DiscountCampaigns => Set<DiscountCampaign>();
     public DbSet<DiscountCampaignRate> DiscountCampaignRates => Set<DiscountCampaignRate>();
     public DbSet<ReportDelivery> ReportDeliveries => Set<ReportDelivery>();
@@ -247,6 +248,13 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         layout.Property(x => x.UpdatedAt).HasColumnName("Updated_At");
         layout.Property(x => x.UpdatedBy).HasColumnName("Updated_By");
         layout.HasIndex(x => x.DoctorID).IsUnique();
+
+        var picture = b.Entity<PrescriptionLayoutPicture>();
+        picture.ToTable("Prescription_Layout_Picture"); picture.HasKey(x => x.ID);
+        picture.Property(x => x.DoctorID).HasColumnName("Doctor_ID");
+        picture.Property(x => x.PageNo).HasColumnName("Page_No");
+        picture.Property(x => x.Image).HasColumnName("Image");
+        picture.HasIndex(x => new { x.DoctorID, x.PageNo }).IsUnique();
     }
 
     private static void ConfigureDiscountCards(ModelBuilder b)
