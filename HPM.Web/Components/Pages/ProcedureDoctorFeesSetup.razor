@@ -1,0 +1,314 @@
+@page "/masters/procedure-doctor-fees"
+@attribute [Authorize(Roles = RoleNames.Administrator)]
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject AuthenticationStateProvider AuthStateProvider
+@using System.Security.Claims
+
+@* Rates of the doctors who refer or perform imaging / procedure tests (ECG, Echo, USG, MRI, X-ray, endoscopy…). *@
+<PageTitle>@I18n.T("Procedure Doctor Fees", "প্রসিডিউর ডাক্তার ফি") | @Branding.HospitalName</PageTitle>
+
+<div class="pdf-page">
+    <header class="pdf-head">
+        <div>
+            <h1>@I18n.T("Procedure Doctor Fees", "প্রসিডিউর ডাক্তার ফি")</h1>
+            <p>@I18n.T("ECG, Echo, Ultrasound, MRI, X-ray, Endoscopy, Colonoscopy, Laser… Set what the referring doctor and the operating doctor earn, as a percent or a fixed amount per test. Accounts are posted automatically.",
+                       "ইসিজি, ইকো, আল্ট্রাসাউন্ড, এমআরআই, এক্সরে, এন্ডোস্কোপি, কোলোনোস্কোপি, লেজার… রেফার করা ডাক্তার আর যিনি করবেন তিনি কত পাবেন — % অথবা প্রতি টেস্টে নির্দিষ্ট টাকা। একাউন্টসে নিজে থেকে পোস্ট হবে।")</p>
+        </div>
+        <a class="btn btn-secondary tickets-btn" href="/diagnostic/procedure-doctor-report">@I18n.T("Doctor fee report", "ডাক্তার ফি রিপোর্ট")</a>
+    </header>
+
+    <div class="pdf-roles" role="tablist">
+        <button type="button" role="tab" aria-selected="@(role == ProcedureFeeRoles.Operating)" class="@(role == ProcedureFeeRoles.Operating ? "on" : "")" @onclick="() => SetRole(ProcedureFeeRoles.Operating)">
+            <b>@I18n.T("Operating fee", "অপারেটিং ফি")</b>
+            <small>@I18n.T("Doctor who performs the test — posted when it is completed", "যে ডাক্তার টেস্টটা করেন — কাজ শেষ হলে পোস্ট হয়")</small>
+        </button>
+        <button type="button" role="tab" aria-selected="@(role == ProcedureFeeRoles.Referral)" class="@(role == ProcedureFeeRoles.Referral ? "on" : "")" @onclick="() => SetRole(ProcedureFeeRoles.Referral)">
+            <b>@I18n.T("Referral commission", "রেফারেন্স কমিশন")</b>
+            <small>@I18n.T("Doctor who referred the patient — posted when the bill is saved", "যে ডাক্তার রোগী পাঠিয়েছেন — বিল সেভ হলে পোস্ট হয়")</small>
+        </button>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(message))
+    {
+        <div class="alert @(messageIsError ? "danger" : "success")" role="status">@message</div>
+    }
+
+    <div class="pdf-grid">
+        <aside class="pdf-doctors">
+            <div class="pdf-search">
+                <input class="classic-input" @bind="doctorSearch" @bind:event="oninput" placeholder="@I18n.T("Find a doctor to add…", "ডাক্তার খুঁজে যোগ করুন…")" aria-label="@I18n.T("Find a doctor", "ডাক্তার খুঁজুন")" />
+                @if (DoctorMatches.Count > 0)
+                {
+                    <div class="pdf-matches">
+                        @foreach (var d in DoctorMatches)
+                        {
+                            <button type="button" @onclick="() => SelectDoctor(d.ID)">@d.Name <small>@d.Degree</small></button>
+                        }
+                    </div>
+                }
+            </div>
+            <button type="button" class="pdf-doc @(doctorId == 0 ? "on" : "")" @onclick="() => SelectDoctor(0)">
+                <span>@I18n.T("Every doctor (default)", "সব ডাক্তার (ডিফল্ট)")</span>
+                <small>@RateCount(0) @I18n.T("rates", "রেট")</small>
+            </button>
+            <div class="pdf-doc-title">@I18n.T("Doctors with their own rate", "নিজস্ব রেট আছে যাঁদের") <span>@DoctorsWithRates.Count(d => d.ID != doctorId || RateCount(d.ID) > 0)</span></div>
+            <div class="pdf-doc-list">
+            @if (DoctorsWithRates.Count == 0)
+            {
+                <div class="pdf-none">@I18n.T("None yet. Find a doctor above.", "এখনো কেউ নেই। উপরে খুঁজে যোগ করুন।")</div>
+            }
+            @foreach (var d in DoctorsWithRates)
+            {
+                <button type="button" class="pdf-doc @(doctorId == d.ID ? "on" : "")" @onclick="() => SelectDoctor(d.ID)">
+                    <span>@d.Name</span>
+                    <small>@RateCount(d.ID) @I18n.T("rates", "রেট")</small>
+                </button>
+            }
+            </div>
+        </aside>
+
+        <section class="pdf-rates">
+            <div class="pdf-rates-head">
+                <div>
+                    <h2>@SelectedDoctorName</h2>
+                    <small>
+                        @if (doctorId == 0)
+                        {
+                            @I18n.T("Used for every doctor who has no rate of their own.", "নিজস্ব রেট না থাকলে সব ডাক্তারের জন্য এটা চলবে।")
+                        }
+                        else
+                        {
+                            @I18n.T("A blank row uses the 'Every doctor' rate.", "ফাঁকা রাখলে 'সব ডাক্তার'-এর রেট চলবে।")
+                        }
+                        @if (role == ProcedureFeeRoles.Referral)
+                        {
+                            <span> @I18n.T("With no rate here, the referral commission % of Doctor Commission is used.", "এখানে রেট না থাকলে Doctor Commission পেজের % চলবে।")</span>
+                        }
+                    </small>
+                </div>
+                <input class="classic-input pdf-cat-search" value="@categorySearch" @oninput="e => { categorySearch = e.Value?.ToString() ?? string.Empty; page = 1; }"
+                       placeholder="@I18n.T("Search category…", "ক্যাটাগরি খুঁজুন…")" aria-label="@I18n.T("Search category", "ক্যাটাগরি খুঁজুন")" />
+            </div>
+
+            @if (categories.Count == 0 || edits.Count == 0)
+            {
+                <div class="pdf-none">@I18n.T("Loading…", "লোড হচ্ছে…")</div>
+            }
+            else
+            {
+                <div class="pdf-table-wrap">
+                <table class="pdf-table">
+                    <thead>
+                        <tr>
+                            <th>@I18n.T("Category", "ক্যাটাগরি")</th>
+                            <th>@I18n.T("Rate", "রেট")</th>
+                            <th class="n">@I18n.T("Value", "পরিমাণ")</th>
+                            @if (doctorId != 0)
+                            {
+                                <th>@I18n.T("Every doctor", "সব ডাক্তার")</th>
+                            }
+                            <th>@(I18n.IsBangla ? $"উদাহরণ: {I18n.FormatCurrency(1000)} টেস্ট" : $"Example: {I18n.FormatCurrency(1000)} test")</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (PagedCategories.Count == 0)
+                        {
+                            <tr><td colspan="5" class="pdf-none">@I18n.T("No category matches the search.", "খোঁজার সাথে কোনো ক্যাটাগরি মেলেনি।")</td></tr>
+                        }
+                        @foreach (var c in PagedCategories)
+                        {
+                            if (!edits.TryGetValue(c.ID, out var e)) continue;
+                            var common = ProcedureDoctorFees.Find(rows.Where(x => x.DoctorID == 0), 0, c.ID, role);
+                            <tr class="@(e.Mode == "" ? "blank" : "")">
+                                <td><b>@c.Name</b> <small>@c.Tests @I18n.T("tests", "টেস্ট")</small></td>
+                                <td>
+                                    <div class="pdf-mode" role="group" aria-label="@I18n.T($"Rate type for {c.Name}", $"{c.Name}-এর রেটের ধরন")">
+                                        <button type="button" class="@(e.Mode == "" ? "on" : "")" @onclick="() => e.Mode = string.Empty">@I18n.T("Not set", "নেই")</button>
+                                        <button type="button" class="@(e.Mode == "pct" ? "on" : "")" @onclick='() => e.Mode = "pct"'>%</button>
+                                        <button type="button" class="@(e.Mode == "amt" ? "on" : "")" @onclick='() => e.Mode = "amt"'>৳ @I18n.T("per test", "প্রতি টেস্ট")</button>
+                                    </div>
+                                </td>
+                                <td class="n">
+                                    @if (e.Mode != "")
+                                    {
+                                        <input type="number" class="classic-input pdf-value" min="0" max="@(e.Mode == "pct" ? "100" : "")" step="any" @bind="e.Value"
+                                               aria-label="@I18n.T($"Value for {c.Name}", $"{c.Name}-এর পরিমাণ")" />
+                                    }
+                                </td>
+                                @if (doctorId != 0)
+                                {
+                                    <td class="muted">@ProcedureDoctorFees.Describe(common)</td>
+                                }
+                                <td class="muted">@Example(e, common)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                </div>
+                <div class="pdf-foot">
+                <PhxPager Page="page" PageChanged="p => page = p" PageSize="pageSize" PageSizeChanged="s => pageSize = s" Total="FilteredCategories.Count" />
+                <div class="pdf-actions">
+                    @if (doctorId != 0 && RateCount(doctorId) > 0)
+                    {
+                        <button type="button" class="btn btn-secondary tickets-btn pdf-danger" disabled="@busy" @onclick="ClearDoctorAsync">@I18n.T("Remove this doctor's rates", "এই ডাক্তারের সব রেট মুছুন")</button>
+                    }
+                    <button type="button" class="btn btn-secondary tickets-btn" disabled="@busy" @onclick="LoadEdits">@I18n.T("Undo changes", "পরিবর্তন বাতিল")</button>
+                    <button type="button" class="btn btn-primary tickets-btn" disabled="@busy" @onclick="SaveAsync">@I18n.T("Save rates", "রেট সেভ করুন")</button>
+                </div>
+                </div>
+            }
+        </section>
+    </div>
+</div>
+
+@code {
+    private sealed record CategoryRow(int ID, string Name, int Tests);
+    private sealed class Edit { public string Mode = ""; public decimal? Value; }
+
+    private string role = ProcedureFeeRoles.Operating;
+    private int doctorId;
+    private string doctorSearch = "";
+    private List<DoctorsProfile> doctors = [];
+    private List<CategoryRow> categories = [];
+    private List<ProcedureDoctorFee> rows = [];
+    private Dictionary<int, Edit> edits = [];
+    private bool busy;
+    private string message = "";
+    private bool messageIsError;
+    private string categorySearch = "";
+    private int page = 1;
+    private int pageSize = 10;
+
+    private List<CategoryRow> FilteredCategories => string.IsNullOrWhiteSpace(categorySearch)
+        ? categories
+        : categories.Where(c => c.Name.Contains(categorySearch.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+
+    private List<CategoryRow> PagedCategories
+    {
+        get
+        {
+            var list = FilteredCategories;
+            var pages = Math.Max(1, (int)Math.Ceiling(list.Count / (double)pageSize));
+            if (page > pages) page = pages;
+            return list.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        doctors = await MasterCache.GetDoctorsWithNameAsync();
+        var (_, cats, services) = await MasterCache.GetDiagnosticCatalogAsync();
+        categories = services
+            .Where(s => s.CategoryID is int id && cats.ContainsKey(id)
+                        && !string.Equals(s.DiagnosticType, DiagnosticTestRouting.Material, StringComparison.OrdinalIgnoreCase)
+                        && ProcedureDoctorFees.IsDoctorPerformed(s, cats[id]))
+            .GroupBy(s => s.CategoryID!.Value)
+            .Select(g => new CategoryRow(g.Key, cats[g.Key].Name.Trim(), g.Count()))
+            .OrderBy(x => x.Name)
+            .ToList();
+        LoadEdits();   // before the next await: the page renders while the rates load
+        await ReloadRowsAsync();
+        LoadEdits();
+    }
+
+    private async Task ReloadRowsAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        rows = await ProcedureDoctorFees.RowsAsync(db);
+    }
+
+    private void LoadEdits()
+    {
+        edits = categories.ToDictionary(c => c.ID, c =>
+        {
+            var r = rows.FirstOrDefault(x => x.DoctorID == doctorId && x.CategoryID == c.ID && x.Role == role);
+            return r is null ? new Edit()
+                : r.FeeAmount > 0 ? new Edit { Mode = "amt", Value = r.FeeAmount }
+                : new Edit { Mode = "pct", Value = r.FeePercent };
+        });
+    }
+
+    private void SetRole(string value) { role = value; message = ""; page = 1; LoadEdits(); }
+
+    private void SelectDoctor(int id) { doctorId = id; doctorSearch = ""; message = ""; page = 1; LoadEdits(); }
+
+    private int RateCount(int id) => rows.Count(x => x.DoctorID == id && x.Role == role);
+
+    private List<DoctorsProfile> DoctorsWithRates =>
+        doctors.Where(d => rows.Any(r => r.DoctorID == d.ID && r.Role == role) || d.ID == doctorId).OrderBy(d => d.Name).ToList();
+
+    private List<DoctorsProfile> DoctorMatches =>
+        doctorSearch.Trim().Length < 2 ? [] :
+        doctors.Where(d => d.Name.Contains(doctorSearch.Trim(), StringComparison.OrdinalIgnoreCase)).OrderBy(d => d.Name).Take(8).ToList();
+
+    private string SelectedDoctorName => doctorId == 0
+        ? I18n.T("Every doctor (default)", "সব ডাক্তার (ডিফল্ট)")
+        : doctors.FirstOrDefault(d => d.ID == doctorId) is { } d ? $"{d.Name}{(string.IsNullOrWhiteSpace(d.Degree) ? "" : $" ({d.Degree})")}" : $"Doctor #{doctorId}";
+
+    private string Example(Edit e, ProcedureDoctorFee? common)
+    {
+        var fee = e.Mode switch
+        {
+            "pct" => new ProcedureDoctorFee { FeePercent = e.Value ?? 0 },
+            "amt" => new ProcedureDoctorFee { FeeAmount = e.Value ?? 0 },
+            _ => doctorId != 0 ? common : null
+        };
+        return fee is null ? (role == ProcedureFeeRoles.Referral ? I18n.T("Doctor Commission %", "Doctor Commission %") : I18n.FormatCurrency(0))
+            : I18n.FormatCurrency(ProcedureDoctorFees.Amount(fee, 1000m, 1));
+    }
+
+    private async Task SaveAsync()
+    {
+        message = "";
+        var bad = categories.FirstOrDefault(c => edits[c.ID].Mode != "" && (edits[c.ID].Value is not decimal v || v < 0 || (edits[c.ID].Mode == "pct" && v > 100)));
+        if (bad is not null)
+        {
+            Fail(I18n.T($"{bad.Name}: enter a percent from 0 to 100, or an amount of 0 or more.", $"{bad.Name}: ০ থেকে ১০০ এর মধ্যে % অথবা ০ বা বেশি টাকা দিন।"));
+            return;
+        }
+        busy = true;
+        try
+        {
+            var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            int? userId = int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var saved = await db.ProcedureDoctorFees.Where(x => x.DoctorID == doctorId && x.Role == role).ToListAsync();
+            foreach (var c in categories)
+            {
+                var e = edits[c.ID];
+                var row = saved.FirstOrDefault(x => x.CategoryID == c.ID);
+                if (e.Mode == "")
+                {
+                    if (row is not null) db.ProcedureDoctorFees.Remove(row);
+                    continue;
+                }
+                if (row is null)
+                {
+                    row = new ProcedureDoctorFee { DoctorID = doctorId, CategoryID = c.ID, Role = role };
+                    db.ProcedureDoctorFees.Add(row);
+                }
+                var value = Math.Round(e.Value ?? 0, 2);
+                row.FeePercent = e.Mode == "pct" ? value : 0;
+                row.FeeAmount = e.Mode == "amt" ? value : 0;
+                row.UpdatedAt = DateTime.Now;
+                row.UpdatedBy = userId;
+            }
+            await db.SaveChangesAsync();
+            await ReloadRowsAsync();
+            LoadEdits();
+            Ok(I18n.T($"Saved. {SelectedDoctorName}: {RateCount(doctorId)} rates. New bills and completed tests use them.",
+                      $"সেভ হয়েছে। {SelectedDoctorName}: {RateCount(doctorId)}টি রেট। নতুন বিল আর শেষ হওয়া টেস্টে এগুলো চলবে।"));
+        }
+        catch (Exception ex) { Fail(ex.GetBaseException().Message); }
+        finally { busy = false; }
+    }
+
+    private async Task ClearDoctorAsync()
+    {
+        foreach (var e in edits.Values) e.Mode = "";
+        await SaveAsync();
+    }
+
+    private void Ok(string text) { message = text; messageIsError = false; }
+    private void Fail(string text) { message = text; messageIsError = true; }
+}

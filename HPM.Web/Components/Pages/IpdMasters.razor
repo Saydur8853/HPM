@@ -62,9 +62,9 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
                 <input type="search" aria-label="@I18n.T("Search beds", "বেড খুঁজুন")"
                        placeholder="@I18n.T("Search bed, category, patient...", "বেড, ক্যাটাগরি বা রোগী খুঁজুন...")"
-                       @bind="bedSearchQuery" @bind:event="oninput" />
+                       @bind="bedSearchQuery" @bind:event="oninput" @bind:after="ResetBedPage" />
             </div>
-            <select class="im-select" aria-label="@I18n.T("Department", "বিভাগ")" @bind="selectedDepartmentFilter">
+            <select class="im-select" aria-label="@I18n.T("Department", "বিভাগ")" @bind="selectedDepartmentFilter" @bind:after="ResetBedPage">
                 <option value="0">@I18n.T("All departments", "সকল বিভাগ")</option>
                 @foreach (var dept in departments)
                 {
@@ -72,7 +72,7 @@
                     <option value="@dept.ID">@dept.Name (@deptBedCount)</option>
                 }
             </select>
-            <select class="im-select" aria-label="@I18n.T("Category", "ক্যাটাগরি")" @bind="selectedCategoryFilter">
+            <select class="im-select" aria-label="@I18n.T("Category", "ক্যাটাগরি")" @bind="selectedCategoryFilter" @bind:after="ResetBedPage">
                 <option value="0">@I18n.T("All categories", "সকল ক্যাটাগরি")</option>
                 @foreach (var cat in categories)
                 {
@@ -94,7 +94,37 @@
             </div>
         </div>
 
-        var shown = FilteredBeds;
+        var filtered = FilteredBeds;
+        var wardByCategory = categories.ToDictionary(c => c.ID, c => c.IpdDepartmentID);
+        int? WardFor(BedCabin b) => wardByCategory.GetValueOrDefault(b.CategoryID);
+        var wards = filtered.GroupBy(WardFor)
+            .OrderBy(g => g.Key is null ? 1 : 0)
+            .ThenBy(g => DepartmentName(g.Key))
+            .ToList();
+        var pageCount = Math.Max(1, (filtered.Count + bedPageSize - 1) / bedPageSize);
+        var page = Math.Clamp(bedPage, 1, pageCount);
+        var first = (page - 1) * bedPageSize;
+        var shown = wards.SelectMany(g => g).Skip(first).Take(bedPageSize).ToList();
+
+        if (filtered.Count > 0)
+        {
+            <nav class="im-bed-pager" aria-label="@I18n.T("Bed list pagination", "বেড তালিকার পৃষ্ঠা")">
+                <span class="im-bed-page-count" role="status">
+                    @I18n.T($"Showing {first + 1}–{first + shown.Count} of {filtered.Count} beds", $"{filtered.Count}টি বেডের মধ্যে {first + 1}–{first + shown.Count} দেখানো হচ্ছে")
+                </span>
+                <div class="im-bed-pager-actions">
+                    <label for="im-bed-page-size">@I18n.T("Beds per page", "প্রতি পৃষ্ঠায় বেড")</label>
+                    <select id="im-bed-page-size" class="im-select" @bind="bedPageSize" @bind:after="ResetBedPage">
+                        <option value="20">20</option>
+                        <option value="40">40</option>
+                        <option value="80">80</option>
+                    </select>
+                    <button type="button" class="im-btn sm ghost" disabled="@(page == 1)" @onclick="() => bedPage = page - 1">@I18n.T("Previous", "আগের")</button>
+                    <span>@I18n.T($"Page {page} of {pageCount}", $"পৃষ্ঠা {page} / {pageCount}")</span>
+                    <button type="button" class="im-btn sm ghost" disabled="@(page == pageCount)" @onclick="() => bedPage = page + 1">@I18n.T("Next", "পরের")</button>
+                </div>
+            </nav>
+        }
         if (shown.Count == 0)
         {
             <div class="im-empty">
@@ -104,27 +134,24 @@
         }
         else if (bedViewMode == "grid")
         {
-            var groups = shown
-                .GroupBy(b => categories.FirstOrDefault(c => c.ID == b.CategoryID)?.IpdDepartmentID)
-                .OrderBy(g => g.Key is null ? 1 : 0)
-                .ThenBy(g => DepartmentName(g.Key))
-                .ToList();
+            var groups = shown.GroupBy(WardFor);
             foreach (var g in groups)
             {
                 var list = g.ToList();
-                var catNames = list.Select(b => CategoryName(b.CategoryID)).Distinct().ToList();
+                var wardBeds = wards.First(ward => ward.Key == g.Key);
+                var catNames = wardBeds.Select(b => CategoryName(b.CategoryID)).Distinct().ToList();
                 <section class="im-ward">
                     <div class="im-ward-head">
                         <div>
                             <h2>@(g.Key is null ? I18n.T("No department", "বিভাগ নেই") : DepartmentName(g.Key))</h2>
-                            <small>@list.Count @I18n.T("beds", "বেড") · @string.Join(", ", catNames)</small>
+                            <small>@wardBeds.Count() @I18n.T("beds", "বেড") · @string.Join(", ", catNames)</small>
                         </div>
                         <span class="im-spacer"></span>
                         <div class="im-ward-stats">
-                            <span><i class="dot occ"></i>@list.Count(b => GetEffectiveStatus(b) == BedStatuses.Occupied)</span>
-                            <span><i class="dot ok"></i>@list.Count(b => GetEffectiveStatus(b) == BedStatuses.Available)</span>
-                            <span><i class="dot cln"></i>@list.Count(b => GetEffectiveStatus(b) == BedStatuses.Cleaning)</span>
-                            <span><i class="dot mnt"></i>@list.Count(b => GetEffectiveStatus(b) == BedStatuses.Maintenance)</span>
+                            <span><i class="dot occ"></i>@wardBeds.Count(b => GetEffectiveStatus(b) == BedStatuses.Occupied)</span>
+                            <span><i class="dot ok"></i>@wardBeds.Count(b => GetEffectiveStatus(b) == BedStatuses.Available)</span>
+                            <span><i class="dot cln"></i>@wardBeds.Count(b => GetEffectiveStatus(b) == BedStatuses.Cleaning)</span>
+                            <span><i class="dot mnt"></i>@wardBeds.Count(b => GetEffectiveStatus(b) == BedStatuses.Maintenance)</span>
                         </div>
                     </div>
                     <div class="im-grid">
@@ -661,10 +688,23 @@
 @code {
     private string activeTab = "beds";
     private string bedViewMode = "grid";
+    private int bedPage = 1;
+    private int bedPageSize = 20;
     private string bedSearchQuery = string.Empty;
     private int selectedDepartmentFilter = 0;
     private int selectedCategoryFilter = 0;
-    private string selectedStatusFilter = "All";
+    private string bedStatusFilter = "All";
+    private string selectedStatusFilter
+    {
+        get => bedStatusFilter;
+        set
+        {
+            bedStatusFilter = value;
+            ResetBedPage();
+        }
+    }
+
+    private void ResetBedPage() => bedPage = 1;
 
     private bool showBedDrawer = false;
 

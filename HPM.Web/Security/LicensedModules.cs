@@ -26,8 +26,8 @@ public static class LicensedModules
     [
         new(Registration, "Patient Registration", [], ["Patients", "DiscountCards"]),
         new(Appointments, "Doctor Appointments", [Registration], ["Appointments"]),
-        new(Diagnostics, "Diagnostics & Lab", [Registration], ["DiagnosticBilling", "DiagnosticPackages", "DiagnosticCashMemoReturns", "ReportDelivery", "DiagnosticResults", "DiagnosticWorklist", "DiagnosticSampleCollection", "DiagnosticImagingWorklist", "DiagnosticMasters", "DiagnosticTestMasters", "LabGatewaySetup", "LabSpecimens", "LabDepartmentReports"]),
-        new(Doctor, "Doctor & Prescriptions", [Registration], ["DoctorDesk", "DoctorQueue", "DoctorFollowUps", "DoctorMyEarnings", "PharmacyPrescriptions", "PrescriptionCanvasDesigner", "DiagnosticOrders", "PatientDocuments", "MedicalCertificates", "DoctorCommissionMaster"]),
+        new(Diagnostics, "Diagnostics & Lab", [Registration], ["DiagnosticBilling", "DiagnosticPackages", "DiagnosticCashMemoReturns", "ReportDelivery", "DiagnosticResults", "DiagnosticWorklist", "DiagnosticSampleCollection", "DiagnosticImagingWorklist", "DiagnosticMasters", "DiagnosticTestMasters", "LabGatewaySetup", "LabSpecimens", "LabDepartmentReports", "ProcedureDoctorFeeReport"]),
+        new(Doctor, "Doctor & Prescriptions", [Registration], ["DoctorDesk", "DoctorQueue", "DoctorFollowUps", "DoctorMyEarnings", "PharmacyPrescriptions", "PrescriptionCanvasDesigner", "DiagnosticOrders", "PatientDocuments", "MedicalCertificates", "DoctorCommissionMaster", "ProcedureDoctorFeesSetup"]),
         new(Pharmacy, "Pharmacy", [Registration], ["PharmacyMasters", "PharmacyPos", "PharmacyRequisition", "PharmacyPurchases", "PharmacyStockControl", "PharmacyStock", "PharmacyReturnsPayments", "PharmacySalesReturns"]),
         new(Ipd, "IPD & Hospital", [Registration], ["IpdAdmissions", "IpdBedOccupancy", "IpdBedTurnover", "IpdPatientServices", "IpdMoneyReceipts", "IpdMedicalDischargeOrders", "IpdDischargeBilling", "IpdMasters"]),
         new(Emergency, "Emergency", [Registration], ["EmergencyServices", "Tickets"]),
@@ -73,7 +73,7 @@ public static class LicensedModules
         if (path == "/admin/patient-queries") return PatientPortal;
         if (path == "/appointments") return Appointments;
         if (path == "/patients" || path == "/discount-cards") return Registration;
-        if (path.StartsWith("/masters/doctor-commission")) return Doctor;
+        if (path.StartsWith("/masters/doctor-commission") || path == "/masters/procedure-doctor-fees") return Doctor;
         if (path.StartsWith("/patients/documents") || path.StartsWith("/patient-documents")) return Doctor;
         if (path == "/doctor" || path.StartsWith("/doctor/")) return Doctor;
         if (path == "/medical/nurse-desk" || path == "/medical/stickers") return Nursing;

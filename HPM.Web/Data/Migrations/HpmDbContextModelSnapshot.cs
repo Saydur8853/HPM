@@ -1531,6 +1531,10 @@ namespace HPM.Web.Data.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("Memo_ID");
 
+                    b.Property<int?>("OperatingDoctorID")
+                        .HasColumnType("int")
+                        .HasColumnName("Operating_Doctor_ID");
+
                     b.Property<int?>("PackageId")
                         .HasColumnType("int");
 
@@ -5257,6 +5261,54 @@ namespace HPM.Web.Data.Migrations
                     b.HasIndex("RegNo");
 
                     b.ToTable("Operation_Note");
+                });
+
+            modelBuilder.Entity("HPM.Web.Data.Entities.ProcedureDoctorFee", b =>
+                {
+                    b.Property<int>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ID"));
+
+                    b.Property<int>("CategoryID")
+                        .HasColumnType("int")
+                        .HasColumnName("Category_ID");
+
+                    b.Property<int>("DoctorID")
+                        .HasColumnType("int")
+                        .HasColumnName("Doctor_ID");
+
+                    b.Property<decimal>("FeeAmount")
+                        .HasColumnType("numeric(18,2)")
+                        .HasColumnName("Fee_Amount");
+
+                    b.Property<decimal>("FeePercent")
+                        .HasColumnType("numeric(5,2)")
+                        .HasColumnName("Fee_Percent");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime")
+                        .HasColumnName("Updated_At");
+
+                    b.Property<int?>("UpdatedBy")
+                        .HasColumnType("int")
+                        .HasColumnName("Updated_By");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("DoctorID", "CategoryID", "Role")
+                        .IsUnique();
+
+                    b.ToTable("Procedure_Doctor_Fee", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Procedure_Doctor_Fee_Value", "[Fee_Percent] >= 0 AND [Fee_Percent] <= 100 AND [Fee_Amount] >= 0");
+                        });
                 });
 
             modelBuilder.Entity("HPM.Web.Data.Entities.PathologyGroupHead", b =>

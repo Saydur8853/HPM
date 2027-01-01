@@ -145,6 +145,25 @@
                                     <strong>@item.TestName</strong>
                                     <br />
                                     <small style="color: #64748b;">Study ID: #@item.ServiceID</small>
+                                    <div class="wl-operator">
+                                        @if (item.Status == "Completed")
+                                        {
+                                            <small title="@I18n.T("Operated by", "যিনি করেছেন")">👨‍⚕️ @(OperatorName(item.OperatingDoctorID) ?? I18n.T("No operating doctor", "অপারেটিং ডাক্তার নেই"))</small>
+                                        }
+                                        else
+                                        {
+                                            <label>@I18n.T("Operated by", "যিনি করবেন")</label>
+                                            <select class="classic-input" value="@(item.OperatingDoctorID?.ToString() ?? "")"
+                                                    aria-label="@I18n.T("Operated by", "যিনি করবেন")"
+                                                    @onchange="e => SetOperatorAsync(item, e.Value?.ToString())">
+                                                <option value="">— @I18n.T("Select doctor", "ডাক্তার বাছুন") —</option>
+                                                @foreach (var d in operatingDoctors)
+                                                {
+                                                    <option value="@d.Id">@d.Name</option>
+                                                }
+                                            </select>
+                                        }
+                                    </div>
                                 </td>
                                 <td>
                                     <input class="classic-input imaging-room-input"
@@ -659,6 +678,7 @@
                 .ToDictionaryAsync(x => (x.MemoID, x.ServiceID));
 
             BuildImagingItems(memos, tracking);
+            await LoadOperatingDoctorsAsync(db);
             FilterItems();
         }
         catch (Exception ex)
@@ -688,6 +708,7 @@
                     TestName = cachedServices[x.ServiceID].Name ?? $"Study #{x.ServiceID}",
                     OrderedAt = x.Memo.TransDate,
                     Status = t?.Status ?? "Pending",
+                    OperatingDoctorID = x.Memo.Items.Where(i => i.TestID == x.ServiceID).Select(i => i.OperatingDoctorID).FirstOrDefault(i => i > 0),
                     ScheduledAt = t?.ScheduledAt,
                     Workstation = t?.Workstation
                 };
@@ -791,6 +812,7 @@
                 .ToDictionaryAsync(x => (x.MemoID, x.ServiceID));
 
             BuildImagingItems(memos, tracking);
+            await LoadOperatingDoctorsAsync(db);
             FilterItems();
             Success(I18n.IsBangla ? $"ডাটাবেজ থেকে {memos.Count} টি বিলের স্টাডি লোড হয়েছে।" : $"Loaded studies from {memos.Count} matching bill(s).");
         }
@@ -820,35 +842,46 @@
     {
         try
         {
-            await using var db = await DbFactory.CreateDbContextAsync();
-            var row = await GetOrCreateAsync(db, item);
-            if (!DiagnosticWorkflow.CanAdvance(row.Status, next))
-            {
-                throw new InvalidOperationException($"Invalid status transition from {row.Status} to {next}.");
-            }
-
             var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
             var userId = int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : (int?)null;
-            var now = DateTime.Now;
+            DateTime? scheduledAt = null;
 
-            row.Status = next;
-            row.SpecimenType = "Imaging / No Specimen";
-
-            if (next == "Scheduled") row.ScheduledAt = now;
-            else if (next == "InProcess")
+            await using var strategyDb = await DbFactory.CreateDbContextAsync();
+            await strategyDb.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
             {
-                row.ProcessingStartedAt = now;
-                row.ProcessingStartedBy = userId;
-            }
-            else if (next == "Completed")
-            {
-                row.CompletedAt = now;
-                row.CompletedBy = userId;
-            }
+                await using var db = await DbFactory.CreateDbContextAsync();
+                await using var tx = await db.Database.BeginTransactionAsync();
+                var row = await GetOrCreateAsync(db, item);
+                if (!DiagnosticWorkflow.CanAdvance(row.Status, next))
+                {
+                    throw new InvalidOperationException($"Invalid status transition from {row.Status} to {next}.");
+                }
 
-            await db.SaveChangesAsync();
+                var now = DateTime.Now;
+                row.Status = next;
+                row.SpecimenType = "Imaging / No Specimen";
+
+                if (next == "Scheduled") row.ScheduledAt = now;
+                else if (next == "InProcess")
+                {
+                    row.ProcessingStartedAt = now;
+                    row.ProcessingStartedBy = userId;
+                }
+                else if (next == "Completed")
+                {
+                    row.CompletedAt = now;
+                    row.CompletedBy = userId;
+                }
+
+                await db.SaveChangesAsync();
+                // Completed: the operating doctor's fee is posted to Accounts, in the same transaction.
+                await ProcedureDoctorFees.SyncOperatingFeesAsync(db, item.MemoID, userId ?? 0);
+                await db.SaveChangesAsync();
+                await tx.CommitAsync();
+                scheduledAt = row.ScheduledAt;
+            });
             item.Status = next;
-            item.ScheduledAt = row.ScheduledAt;
+            item.ScheduledAt = scheduledAt;
             Success($"{item.TestName} updated to {DisplayStatus(next)}.");
             FilterItems();
         }
@@ -970,5 +1003,47 @@
         public string Status { get; set; } = "Pending";
         public DateTime? ScheduledAt { get; set; }
         public string? Workstation { get; set; }
+        public int? OperatingDoctorID { get; set; }
+    }
+
+    private List<(int Id, string Name)> operatingDoctors = [];
+
+    private string? OperatorName(int? doctorId) =>
+        doctorId is int id ? operatingDoctors.FirstOrDefault(x => x.Id == id).Name ?? $"Doctor #{id}" : null;
+
+    /// <summary>Doctors with an operating fee, plus any doctor already chosen on a listed test.</summary>
+    private async Task LoadOperatingDoctorsAsync(HpmDbContext db)
+    {
+        var ids = await ProcedureDoctorFees.OperatingDoctorIdsAsync(db);
+        var all = ids.Concat(items.Where(x => x.OperatingDoctorID > 0).Select(x => x.OperatingDoctorID!.Value)).Distinct().ToList();
+        operatingDoctors = (await db.Doctors.AsNoTracking().Where(x => all.Contains(x.ID))
+                .Select(x => new { x.ID, x.Name, x.Degree }).ToListAsync())
+            .Select(x => (x.ID, $"{x.Name}{(string.IsNullOrWhiteSpace(x.Degree) ? "" : $" ({x.Degree})")}"))
+            .OrderBy(x => x.Item2).ToList();
+    }
+
+    /// <summary>The doctor who performs this test on this bill (every line of the test on the bill).</summary>
+    private async Task SetOperatorAsync(ImagingItem item, string? value)
+    {
+        int? doctorId = int.TryParse(value, out var v) && v > 0 ? v : null;
+        try
+        {
+            var principal = (await AuthStateProvider.GetAuthenticationStateAsync()).User;
+            var userId = int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var lines = await db.EmergencyMemoItems.Where(x => x.MemoID == item.MemoID && x.TestID == item.ServiceID).ToListAsync();
+            foreach (var line in lines) line.OperatingDoctorID = doctorId;
+            await db.SaveChangesAsync();
+            await ProcedureDoctorFees.SyncOperatingFeesAsync(db, item.MemoID, userId);
+            await db.SaveChangesAsync();
+            item.OperatingDoctorID = doctorId;
+            Success(doctorId is null
+                ? I18n.T($"{item.TestName}: operating doctor removed.", $"{item.TestName}: অপারেটিং ডাক্তার সরানো হয়েছে।")
+                : I18n.T($"{item.TestName}: operated by {OperatorName(doctorId)}.", $"{item.TestName}: করবেন {OperatorName(doctorId)}।"));
+        }
+        catch (Exception ex)
+        {
+            Fail(ex.GetBaseException().Message);
+        }
     }
 }

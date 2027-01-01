@@ -1,0 +1,302 @@
+@page "/diagnostic/procedure-doctor-report"
+@attribute [Authorize(Roles = RoleNames.Administrator + "," + RoleNames.Accountant)]
+@inject IDbContextFactory<HpmDbContext> DbFactory
+@inject IJSRuntime JS
+
+@* Imaging / procedure tests with their referring and operating doctors and what each earned. *@
+<PageTitle>@I18n.T("Procedure Doctor Fee Report", "প্রসিডিউর ডাক্তার ফি রিপোর্ট") | @Branding.HospitalName</PageTitle>
+
+<div class="pdr-page">
+    <header class="pdr-head">
+        <div>
+            <h1>@I18n.T("Procedure Doctor Fee Report", "প্রসিডিউর ডাক্তার ফি রিপোর্ট")</h1>
+            <p>@I18n.T("Who referred, who performed, and what each doctor earned on ECG, Echo, USG, MRI, X-ray, endoscopy and other procedures.",
+                       "ইসিজি, ইকো, আল্ট্রাসাউন্ড, এমআরআই, এক্সরে, এন্ডোস্কোপি ও অন্য প্রসিডিউরে কে রেফার করেছেন, কে করেছেন, আর কে কত পেলেন।")</p>
+        </div>
+        <div class="pdr-head-actions">
+            <a class="btn btn-secondary tickets-btn" href="/masters/procedure-doctor-fees">⚙ @I18n.T("Fee setup", "ফি সেটআপ")</a>
+            <button type="button" class="btn btn-primary tickets-btn" disabled="@(busy || lines.Count == 0)" @onclick="PrintAsync">🖨 @I18n.T("Print (A4)", "প্রিন্ট (A4)")</button>
+        </div>
+    </header>
+
+    <div class="pdr-filters">
+        <label class="date"><span>@I18n.T("From", "থেকে")</span><input type="date" class="classic-input" value="@from.ToString("yyyy-MM-dd")" @onchange="e => SetRangeAsync(Parse(e, from), to)" /></label>
+        <label class="date"><span>@I18n.T("To", "পর্যন্ত")</span><input type="date" class="classic-input" value="@to.ToString("yyyy-MM-dd")" @onchange="e => SetRangeAsync(from, Parse(e, to))" /></label>
+        <div class="pdr-chips">
+        <button type="button" class="pdr-chip @(from == DateTime.Today && to == DateTime.Today ? "on" : "")" @onclick="() => SetRangeAsync(DateTime.Today, DateTime.Today)">@I18n.T("Today", "আজ")</button>
+        <button type="button" class="pdr-chip @(from == MonthStart && to == DateTime.Today && MonthStart != DateTime.Today ? "on" : "")" @onclick="() => SetRangeAsync(MonthStart, DateTime.Today)">@I18n.T("This month", "এই মাস")</button>
+        <button type="button" class="pdr-chip @(from == MonthStart.AddMonths(-1) && to == MonthStart.AddDays(-1) ? "on" : "")" @onclick="() => SetRangeAsync(MonthStart.AddMonths(-1), MonthStart.AddDays(-1))">@I18n.T("Last month", "গত মাস")</button>
+        </div>
+        <label class="doctor"><span>@I18n.T("Doctor", "ডাক্তার")</span>
+            <select class="classic-input" value="@(doctorFilter?.ToString() ?? "")" @onchange="e => doctorFilter = int.TryParse(e.Value?.ToString(), out var d) ? d : null">
+                <option value="">@I18n.T("All doctors", "সব ডাক্তার")</option>
+                @foreach (var t in totals)
+                {
+                    <option value="@t.DoctorId">@DoctorName(t.DoctorId)</option>
+                }
+            </select>
+        </label>
+        <label class="status"><span>@I18n.T("Status", "অবস্থা")</span>
+            <select class="classic-input" @bind="statusFilter">
+                <option value="">@I18n.T("All", "সব")</option>
+                <option value="done">@I18n.T("Completed", "সম্পন্ন")</option>
+                <option value="pending">@I18n.T("Not done yet", "এখনো হয়নি")</option>
+            </select>
+        </label>
+        <label class="grow"><span>@I18n.T("Search", "খুঁজুন")</span><input class="classic-input" @bind="search" @bind:event="oninput" placeholder="@I18n.T("Bill no, patient or test", "বিল নং, রোগী বা টেস্ট")" /></label>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(error))
+    {
+        <div class="alert danger">⚠ @error</div>
+    }
+
+    @if (busy && lines.Count == 0)
+    {
+        <div class="pdr-empty">@I18n.T("Loading…", "লোড হচ্ছে…")</div>
+    }
+    else
+    {
+        var shown = Shown;
+        <div class="pdr-kpis">
+            <div><span>@I18n.T("Tests", "টেস্ট")</span><b>@shown.Count</b></div>
+            <div><span>@I18n.T("Bill amount", "বিলের টাকা")</span><b>@Money(shown.Sum(l => l.Amount))</b></div>
+            <div><span>@I18n.T("Referral commission", "রেফারেন্স কমিশন")</span><b>@Money(RefSum(shown))</b></div>
+            <div class="hl"><span>@I18n.T("Operating fee (earned)", "অপারেটিং ফি (অর্জিত)")</span><b>@Money(OpSum(shown))</b></div>
+            <div class="wait"><span>@I18n.T("Fee on tests not done yet", "বাকি টেস্টের ফি")</span><b>@Money(PendingSum(shown))</b></div>
+        </div>
+
+        <h2 class="pdr-h2">@I18n.T("By doctor", "ডাক্তার অনুযায়ী")</h2>
+        <div class="pdr-table-wrap">
+            <table class="pdr-table">
+                <thead>
+                    <tr>
+                        <th>@I18n.T("Doctor", "ডাক্তার")</th>
+                        <th class="n">@I18n.T("Referred", "রেফার")</th>
+                        <th class="n">@I18n.T("Referral commission", "রেফারেন্স কমিশন")</th>
+                        <th class="n">@I18n.T("Performed", "করেছেন")</th>
+                        <th class="n">@I18n.T("Operating fee", "অপারেটিং ফি")</th>
+                        <th class="n">@I18n.T("Not done yet", "বাকি")</th>
+                        <th class="n">@I18n.T("Total earned", "মোট পাওনা")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (totals.Count == 0)
+                    {
+                        <tr><td colspan="7" class="pdr-none">@I18n.T("No referring or operating doctor on procedure tests in this period.", "এই সময়ে প্রসিডিউর টেস্টে কোনো রেফার বা অপারেটিং ডাক্তার নেই।")</td></tr>
+                    }
+                    @foreach (var t in totals)
+                    {
+                        <tr class="click @(doctorFilter == t.DoctorId ? "on" : "")" title="@I18n.T("Show this doctor's tests", "এই ডাক্তারের টেস্ট দেখুন")" @onclick="() => doctorFilter = doctorFilter == t.DoctorId ? null : t.DoctorId">
+                            <td><b>@DoctorName(t.DoctorId)</b></td>
+                            <td class="n">@t.Referred</td>
+                            <td class="n">@t.ReferralCommission.ToString("N0")</td>
+                            <td class="n">@t.Performed</td>
+                            <td class="n">@t.OperatingFee.ToString("N0")</td>
+                            <td class="n wait">@(t.PendingTests > 0 ? $"{t.PendingTests} · {t.PendingFee:N0}" : "—")</td>
+                            <td class="n strong">@t.Total.ToString("N0")</td>
+                        </tr>
+                    }
+                </tbody>
+                @if (totals.Count > 0)
+                {
+                    <tfoot>
+                        <tr>
+                            <td>@I18n.T("Total", "মোট")</td>
+                            <td class="n">@totals.Sum(t => t.Referred)</td>
+                            <td class="n">@totals.Sum(t => t.ReferralCommission).ToString("N0")</td>
+                            <td class="n">@totals.Sum(t => t.Performed)</td>
+                            <td class="n">@totals.Sum(t => t.OperatingFee).ToString("N0")</td>
+                            <td class="n">@totals.Sum(t => t.PendingFee).ToString("N0")</td>
+                            <td class="n">@totals.Sum(t => t.Total).ToString("N0")</td>
+                        </tr>
+                    </tfoot>
+                }
+            </table>
+        </div>
+
+        <h2 class="pdr-h2">@I18n.T("Tests", "টেস্ট") @(doctorFilter is int df ? $"— {DoctorName(df)}" : "")</h2>
+        <div class="pdr-table-wrap tall">
+            <table class="pdr-table">
+                <thead>
+                    <tr>
+                        <th>@I18n.T("Date", "তারিখ")</th>
+                        <th>@I18n.T("Bill", "বিল")</th>
+                        <th>@I18n.T("Patient", "রোগী")</th>
+                        <th>@I18n.T("Test", "টেস্ট")</th>
+                        <th class="n">@I18n.T("Amount", "টাকা")</th>
+                        <th>@I18n.T("Referred by", "রেফার করেছেন")</th>
+                        <th class="n">@I18n.T("Commission", "কমিশন")</th>
+                        <th>@I18n.T("Operated by", "করেছেন")</th>
+                        <th class="n">@I18n.T("Fee", "ফি")</th>
+                        <th>@I18n.T("Status", "অবস্থা")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (shown.Count == 0)
+                    {
+                        <tr><td colspan="10" class="pdr-none">@I18n.T("No procedure tests match.", "কোনো প্রসিডিউর টেস্ট মেলেনি।")</td></tr>
+                    }
+                    @foreach (var l in shown)
+                    {
+                        <tr>
+                            <td>@l.BilledAt.ToString("dd MMM, hh:mm tt")</td>
+                            <td>B@(l.MemoId.ToString("D8"))</td>
+                            <td>@l.Patient</td>
+                            <td>@l.Test <small>@l.Category</small></td>
+                            <td class="n">@l.Amount.ToString("N0")</td>
+                            <td>@(l.ReferralDoctorId is int r ? DoctorName(r) : l.ReferredBy ?? "—")</td>
+                            <td class="n">@(l.ReferralCommission > 0 ? l.ReferralCommission.ToString("N0") : "—")</td>
+                            <td>@(l.OperatingDoctorId is int o ? DoctorName(o) : I18n.T("Not chosen", "বাছা হয়নি"))</td>
+                            <td class="n @(l.Completed ? "" : "wait")">@(l.OperatingFee > 0 ? l.OperatingFee.ToString("N0") : "—")</td>
+                            <td>
+                                @if (l.Completed)
+                                {
+                                    <span class="pdr-pill ok">✓ @I18n.T("Done", "সম্পন্ন")</span>
+                                    @if (l.OperatingFee > 0)
+                                    {
+                                        <span class="pdr-pill @(l.FeePosted ? "ok" : "warn")" title="@(l.FeePosted ? I18n.T("Fee posted to Accounts", "ফি একাউন্টসে পোস্ট হয়েছে") : I18n.T("Fee not posted yet", "ফি এখনো পোস্ট হয়নি"))">@(l.FeePosted ? "৳ " + I18n.T("Posted", "পোস্টেড") : "৳ " + I18n.T("Not posted", "পোস্ট হয়নি"))</span>
+                                    }
+                                }
+                                else
+                                {
+                                    <span class="pdr-pill wait">⏳ @I18n.T(l.Status == "InProcess" ? "In progress" : "Not done", l.Status == "InProcess" ? "চলছে" : "হয়নি")</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@* A4 print: doctor summary and the test list *@
+<div id="pdr-print" class="print-sheet" style="display:none;">
+    @if (lines.Count > 0)
+    {
+        var shown = Shown;
+        <PrintDocumentHeader Title="PROCEDURE DOCTOR FEE REPORT"
+                             Subtitle="@($"{from:dd MMM yyyy} – {to:dd MMM yyyy}{(doctorFilter is int pd ? $" · {DoctorName(pd)}" : "")}")"
+                             DocNo="@($"PDF-{from:yyyyMMdd}-{to:yyyyMMdd}")"
+                             DocNoLabel="Report #" />
+        <table style="width:100%; border-collapse:collapse; font-size:10.5px; margin-top:8px;" border="1" cellpadding="4">
+            <tr style="background:#f1f5f9; font-weight:700;">
+                <td>Doctor</td><td style="text-align:center;">Referred</td><td style="text-align:right;">Referral commission</td>
+                <td style="text-align:center;">Performed</td><td style="text-align:right;">Operating fee</td><td style="text-align:right;">Total earned</td>
+            </tr>
+            @foreach (var t in totals.Where(t => doctorFilter is null || t.DoctorId == doctorFilter))
+            {
+                <tr>
+                    <td>@DoctorName(t.DoctorId)</td><td style="text-align:center;">@t.Referred</td><td style="text-align:right;">@t.ReferralCommission.ToString("N2")</td>
+                    <td style="text-align:center;">@t.Performed</td><td style="text-align:right;">@t.OperatingFee.ToString("N2")</td><td style="text-align:right; font-weight:800;">@t.Total.ToString("N2")</td>
+                </tr>
+            }
+        </table>
+        <table style="width:100%; border-collapse:collapse; font-size:10px; margin-top:10px;" border="1" cellpadding="3">
+            <thead>
+                <tr style="background:#f1f5f9;">
+                    <th>Date</th><th>Bill</th><th>Patient</th><th>Test</th><th style="text-align:right;">Amount</th>
+                    <th>Referred by</th><th style="text-align:right;">Commission</th><th>Operated by</th><th style="text-align:right;">Fee</th><th>Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var l in shown)
+                {
+                    <tr>
+                        <td>@l.BilledAt.ToString("dd-MM-yy")</td><td>@l.MemoId</td><td>@l.Patient</td><td>@l.Test</td><td style="text-align:right;">@l.Amount.ToString("N0")</td>
+                        <td>@(l.ReferralDoctorId is int r ? DoctorName(r) : l.ReferredBy ?? "")</td><td style="text-align:right;">@l.ReferralCommission.ToString("N0")</td>
+                        <td>@(l.OperatingDoctorId is int o ? DoctorName(o) : "")</td><td style="text-align:right;">@l.OperatingFee.ToString("N0")</td>
+                        <td>@(l.Completed ? "Done" : "Not done")</td>
+                    </tr>
+                }
+                <tr style="font-weight:800; background:#f8fafc;">
+                    <td colspan="4" style="text-align:right;">Total (@shown.Count tests)</td><td style="text-align:right;">@shown.Sum(l => l.Amount).ToString("N0")</td>
+                    <td></td><td style="text-align:right;">@RefSum(shown).ToString("N0")</td><td></td><td style="text-align:right;">@OpSum(shown).ToString("N0")</td><td>earned</td>
+                </tr>
+            </tbody>
+        </table>
+        <div style="display:flex; justify-content:space-between; gap:40px; font-size:11px; margin-top:50px;">
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:4px;">Prepared by</div>
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:4px;">Accounts</div>
+            <div style="flex:1; text-align:center; border-top:1px solid #000; padding-top:4px;">Approved by</div>
+        </div>
+        <div style="text-align:right; font-size:9px; margin-top:12px; color:#475569;">Printed: @DateTime.Now.ToString("dd-MMM-yyyy hh:mm tt")</div>
+    }
+</div>
+
+@code {
+    private static DateTime MonthStart => new(DateTime.Today.Year, DateTime.Today.Month, 1);
+
+    private DateTime from = MonthStart;
+    private DateTime to = DateTime.Today;
+    private List<ProcedureFeeLine> lines = [];
+    private List<ProcedureDoctorTotal> totals = [];
+    private Dictionary<int, string> doctorNames = [];
+    private int? doctorFilter;
+    private string statusFilter = "";
+    private string search = "";
+    private bool busy;
+    private string error = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        doctorNames = (await MasterCache.GetDoctorsWithNameAsync())
+            .ToDictionary(d => d.ID, d => $"{d.Name}{(string.IsNullOrWhiteSpace(d.Degree) ? "" : $" ({d.Degree})")}");
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        busy = true; error = "";
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            lines = await ProcedureDoctorReport.LoadAsync(db, from, to.AddDays(1));
+            totals = ProcedureDoctorReport.Totals(lines);
+            if (doctorFilter is int d && totals.All(t => t.DoctorId != d)) doctorFilter = null;
+        }
+        catch (Exception ex) { error = ex.GetBaseException().Message; }
+        finally { busy = false; }
+    }
+
+    private async Task SetRangeAsync(DateTime f, DateTime t)
+    {
+        from = f.Date; to = (t < f ? f : t).Date;
+        if (to > DateTime.Today) to = DateTime.Today;
+        await LoadAsync();
+    }
+
+    private static DateTime Parse(ChangeEventArgs e, DateTime fallback) =>
+        DateTime.TryParse(e.Value?.ToString(), out var d) ? d : fallback;
+
+    private List<ProcedureFeeLine> Shown
+    {
+        get
+        {
+            var q = lines.AsEnumerable();
+            if (doctorFilter is int d) q = q.Where(l => l.ReferralDoctorId == d || l.OperatingDoctorId == d);
+            if (statusFilter == "done") q = q.Where(l => l.Completed);
+            else if (statusFilter == "pending") q = q.Where(l => !l.Completed);
+            var s = search.Trim();
+            if (s.Length > 0)
+                q = q.Where(l => l.MemoId.ToString().Contains(s) || l.Patient.Contains(s, StringComparison.OrdinalIgnoreCase)
+                                 || l.Test.Contains(s, StringComparison.OrdinalIgnoreCase));
+            return q.OrderByDescending(l => l.BilledAt).ToList();
+        }
+    }
+
+    // With a doctor chosen, only that doctor's share counts in the totals.
+    private decimal RefSum(IEnumerable<ProcedureFeeLine> l) => l.Where(x => doctorFilter is null || x.ReferralDoctorId == doctorFilter).Sum(x => x.ReferralCommission);
+    private decimal OpSum(IEnumerable<ProcedureFeeLine> l) => l.Where(x => doctorFilter is null || x.OperatingDoctorId == doctorFilter).Sum(x => x.EarnedOperatingFee);
+    private decimal PendingSum(IEnumerable<ProcedureFeeLine> l) => l.Where(x => !x.Completed && (doctorFilter is null || x.OperatingDoctorId == doctorFilter)).Sum(x => x.OperatingFee);
+
+    private string DoctorName(int id) => doctorNames.GetValueOrDefault(id) ?? $"Doctor #{id}";
+    private static string Money(decimal v) => "৳ " + v.ToString("N0");
+
+    private async Task PrintAsync()
+    {
+        StateHasChanged();
+        await JS.InvokeVoidAsync("hpm.printElement", "pdr-print", $"Procedure Doctor Fees {from:dd-MM-yyyy} to {to:dd-MM-yyyy}");
+    }
+}

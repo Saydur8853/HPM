@@ -1584,6 +1584,10 @@ window.hpm = {
         const needsDevFooter = this.showDeveloperFooterOnPrints && !isTubeLabel && !source.hasAttribute('data-hide-developer-footer')
             && !source.querySelector('.print-dev-brand-footer');
         const devFooterHtml = needsDevFooter ? this.getDeveloperFooterHtml(isThermal) : '';
+        // Print sheets wait hidden on the page (style="display:none"); the printed copy must show.
+        const printable = source.cloneNode(true);
+        if (printable.style && printable.style.display === 'none') printable.style.removeProperty('display');
+        const printableHtml = printable.outerHTML;
         const appCssHref = document.querySelector('link[rel="stylesheet"][href*="app.css"]')?.href || '/app.css';
         const diagnosticCssHref = document.querySelector('link[rel="stylesheet"][href*="diagnostic-ui.css"]')?.href || '';
         const scopedCssHref = document.querySelector('link[rel="stylesheet"][href*="HPM.Web.styles.css"]')?.href || '';
@@ -1653,6 +1657,7 @@ window.hpm = {
                 background: #ffffff !important;
             }
             .pos-receipt-80mm {
+                display: block !important; /* the on-screen copy is hidden with display:none */
                 width: 100% !important;
                 max-width: 100% !important;
                 padding: 0 !important;
@@ -1766,7 +1771,7 @@ window.hpm = {
             .print-document:has(.delta-pad-mode), .print-sheet:has(.delta-pad-mode) { min-height: 0 !important; }
             ` : ''}
             button, .btn, .no-print { display: none !important; }
-        </style></head><body>${source.outerHTML}</body></html>`);
+        </style></head><body>${printableHtml}</body></html>`);
         printWindow.document.close();
 
         if (devFooterHtml) {

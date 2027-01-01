@@ -69,6 +69,63 @@ public sealed class CashCounterSummaryTests
     }
 
     [Fact]
+    public async Task Month_by_day_matches_each_days_summary_and_adds_up()
+    {
+        await using var db = NewDb();
+        var d1 = new DateTime(2026, 11, 3);
+        var d2 = new DateTime(2026, 11, 20);
+        db.EmergencyMemos.AddRange(
+            Memo(1, d1.AddHours(9), 1000, 100, 900),
+            Memo(2, d1.AddHours(10), 2000, 0, 1500, "bKash"),
+            Memo(3, d2.AddHours(11), 800, 0, 800),                     // 300 of it came on d2 as a due receipt
+            Memo(4, d2.AddHours(11), 5000, 0, 5000, by: OtherCounter),
+            Memo(5, new DateTime(2026, 10, 31, 20, 0, 0), 700, 0, 0),  // last month
+            Memo(6, new DateTime(2026, 12, 1, 9, 0, 0), 900, 0, 900)); // next month
+        db.AccountVouchers.Add(DueReceipt(3, d2.AddHours(14), 300, AccountingPosting.Cash));
+        db.AccountVouchers.Add(DueReceipt(5, d2.AddHours(15), 700, 50));
+        db.DiagnosticCashMemoReturns.Add(new DiagnosticCashMemoReturn { MemoID = 1, RefundAmount = 200, RefundMethod = "Cash", Reason = "x", Status = "Posted", EnteredBy = Counter, TransDate = d2.AddHours(16) });
+        await db.SaveChangesAsync();
+
+        var (total, days) = await CashCounterSummary.MonthByDayAsync(db, Counter, new DateTime(2026, 11, 17), new DateTime(2026, 12, 16, 10, 0, 0));
+
+        Assert.Equal(new[] { d1, d2 }, days.Select(d => d.From));
+        foreach (var d in days)
+        {
+            var one = await CashCounterSummary.ComputeAsync(db, Counter, d.From, d.From.AddDays(1));
+            Assert.Equal(one.Receipts.Select(r => r.MemoId), d.Receipts.Select(r => r.MemoId));
+            Assert.Equal(one.BillCollected, d.BillCollected);
+            Assert.Equal(one.DueCollected, d.DueCollected);
+            Assert.Equal(one.Refunded, d.Refunded);
+            Assert.Equal(one.NetCollected, d.NetCollected);
+            Assert.Equal(one.Cash, d.Cash);
+            Assert.Equal(one.NonCash, d.NonCash);
+            Assert.Equal(one.DueOutstanding, d.DueOutstanding);
+        }
+        Assert.Equal(3, total.Receipts.Count);
+        Assert.Equal(3800, total.GrossTotal);
+        Assert.Equal(days.Sum(d => d.NetCollected), total.NetCollected);
+        Assert.Equal(900 + 1500 + 500 + 300 + 700 - 200, total.NetCollected);
+        Assert.Equal(total.NetCollected, total.Cash + total.NonCash);
+    }
+
+    [Fact]
+    public async Task Running_month_stops_at_now_and_a_future_month_is_empty()
+    {
+        await using var db = NewDb();
+        db.EmergencyMemos.Add(Memo(1, Day.AddHours(9), 1000, 0, 1000));
+        db.EmergencyMemos.Add(Memo(2, Day.AddHours(19), 500, 0, 500));   // after "now"
+        await db.SaveChangesAsync();
+
+        var (total, days) = await CashCounterSummary.MonthByDayAsync(db, Counter, Day, Day.AddHours(12));
+        Assert.Single(days);
+        Assert.Equal(1000, total.GrossTotal);
+
+        var (future, none) = await CashCounterSummary.MonthByDayAsync(db, Counter, Day.AddMonths(1), Day.AddHours(12));
+        Assert.Empty(none);
+        Assert.Empty(future.Receipts);
+    }
+
+    [Fact]
     public async Task Send_receive_and_send_again_covers_only_new_receipts()
     {
         await using var db = NewDb();

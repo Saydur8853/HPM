@@ -139,6 +139,8 @@ public sealed class CashMemoSubDInvestigation
     [Range(0, 9999999999999999d)] public decimal DiscountAmount { get; set; }
     public int? PackageId { get; set; }
     public string? PackageName { get; set; }
+    /// <summary>Doctor who performs this imaging / procedure line (ECG, Echo, USG, MRI, endoscopy…); earns the operating fee.</summary>
+    public int? OperatingDoctorID { get; set; }
     public CashMemoDInvestigation? Memo { get; set; }
 }
 
