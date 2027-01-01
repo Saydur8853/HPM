@@ -120,6 +120,7 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
     public DbSet<DiscountCardHolder> DiscountCardHolders => Set<DiscountCardHolder>();
     public DbSet<DiscountCardRate> DiscountCardRates => Set<DiscountCardRate>();
     public DbSet<DiscountCampaign> DiscountCampaigns => Set<DiscountCampaign>();
+    public DbSet<ProcedureDoctorFee> ProcedureDoctorFees => Set<ProcedureDoctorFee>();
     public DbSet<DiscountCampaignRate> DiscountCampaignRates => Set<DiscountCampaignRate>();
     public DbSet<ReportDelivery> ReportDeliveries => Set<ReportDelivery>();
     public DbSet<LabGatewayMapping> LabGatewayMappings => Set<LabGatewayMapping>();
@@ -885,7 +886,21 @@ public sealed class HpmDbContext : IdentityDbContext<AppUser, IdentityRole<int>,
         item.Property(x => x.DiscountPercent).HasColumnName("Discount_Percent").HasColumnType("numeric(5,2)");
         item.Property(x => x.DiscountAmount).HasColumnName("Discount_Amount").HasColumnType("numeric(18,2)").HasDefaultValue(0m);
         item.Property(x => x.PackageName).HasMaxLength(120);
+        item.Property(x => x.OperatingDoctorID).HasColumnName("Operating_Doctor_ID");
         item.HasIndex(x => new { x.MemoID, x.SLNo }).IsUnique();
+
+        var procedureFee = b.Entity<ProcedureDoctorFee>();
+        procedureFee.ToTable("Procedure_Doctor_Fee", table =>
+            table.HasCheckConstraint("CK_Procedure_Doctor_Fee_Value", "[Fee_Percent] >= 0 AND [Fee_Percent] <= 100 AND [Fee_Amount] >= 0"));
+        procedureFee.HasKey(x => x.ID);
+        procedureFee.Property(x => x.DoctorID).HasColumnName("Doctor_ID");
+        procedureFee.Property(x => x.CategoryID).HasColumnName("Category_ID");
+        procedureFee.Property(x => x.Role).HasMaxLength(20).IsRequired();
+        procedureFee.Property(x => x.FeePercent).HasColumnName("Fee_Percent").HasColumnType("numeric(5,2)");
+        procedureFee.Property(x => x.FeeAmount).HasColumnName("Fee_Amount").HasColumnType("numeric(18,2)");
+        procedureFee.Property(x => x.UpdatedAt).HasColumnName("Updated_At").HasColumnType("datetime");
+        procedureFee.Property(x => x.UpdatedBy).HasColumnName("Updated_By");
+        procedureFee.HasIndex(x => new { x.DoctorID, x.CategoryID, x.Role }).IsUnique();
 
         var room = b.Entity<DiagnosticRoom>();
         room.ToTable("Diagnostic_Room");

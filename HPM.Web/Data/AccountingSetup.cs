@@ -59,6 +59,7 @@ public static class AccountCodes
     public const string GeneralExpense = "5100";
     public const string DoctorSalary = "5200";
     public const string DoctorCommission = "5220";
+    public const string DoctorOperatingFee = "5225";
     public const string StaffSalary = "5210";
     public const string Electricity = "5300";
     public const string Gas = "5310";
@@ -128,6 +129,7 @@ public static class AccountingSetup
         new(AccountCodes.DoctorSalary, "Doctor Salary & Fees", "Expense", "Salaries"),
         new(AccountCodes.StaffSalary, "Staff Salary & Wages", "Expense", "Salaries"),
         new(AccountCodes.DoctorCommission, "Doctor Referral Commission", "Expense", "Salaries"),
+        new(AccountCodes.DoctorOperatingFee, "Doctor Operating Fee (Imaging & Procedures)", "Expense", "Salaries"),
         new(AccountCodes.Electricity, "Electricity Bill", "Expense", "Utilities"),
         new(AccountCodes.Gas, "Gas Bill", "Expense", "Utilities"),
         new(AccountCodes.Water, "Water Bill", "Expense", "Utilities"),
@@ -383,6 +385,7 @@ public static class AccountingSetup
             AccountCodes.EmergencyIncome => Centers.Emergency,
             AccountCodes.IpdBedIncome or AccountCodes.IpdServiceIncome => Centers.Ward,
             AccountCodes.OtIncome => Centers.Ot,
+            AccountCodes.DoctorOperatingFee => Centers.Imaging,
             AccountCodes.DiagnosticIncome or AccountCodes.LabSupplies or AccountCodes.DoctorCommission => Centers.Pathology,
             AccountCodes.PharmacySales or AccountCodes.MedicinePurchase or AccountCodes.CostOfMedicineSold => Centers.Pharmacy,
             AccountCodes.BloodBankIncome => Centers.BloodBank,
@@ -566,12 +569,39 @@ public static class AccountingSetup
     /// <summary>
     /// Referral commission for a diagnostic memo, using the same rules as the doctor's "My Earnings" page:
     /// rate per service category from Doctor_Commission_Settings (doctor row overrides the DoctorID = 0 default),
-    /// falling back to 20% when the category has no rate.
+    /// falling back to 20% when the category has no rate. An imaging / procedure category with a referral rate in
+    /// Procedure_Doctor_Fee (percent or fixed amount) uses that rate instead.
     /// </summary>
     public static async Task<decimal> DiagnosticCommissionAsync(HpmDbContext db, int doctorId, IEnumerable<(int TestId, decimal Rate, decimal Quantity)> items)
     {
         var lines = items.ToList();
         if (doctorId <= 0 || lines.Count == 0) return 0;
+        var rates = await CommissionPercentsAsync(db, doctorId);
+        var procedureRates = await ProcedureDoctorFees.RowsAsync(db);
+
+        var testIds = lines.Select(x => x.TestId).Distinct().ToArray();
+        var categoryByTest = await db.Services.AsNoTracking().Where(x => EF.Constant(testIds).Contains(x.ID))
+            .Select(x => new { x.ID, x.CategoryID }).ToDictionaryAsync(x => x.ID, x => x.CategoryID ?? 0);
+        decimal total = 0;
+        foreach (var l in lines)
+            total += ReferralCommission(rates, procedureRates, doctorId, categoryByTest.GetValueOrDefault(l.TestId), l.Rate, l.Quantity);
+        return Math.Round(total, 2);
+    }
+
+    /// <summary>Referral commission of one bill line (unrounded): the procedure rate if one is set, else the category percent (20% when none).</summary>
+    public static decimal ReferralCommission(IReadOnlyDictionary<int, decimal> categoryPercents, IEnumerable<ProcedureDoctorFee> procedureRates,
+        int doctorId, int categoryId, decimal rate, decimal quantity)
+    {
+        if (doctorId <= 0) return 0;
+        if (ProcedureDoctorFees.Find(procedureRates, doctorId, categoryId, ProcedureFeeRoles.Referral) is { } fee)
+            return fee.FeeAmount > 0 ? fee.FeeAmount * quantity : rate * quantity * fee.FeePercent / 100m;
+        var pct = categoryPercents.TryGetValue(categoryId, out var r) ? r : 20m;
+        return rate * quantity * pct / 100m;
+    }
+
+    /// <summary>The doctor's commission percent per category (the doctor's row over the DoctorID = 0 default).</summary>
+    public static async Task<Dictionary<int, decimal>> CommissionPercentsAsync(HpmDbContext db, int doctorId)
+    {
         var rates = new Dictionary<int, decimal>();
         try
         {
@@ -594,29 +624,21 @@ public static class AccountingSetup
         }
         catch
         {
-            // table not created yet: every category uses the default rate
+            // table not created yet (or an in-memory test database): every category uses the default rate
         }
-
-        var testIds = lines.Select(x => x.TestId).Distinct().ToArray();
-        var categoryByTest = await db.Services.AsNoTracking().Where(x => EF.Constant(testIds).Contains(x.ID))
-            .Select(x => new { x.ID, x.CategoryID }).ToDictionaryAsync(x => x.ID, x => x.CategoryID ?? 0);
-        decimal total = 0;
-        foreach (var l in lines)
-        {
-            var pct = rates.TryGetValue(categoryByTest.GetValueOrDefault(l.TestId), out var r) ? r : 20m;
-            total += l.Rate * l.Quantity * pct / 100m;
-        }
-        return Math.Round(total, 2);
+        return rates;
     }
 
     /// <summary>
-    /// Re-accrues a diagnostic memo's referral commission on what is still billed: memo quantities minus
-    /// quantities on posted (not cancelled) returns. Call after the return rows are saved.
+    /// Re-accrues a diagnostic memo's referral commission (OPD bills) and operating fees on what is still billed:
+    /// memo quantities minus quantities on posted (not cancelled) returns. Call after the return rows are saved.
     /// </summary>
     public static async Task ResyncDiagnosticCommissionForMemoAsync(HpmDbContext db, long memoId, int userId)
     {
         var memo = await db.EmergencyMemos.AsNoTracking().Include(x => x.Items).FirstOrDefaultAsync(x => x.ID == memoId);
-        if (memo is null || memo.ModuleID != 2) return;
+        if (memo is null) return;
+        await ProcedureDoctorFees.SyncOperatingFeesAsync(db, memo.ID, userId);
+        if (memo.ModuleID != 2) return;
         var returned = await (from ri in db.DiagnosticCashMemoReturnItems.AsNoTracking()
                               join r in db.DiagnosticCashMemoReturns.AsNoTracking() on ri.ReturnID equals r.ID
                               where r.MemoID == memoId && r.Status != "Cancelled"
