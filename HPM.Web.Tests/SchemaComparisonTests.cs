@@ -14,7 +14,7 @@ public sealed class SchemaComparisonTests
         _output = output;
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Compare_HPM_and_HPM_Web_Tables()
     {
         var hpmConnStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM;Trusted_Connection=True;TrustServerCertificate=True;Encrypt=False;Connect Timeout=30";

@@ -13,7 +13,7 @@ public sealed class ColumnDetailTests
         _output = output;
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Print_Table_Columns()
     {
         var hpmConnStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM;Trusted_Connection=True;TrustServerCertificate=True";

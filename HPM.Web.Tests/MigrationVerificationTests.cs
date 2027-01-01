@@ -15,7 +15,7 @@ public sealed class MigrationVerificationTests
         _output = output;
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Find_P2610280001_Bill()
     {
         var connStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True;Encrypt=False;Connect Timeout=30";
@@ -44,7 +44,7 @@ public sealed class MigrationVerificationTests
         }
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Verify_All_Migrated_Data_Integrity()
     {
         var connStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True;Encrypt=False;Connect Timeout=60";

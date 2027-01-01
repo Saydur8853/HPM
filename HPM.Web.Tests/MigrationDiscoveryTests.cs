@@ -14,7 +14,7 @@ public sealed class MigrationDiscoveryTests
         _output = output;
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Discover_Databases_And_Tables()
     {
         var masterConnStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=master;Trusted_Connection=True;TrustServerCertificate=True;Encrypt=False;Connect Timeout=30";

@@ -17,7 +17,7 @@ public sealed class UserQueryTests
         _output = output;
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task List_Or_Ensure_Admin_User()
     {
         var connectionString = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True;Encrypt=False;Connect Timeout=30";

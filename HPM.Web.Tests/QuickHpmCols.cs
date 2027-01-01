@@ -14,7 +14,7 @@ public sealed class QuickHpmCols
         _output = output;
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Add_Weight_To_Doctor_Appointment()
     {
         var connStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True";
@@ -39,7 +39,7 @@ END";
         _output.WriteLine("Successfully ensured Weight and Photo_Data on Registration, and Weight on Doctor_Appointment!");
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Ensure_Prescription_Medicine_Columns()
     {
         var connStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True";
@@ -67,7 +67,7 @@ END";
         }
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Print_Hpm_Sample_Columns()
     {
         var connStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM;Trusted_Connection=True;TrustServerCertificate=True";
@@ -87,7 +87,7 @@ END";
         }
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Migrate_Diagnostic_Master_Tables()
     {
         var hpmConnStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM;Trusted_Connection=True;TrustServerCertificate=True";
@@ -202,7 +202,7 @@ VALUES (@id, @name, @deg, @oth, @inst, @mod, @c2, @sig, @act, @t1, @t2)";
         }
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Print_Canteen_Tables()
     {
         var connStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM;Trusted_Connection=True;TrustServerCertificate=True";
@@ -230,7 +230,7 @@ VALUES (@id, @name, @deg, @oth, @inst, @mod, @c2, @sig, @act, @t1, @t2)";
         }
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Migrate_Canteen_Tables_To_HpmWeb()
     {
         var webConnStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True";
@@ -430,7 +430,7 @@ SET IDENTITY_INSERT [dbo].[{tbl}] OFF;";
         }
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Inspect_Doctor_Names_With_Dots()
     {
         var connStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True";
@@ -467,7 +467,7 @@ ORDER BY ID";
             _output.WriteLine($"Tested {tested} records.");
         }
 
-        [Fact]
+        [LegacyScriptFact]
         public async Task Clean_Doctor_Dots_In_Database()
         {
             var connStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True";
@@ -525,7 +525,7 @@ WHERE Name LIKE '%..%'
             _output.WriteLine($"Successfully updated {updatedCount} doctors in HPM_Web database!");
         }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Create_Prescription_For_202615461()
     {
         var connStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True";
@@ -615,7 +615,7 @@ SELECT SCOPE_IDENTITY();";
         _output.WriteLine("Inserted prescription medicines successfully.");
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Migrate_Store_Module()
     {
         var webConnStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM_Web;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=True";

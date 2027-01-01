@@ -315,8 +315,12 @@ public sealed class WorkflowAndModelTests
         Assert.Contains("<svg", qrSvg);
 
         // Payloads
+        // The patient card QR is plain readable text, so any phone camera shows who the card belongs to.
         var patPayload = service.GeneratePatientQrPayload(123, "REG-000123", "John Doe", "01700000000");
-        Assert.StartsWith("HPM:PAT|", patPayload);
+        Assert.StartsWith("Name   : John Doe", patPayload);
+        Assert.Contains("PID    : REG-000123", patPayload);
+        Assert.Contains("Phone  : 01700000000", patPayload);
+        Assert.DoesNotContain("Blood", patPayload);
 
         var ipdPayload = service.GenerateWristbandQrPayload(45, "I2600001", "Jane Doe", "32y/F", "O+", "Bed-101", "Dr. Smith");
         Assert.StartsWith("HPM:WB|", ipdPayload);

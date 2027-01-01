@@ -13,7 +13,7 @@ public sealed class SchemaDumperTests
         _output = output;
     }
 
-    [Fact]
+    [LegacyScriptFact]
     public async Task Dump_All_Columns_Single_Query()
     {
         var hpmConnStr = "Server=np:\\\\.\\pipe\\MSSQL$HPMDB\\sql\\query;Database=HPM;Trusted_Connection=True;TrustServerCertificate=True;Connect Timeout=30";
